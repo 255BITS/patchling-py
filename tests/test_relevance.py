@@ -467,7 +467,7 @@ def test_truncated_judgment_is_not_reused_as_a_full_read(tmp_path):
 
 
 def test_missing_api_key_raises_only_when_a_call_is_required(monkeypatch):
-    monkeypatch.delenv("GPTDIFF_LLM_API_KEY", raising=False)
+    monkeypatch.delenv("PATCHLING_LLM_API_KEY", raising=False)
 
     def fail_call(**kwargs):
         raise AssertionError("should not be called")
@@ -482,7 +482,7 @@ def test_missing_api_key_raises_only_when_a_call_is_required(monkeypatch):
     )
     assert result.files == {}
 
-    with pytest.raises(RuntimeError, match="GPTDIFF_LLM_API_KEY"):
+    with pytest.raises(RuntimeError, match="PATCHLING_LLM_API_KEY"):
         filter_relevant(
             {"a.py": "x = 1\n"},
             "task",
@@ -493,7 +493,7 @@ def test_missing_api_key_raises_only_when_a_call_is_required(monkeypatch):
 
 
 def test_cached_files_do_not_need_an_api_key(monkeypatch):
-    monkeypatch.delenv("GPTDIFF_LLM_API_KEY", raising=False)
+    monkeypatch.delenv("PATCHLING_LLM_API_KEY", raising=False)
     calls = {"n": 0}
 
     def fake_call_llm(api_key, base_url, model, messages, max_tokens, temperature, budget_tokens=None):
@@ -596,7 +596,7 @@ def test_cli_filter_narrows_the_prompt(tmp_path, monkeypatch, fake_tiktoken):
     (project / "drop.py").write_text("def drop():\n    return 2\n")
     decisions_path = project / "decisions.json"
     monkeypatch.chdir(project)
-    monkeypatch.setenv("GPTDIFF_LLM_API_KEY", "test-key")
+    monkeypatch.setenv("PATCHLING_LLM_API_KEY", "test-key")
     monkeypatch.setattr("patchling.core.shutil.which", lambda _name: None)
 
     def fake_call_llm(api_key, base_url, model, messages, max_tokens, temperature, budget_tokens=None):
@@ -640,7 +640,7 @@ def test_cli_zero_disables_size_limits(monkeypatch):
         return _Response("yes")
 
     monkeypatch.setattr("patchling.core.call_llm", fake_call_llm)
-    monkeypatch.setenv("GPTDIFF_LLM_API_KEY", "test-key")
+    monkeypatch.setenv("PATCHLING_LLM_API_KEY", "test-key")
 
     class Args:
         filter_model = "fake"
@@ -661,7 +661,7 @@ def test_cli_zero_disables_size_limits(monkeypatch):
 
 
 def test_model_defaults_to_filter_env(monkeypatch):
-    monkeypatch.setenv("GPTDIFF_FILTER_MODEL", "env-filter-model")
+    monkeypatch.setenv("PATCHLING_FILTER_MODEL", "env-filter-model")
     seen = {}
 
     def fake_call_llm(api_key, base_url, model, messages, max_tokens, temperature, budget_tokens=None):
@@ -670,7 +670,7 @@ def test_model_defaults_to_filter_env(monkeypatch):
         seen["api_key"] = api_key
         return _Response("yes")
 
-    monkeypatch.setenv("GPTDIFF_LLM_BASE_URL", "https://example.test/v1/")
+    monkeypatch.setenv("PATCHLING_LLM_BASE_URL", "https://example.test/v1/")
     result = filter_relevant(
         {"a.py": "x = 1\n"},
         "task",
@@ -992,7 +992,7 @@ def test_skip_patterns_are_configurable():
 
 
 def test_default_filter_model_is_mimo_flash(monkeypatch):
-    monkeypatch.delenv("GPTDIFF_FILTER_MODEL", raising=False)
+    monkeypatch.delenv("PATCHLING_FILTER_MODEL", raising=False)
     seen = {}
 
     def fake_call_llm(api_key, base_url, model, messages, max_tokens, temperature, budget_tokens=None):
@@ -1020,7 +1020,7 @@ def test_cli_skip_generated_flags(monkeypatch):
         return _Response("yes")
 
     monkeypatch.setattr("patchling.core.call_llm", fake_call_llm)
-    monkeypatch.setenv("GPTDIFF_LLM_API_KEY", "test-key")
+    monkeypatch.setenv("PATCHLING_LLM_API_KEY", "test-key")
 
     class Args:
         filter_model = "fake"
@@ -1750,7 +1750,7 @@ def test_cli_apply_uses_the_full_original_file_map(tmp_path, monkeypatch, fake_t
     (project / "keep.py").write_text("KEEP_ON_DISK\n")
     (project / "drop.py").write_text("DROP_ON_DISK\n")
     monkeypatch.chdir(project)
-    monkeypatch.setenv("GPTDIFF_LLM_API_KEY", "test-key")
+    monkeypatch.setenv("PATCHLING_LLM_API_KEY", "test-key")
 
     loaded = {
         str(project / "keep.py"): "def keep():\n    return 'KEEP_MAP'\n",

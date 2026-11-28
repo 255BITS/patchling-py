@@ -19,6 +19,6 @@ def test_retired_ids_are_not_the_default():
 
 
 def test_unset_env_resolves_to_new_default(monkeypatch):
-    monkeypatch.delenv("GPTDIFF_MODEL", raising=False)
-    patchling.set_env("GPTDIFF_MODEL", None)
+    monkeypatch.delenv("PATCHLING_MODEL", raising=False)
+    patchling.set_env("PATCHLING_MODEL", None)
     assert core.resolve_model(None) == NEW_DEFAULT

@@ -37,23 +37,23 @@ To use `patchling`, you need an API key from [nano-gpt.com/api](https://nano-gpt
 
 #### Linux/MacOS
 ```bash
-export GPTDIFF_LLM_API_KEY='your-api-key'
+export PATCHLING_LLM_API_KEY='your-api-key'
 # Optional: override the default models
-export GPTDIFF_MODEL='deepseek/deepseek-v4.1-flash-1017'  # For generating diffs (this is the default)
-export GPTDIFF_SMARTAPPLY_MODEL='openai/gpt-5-mini'  # For applying diffs
+export PATCHLING_MODEL='deepseek/deepseek-v4.1-flash-1017'  # For generating diffs (this is the default)
+export PATCHLING_SMARTAPPLY_MODEL='openai/gpt-5-mini'  # For applying diffs
 ```
 
 #### Windows
 ```cmd
-set GPTDIFF_LLM_API_KEY=your-api-key
+set PATCHLING_LLM_API_KEY=your-api-key
 rem Optional: For switching API providers
-set GPTDIFF_LLM_BASE_URL=https://nano-gpt.com/api/v1/
+set PATCHLING_LLM_BASE_URL=https://nano-gpt.com/api/v1/
 ```
 
 The default base URL points to `nano-gpt.com`'s API. Supported models can be specified with:
 
 ```bash
-patchling 'your prompt' --model $GPTDIFF_MODEL
+patchling 'your prompt' --model $PATCHLING_MODEL
 ```
 
 ---

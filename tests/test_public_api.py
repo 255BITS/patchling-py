@@ -83,40 +83,40 @@ def test_defaults_match_the_library_fallback():
 
 
 def test_set_env_overrides_the_process_environment(monkeypatch):
-    monkeypatch.setenv("GPTDIFF_LLM_API_KEY", "from-env")
-    monkeypatch.setenv("GPTDIFF_LLM_BASE_URL", "https://env.example/v1")
-    set_env("GPTDIFF_LLM_API_KEY", None)
-    set_env("GPTDIFF_LLM_BASE_URL", None)
-    assert get_env("GPTDIFF_LLM_API_KEY") == "from-env"
+    monkeypatch.setenv("PATCHLING_LLM_API_KEY", "from-env")
+    monkeypatch.setenv("PATCHLING_LLM_BASE_URL", "https://env.example/v1")
+    set_env("PATCHLING_LLM_API_KEY", None)
+    set_env("PATCHLING_LLM_BASE_URL", None)
+    assert get_env("PATCHLING_LLM_API_KEY") == "from-env"
     assert resolve_api_key() == "from-env"
     assert resolve_base_url() == "https://env.example/v1"
 
-    set_env("GPTDIFF_LLM_API_KEY", "from-override")
-    set_env("GPTDIFF_LLM_BASE_URL", "https://override.example/v1")
+    set_env("PATCHLING_LLM_API_KEY", "from-override")
+    set_env("PATCHLING_LLM_BASE_URL", "https://override.example/v1")
     try:
-        assert get_env("GPTDIFF_LLM_API_KEY") == "from-override"
+        assert get_env("PATCHLING_LLM_API_KEY") == "from-override"
         assert resolve_api_key() == "from-override"
         assert resolve_api_key("explicit") == "explicit"
         assert resolve_base_url() == "https://override.example/v1"
         assert resolve_base_url("https://explicit.example/v1") == "https://explicit.example/v1"
     finally:
-        set_env("GPTDIFF_LLM_API_KEY", None)
-        set_env("GPTDIFF_LLM_BASE_URL", None)
-    assert get_env("GPTDIFF_LLM_API_KEY") == "from-env"
+        set_env("PATCHLING_LLM_API_KEY", None)
+        set_env("PATCHLING_LLM_BASE_URL", None)
+    assert get_env("PATCHLING_LLM_API_KEY") == "from-env"
 
 
 def test_resolve_base_url_falls_back_to_the_default(monkeypatch):
-    monkeypatch.delenv("GPTDIFF_LLM_BASE_URL", raising=False)
-    set_env("GPTDIFF_LLM_BASE_URL", None)
+    monkeypatch.delenv("PATCHLING_LLM_BASE_URL", raising=False)
+    set_env("PATCHLING_LLM_BASE_URL", None)
     assert resolve_base_url() == DEFAULT_BASE_URL
     assert resolve_base_url("") == DEFAULT_BASE_URL
 
 
 def test_get_env_returns_fallback_when_unset(monkeypatch):
-    monkeypatch.delenv("GPTDIFF_NOT_A_REAL_VAR", raising=False)
-    set_env("GPTDIFF_NOT_A_REAL_VAR", None)
-    assert get_env("GPTDIFF_NOT_A_REAL_VAR") is None
-    assert get_env("GPTDIFF_NOT_A_REAL_VAR", "fallback") == "fallback"
+    monkeypatch.delenv("PATCHLING_NOT_A_REAL_VAR", raising=False)
+    set_env("PATCHLING_NOT_A_REAL_VAR", None)
+    assert get_env("PATCHLING_NOT_A_REAL_VAR") is None
+    assert get_env("PATCHLING_NOT_A_REAL_VAR", "fallback") == "fallback"
 
 
 def test_generate_diff_reads_model_from_env_override(monkeypatch):
@@ -129,19 +129,19 @@ def test_generate_diff_reads_model_from_env_override(monkeypatch):
         return "", "diff-body", 1, 2, 3
 
     monkeypatch.setattr("patchling.core.call_llm_for_diff", fake_call)
-    monkeypatch.delenv("GPTDIFF_MODEL", raising=False)
-    set_env("GPTDIFF_MODEL", None)
+    monkeypatch.delenv("PATCHLING_MODEL", raising=False)
+    set_env("PATCHLING_MODEL", None)
     try:
         assert generate_diff("File: a.py\nContent:\nx\n", "rename it") == "diff-body"
         assert seen["model"] == DEFAULT_MODEL
 
-        set_env("GPTDIFF_MODEL", "unit-test-model")
+        set_env("PATCHLING_MODEL", "unit-test-model")
         generate_diff("File: a.py\nContent:\nx\n", "rename it", api_key="k", base_url="https://b.example/v1")
         assert seen["model"] == "unit-test-model"
         assert seen["api_key"] == "k"
         assert seen["base_url"] == "https://b.example/v1"
     finally:
-        set_env("GPTDIFF_MODEL", None)
+        set_env("PATCHLING_MODEL", None)
 
 
 def test_call_llm_for_apply_uses_resolved_credentials(monkeypatch):
@@ -171,8 +171,8 @@ def test_call_llm_for_apply_uses_resolved_credentials(monkeypatch):
             self.chat = _Chat()
 
     monkeypatch.setattr("patchling.core.OpenAI", _Client)
-    set_env("GPTDIFF_LLM_API_KEY", "override-key")
-    set_env("GPTDIFF_LLM_BASE_URL", "https://override.example/v1")
+    set_env("PATCHLING_LLM_API_KEY", "override-key")
+    set_env("PATCHLING_LLM_BASE_URL", "https://override.example/v1")
     try:
         text = patchling.core.call_llm_for_apply(
             "a.py",
@@ -181,8 +181,8 @@ def test_call_llm_for_apply_uses_resolved_credentials(monkeypatch):
             "unit-model",
         )
     finally:
-        set_env("GPTDIFF_LLM_API_KEY", None)
-        set_env("GPTDIFF_LLM_BASE_URL", None)
+        set_env("PATCHLING_LLM_API_KEY", None)
+        set_env("PATCHLING_LLM_BASE_URL", None)
     assert text == "kept\n"
     assert captured["api_key"] == "override-key"
     assert captured["base_url"] == "https://override.example/v1"

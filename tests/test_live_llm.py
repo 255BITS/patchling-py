@@ -3,10 +3,10 @@
 Default CI does not set LIVE_LLM, so these tests skip and make no network
 calls. To run them:
 
-    LIVE_LLM=1 GPTDIFF_LLM_API_KEY=... pytest tests/test_live_llm.py
+    LIVE_LLM=1 PATCHLING_LLM_API_KEY=... pytest tests/test_live_llm.py
 
-GPTDIFF_LLM_BASE_URL overrides the endpoint (default https://nano-gpt.com/api/v1/).
-LIVE_LLM_MODEL, GPTDIFF_SMARTAPPLY_MODEL, or GPTDIFF_MODEL selects the model.
+PATCHLING_LLM_BASE_URL overrides the endpoint (default https://nano-gpt.com/api/v1/).
+LIVE_LLM_MODEL, PATCHLING_SMARTAPPLY_MODEL, or PATCHLING_MODEL selects the model.
 """
 import json
 import os
@@ -21,7 +21,7 @@ CASES = json.loads((Path(__file__).parent / "fixtures" / "live_cases.json").read
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("LIVE_LLM") != "1",
-    reason="live LLM tests are opt-in; set LIVE_LLM=1 and GPTDIFF_LLM_API_KEY",
+    reason="live LLM tests are opt-in; set LIVE_LLM=1 and PATCHLING_LLM_API_KEY",
 )
 
 
@@ -48,13 +48,13 @@ def _grade(case, files):
 
 
 def test_live_harness_cases():
-    api_key = os.environ.get("GPTDIFF_LLM_API_KEY")
+    api_key = os.environ.get("PATCHLING_LLM_API_KEY")
     if not api_key:
-        pytest.fail("LIVE_LLM=1 requires GPTDIFF_LLM_API_KEY")
+        pytest.fail("LIVE_LLM=1 requires PATCHLING_LLM_API_KEY")
     model = (
         os.environ.get("LIVE_LLM_MODEL")
-        or os.environ.get("GPTDIFF_SMARTAPPLY_MODEL")
-        or os.environ.get("GPTDIFF_MODEL")
+        or os.environ.get("PATCHLING_SMARTAPPLY_MODEL")
+        or os.environ.get("PATCHLING_MODEL")
     )
 
     def go(case):
