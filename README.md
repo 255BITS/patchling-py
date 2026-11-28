@@ -52,14 +52,14 @@ Verify the installed CLI version with `patchling --version` or `patchling-apply 
 
 ### 2. Set your API key
 
-Works with any OpenAI-compatible endpoint. Get a key at [nano-gpt.com/api](https://nano-gpt.com/api), or point `GPTDIFF_LLM_BASE_URL` at your own provider.
+Works with any OpenAI-compatible endpoint. Get a key at [nano-gpt.com/api](https://nano-gpt.com/api), or point `PATCHLING_LLM_BASE_URL` at your own provider.
 
 ```bash
 # Linux/macOS
-export GPTDIFF_LLM_API_KEY='your-api-key'
+export PATCHLING_LLM_API_KEY='your-api-key'
 
 # Windows
-set GPTDIFF_LLM_API_KEY=your-api-key
+set PATCHLING_LLM_API_KEY=your-api-key
 ```
 
 ### 3. Transform files in your code
@@ -87,7 +87,7 @@ See [examples/usage_example.py](examples/usage_example.py) for a runnable versio
 
 ## Core API
 
-- `generate_diff(environment: str, goal: str, model: str = ...) -> str` — generates a unified diff implementing the goal. `model` defaults to the `GPTDIFF_MODEL` env var.
+- `generate_diff(environment: str, goal: str, model: str = ...) -> str` — generates a unified diff implementing the goal. `model` defaults to the `PATCHLING_MODEL` env var.
 - `smartapply(diff_text: str, files: dict[str, str], model: str = ...) -> dict[str, str]` — applies a diff with AI-powered conflict resolution. Handles new files, deletions, and hunks that standard patching rejects. Returns a new dict; input is not mutated.
 - `build_environment(files: dict[str, str]) -> str` — serializes a files dict into the environment string `generate_diff` expects. Pass `filter_relevant=True` and `task=` to drop files a cheap model marks irrelevant first.
 - `filter_relevant(files, task, model=..., concurrency=..., cache=...) -> FilterRelevantResult` — opt-in relevance filter for large directories. Each file is sent, with the task, to a cheap OpenAI-compatible model that answers yes/no. Only the `yes` files are returned for `generate_diff` and `smartapply`. The default model is `xiaomi/mimo-v2.6-flash` (Flask recall 1.0 and ~0.8x overhead figures are UNVERIFIED). The JS counterpart is `filterRelevant`.
@@ -122,25 +122,29 @@ This is the pattern [nanoodle.com](https://nanoodle.com) runs in the browser (vi
 |-------|----------|-------|
 | `deepseek/deepseek-v4.1-flash-1017` | Generating diffs | **Default** (`DEFAULT_MODEL`); $0.10 / $0.60 per 1M tokens |
 | `xiaomi/mimo-v2.6-pro` / `anthropic/claude-sonnet-4.6` | Complex or context-sensitive changes | $0.435 / $0.87 and $3 / $15 per 1M tokens |
-| `openai/gpt-5-mini` | Applying diffs (`smartapply`) | A cheap choice for the CLI's `GPTDIFF_SMARTAPPLY_MODEL` (or `model=` in the library); $0.25 / $2 per 1M tokens |
+| `openai/gpt-5-mini` | Applying diffs (`smartapply`) | A cheap choice for the CLI's `PATCHLING_SMARTAPPLY_MODEL` (or `model=` in the library); $0.25 / $2 per 1M tokens |
 | `gemini-2.5-flash-lite` | Simple text changes | $0.10 / $0.40 per 1M tokens |
 
 Ids and prices are from NanoGPT's public model list (`https://nano-gpt.com/api/v1/models?detailed=true`) as of 2026-10-21. Use `--model` to select a compatible text-generation model.
 
 ```bash
-export GPTDIFF_MODEL='deepseek/deepseek-v4.1-flash-1017'
-export GPTDIFF_SMARTAPPLY_MODEL='openai/gpt-5-mini'
+export PATCHLING_MODEL='deepseek/deepseek-v4.1-flash-1017'
+export PATCHLING_SMARTAPPLY_MODEL='openai/gpt-5-mini'
 ```
 
 ### Environment variables
 
 | Variable | Purpose | Default |
 |----------|---------|---------|
-| `GPTDIFF_LLM_API_KEY` | API key (required) | — |
-| `GPTDIFF_MODEL` | Model for diff generation | `deepseek/deepseek-v4.1-flash-1017` (`DEFAULT_MODEL`) |
-| `GPTDIFF_SMARTAPPLY_MODEL` | CLI apply model: `patchling --applymodel` or `patchling-apply --model` overrides it | `openai/gpt-4.1-mini`. Never falls back to `GPTDIFF_MODEL` |
-| `GPTDIFF_LLM_BASE_URL` | OpenAI-compatible endpoint | `https://nano-gpt.com/api/v1/` |
-| `GPTDIFF_FILTER_MODEL` | Cheap model for `filter_relevant` | `xiaomi/mimo-v2.6-flash` (Flask recall 1.0 / ~0.8x overhead: UNVERIFIED) |
+| `PATCHLING_LLM_API_KEY` | API key (required) | — |
+| `PATCHLING_MODEL` | Model for diff generation | `deepseek/deepseek-v4.1-flash-1017` (`DEFAULT_MODEL`) |
+| `PATCHLING_SMARTAPPLY_MODEL` | CLI apply model: `patchling --applymodel` or `patchling-apply --model` overrides it | `openai/gpt-4.1-mini`. Never falls back to `PATCHLING_MODEL` |
+| `PATCHLING_LLM_BASE_URL` | OpenAI-compatible endpoint | `https://nano-gpt.com/api/v1/` |
+| `PATCHLING_FILTER_MODEL` | Cheap model for `filter_relevant` | `xiaomi/mimo-v2.6-flash` (Flask recall 1.0 / ~0.8x overhead: UNVERIFIED) |
+
+> Legacy `GPTDIFF_` spellings of these variables (from the project's gptdiff
+> days) still work as aliases: each is consulted when its `PATCHLING_` name is
+> unset, and `PATCHLING_` wins when both are set.
 
 ---
 

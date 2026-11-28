@@ -9,11 +9,11 @@
 def generate_diff(
     environment: str,
     goal: str,
-    model: str | None = None,  # GPTDIFF_MODEL, else patchling.DEFAULT_MODEL ("deepseek/deepseek-v4.1-flash-1017")
+    model: str | None = None,  # PATCHLING_MODEL, else patchling.DEFAULT_MODEL ("deepseek/deepseek-v4.1-flash-1017")
     temperature: float = 1.0,
     max_tokens: int = 32000,
-    api_key: str | None = None,  # Can also set via GPTDIFF_LLM_API_KEY or set_env
-    base_url: str | None = None,  # GPTDIFF_LLM_BASE_URL, else DEFAULT_BASE_URL
+    api_key: str | None = None,  # Can also set via PATCHLING_LLM_API_KEY or set_env
+    base_url: str | None = None,  # PATCHLING_LLM_BASE_URL, else DEFAULT_BASE_URL
     prepend: str | None = None,  # Path to file or URL whose content will be prepended to the system prompt
     anthropic_budget_tokens: int | None = None,
     images: list[str] | None = None,  # List of image file paths encoded and sent with the prompt
@@ -55,7 +55,7 @@ diff = generate_diff(env, "Translate greeting to Spanish")
 def smartapply(  # AI-powered patch resolver
     diff_text: str,
     files: dict[str, str],
-    model: str | None = None,  # GPTDIFF_MODEL, else DEFAULT_MODEL
+    model: str | None = None,  # PATCHLING_MODEL, else DEFAULT_MODEL
     api_key: str | None = None,
     base_url: str | None = None,
     max_tokens: int | None = None,  # sized from the file when omitted
@@ -162,8 +162,8 @@ from patchling import (
     strip_bad_output,      # unwrap a markdown fence around a rewritten file
     call_llm,              # one chat completion (OpenAI-compatible or Anthropic)
     call_llm_for_diff,     # prompt a model and collect diff tool output
-    resolve_api_key,       # explicit key, else GPTDIFF_LLM_API_KEY
-    resolve_base_url,      # explicit URL, else GPTDIFF_LLM_BASE_URL, else DEFAULT_BASE_URL
+    resolve_api_key,       # explicit key, else PATCHLING_LLM_API_KEY
+    resolve_base_url,      # explicit URL, else PATCHLING_LLM_BASE_URL, else DEFAULT_BASE_URL
     get_env,               # set_env override, then the process environment
     set_env,               # register an override; pass None to clear it
     DEFAULT_MODEL,         # "deepseek/deepseek-v4.1-flash-1017"
@@ -176,10 +176,10 @@ from patchling import (
 ```python
 from patchling import set_env, resolve_api_key, DEFAULT_MODEL
 
-set_env("GPTDIFF_LLM_API_KEY", "key_123")
-set_env("GPTDIFF_MODEL", "xiaomi/mimo-v2.6-pro")
+set_env("PATCHLING_LLM_API_KEY", "key_123")
+set_env("PATCHLING_MODEL", "xiaomi/mimo-v2.6-pro")
 assert resolve_api_key() == "key_123"
-set_env("GPTDIFF_MODEL", None)  # fall back to the process environment, then DEFAULT_MODEL
+set_env("PATCHLING_MODEL", None)  # fall back to the process environment, then DEFAULT_MODEL
 ```
 
 `extract_diff_blocks` returns every fence whose language is exactly `diff`, including when the fence is surrounded by prose. Text with no `diff` fence is left for `parse_diff_per_file` to read as a raw diff.
@@ -190,7 +190,7 @@ set_env("GPTDIFF_MODEL", None)  # fall back to the process environment, then DEF
 def filter_relevant(
     files: Dict[str, str],
     task: str,
-    model: str = None,          # $GPTDIFF_FILTER_MODEL or xiaomi/mimo-v2.6-flash
+    model: str = None,          # $PATCHLING_FILTER_MODEL or xiaomi/mimo-v2.6-flash
                                 # Flask recall 1.0 / ~0.8x overhead: UNVERIFIED
     concurrency: int = 8,
     cache=None,                 # RelevanceCache, path, None, or False
@@ -204,7 +204,7 @@ def filter_relevant(
 ) -> FilterRelevantResult
 ```
 
-Opt-in relevance filter for large directories, and the Python counterpart of the JS library's `filterRelevant`. For each file, the full contents and the task are sent to a cheap OpenAI-compatible model (same `GPTDIFF_LLM_API_KEY` / `GPTDIFF_LLM_BASE_URL` resolution as `generate_diff`). The model is asked whether the file is relevant. Only `yes` files are returned in `result.files` for `generate_diff` and `smartapply`. The default model is `xiaomi/mimo-v2.6-flash`. A pallets/flask pass reported recall 1.0 and about 0.8x the token overhead of the next model tried. Those figures are **UNVERIFIED**.
+Opt-in relevance filter for large directories, and the Python counterpart of the JS library's `filterRelevant`. For each file, the full contents and the task are sent to a cheap OpenAI-compatible model (same `PATCHLING_LLM_API_KEY` / `PATCHLING_LLM_BASE_URL` resolution as `generate_diff`). The model is asked whether the file is relevant. Only `yes` files are returned in `result.files` for `generate_diff` and `smartapply`. The default model is `xiaomi/mimo-v2.6-flash`. A pallets/flask pass reported recall 1.0 and about 0.8x the token overhead of the next model tried. Those figures are **UNVERIFIED**.
 
 `result.decisions` has one record per input file: `path`, `decision` (`yes` or `no`), `reason`, `raw` (the model text), `tokens`, `cached`, `skipped_reason` (`binary`, `oversize`, `truncated`, or `ignored`), `error` when that file's call failed or the answer was empty or malformed, and `failed_open` for those includes. `result.failed_open` lists them; `result.to_dict()` counts them. Malformed answers are failed open too, so the count matches the number of fallbacks.
 
@@ -281,13 +281,13 @@ updated = smartapply(diff, result.files)
 ```python
 # Option 1: process environment
 import os
-os.environ['GPTDIFF_LLM_API_KEY'] = 'key_123'
-os.environ['GPTDIFF_LLM_BASE_URL'] = 'https://api.example.com/v1'
+os.environ['PATCHLING_LLM_API_KEY'] = 'key_123'
+os.environ['PATCHLING_LLM_BASE_URL'] = 'https://api.example.com/v1'
 
 # Option 2: set_env overrides (checked before the process environment)
 from patchling import set_env
-set_env('GPTDIFF_LLM_API_KEY', 'key_123')
-set_env('GPTDIFF_LLM_BASE_URL', 'https://api.example.com/v1')
+set_env('PATCHLING_LLM_API_KEY', 'key_123')
+set_env('PATCHLING_LLM_BASE_URL', 'https://api.example.com/v1')
 
 # Option 3: direct parameters. These win over both of the above.
 generate_diff(
@@ -328,7 +328,7 @@ except Exception as e:
    
 2. **Model Selection**:
    - `deepseek/deepseek-v4.1-flash-1017`: the default (`DEFAULT_MODEL`) for generating diffs
-   - `openai/gpt-5-mini`: a cheap choice for smartapply (pass it as `model=`; the CLI reads `GPTDIFF_SMARTAPPLY_MODEL`)
+   - `openai/gpt-5-mini`: a cheap choice for smartapply (pass it as `model=`; the CLI reads `PATCHLING_SMARTAPPLY_MODEL`)
    - `gemini-2.5-flash-lite`: a cheap choice for simple text modifications
 
 ## Edge Case Handling
@@ -447,11 +447,11 @@ Agent loops transform Patchling from a productivity tool into an autonomous code
 
 See [Agent Loops](examples/automation.md) for battle-tested patterns and bash recipes.
 
-**Library `smartapply()`** does not read any `GPTDIFF_SMARTAPPLY_*` variable. Its model is the explicit `model` argument, else `GPTDIFF_MODEL`, else `DEFAULT_MODEL`. The API key and base URL come from the `api_key` / `base_url` arguments, else `GPTDIFF_LLM_API_KEY` and `GPTDIFF_LLM_BASE_URL`.
+**Library `smartapply()`** does not read any `PATCHLING_SMARTAPPLY_*` variable. Its model is the explicit `model` argument, else `PATCHLING_MODEL`, else `DEFAULT_MODEL`. The API key and base URL come from the `api_key` / `base_url` arguments, else `PATCHLING_LLM_API_KEY` and `PATCHLING_LLM_BASE_URL`.
 
 **CLI only (`patchling --apply`).** The apply step reads separate variables:
- - `GPTDIFF_SMARTAPPLY_MODEL`: Model for the apply step. `--applymodel` overrides it. If it is unset or blank, the CLI uses `openai/gpt-4.1-mini`. It never falls back to `GPTDIFF_MODEL` or `--model`.
- - `GPTDIFF_SMARTAPPLY_API_KEY`: API key for the apply step (defaults to `GPTDIFF_LLM_API_KEY` if not set)
- - `GPTDIFF_SMARTAPPLY_BASE_URL`: Base URL for the apply step (defaults to `GPTDIFF_LLM_BASE_URL`, then `https://nano-gpt.com/api/v1/`, if not set)
+ - `PATCHLING_SMARTAPPLY_MODEL`: Model for the apply step. `--applymodel` overrides it. If it is unset or blank, the CLI uses `openai/gpt-4.1-mini`. It never falls back to `PATCHLING_MODEL` or `--model`.
+ - `PATCHLING_SMARTAPPLY_API_KEY`: API key for the apply step (defaults to `PATCHLING_LLM_API_KEY` if not set)
+ - `PATCHLING_SMARTAPPLY_BASE_URL`: Base URL for the apply step (defaults to `PATCHLING_LLM_BASE_URL`, then `https://nano-gpt.com/api/v1/`, if not set)
 
 See the [CLI reference](cli.md) for the full `--apply` behavior.

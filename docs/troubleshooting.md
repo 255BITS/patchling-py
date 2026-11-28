@@ -6,18 +6,18 @@
 
 ### Issue 1: API Key Not Found
 **Description:**
-You receive an error message indicating that the GPTDIFF_LLM_API_KEY environment variable is required.
+You receive an error message indicating that the PATCHLING_LLM_API_KEY environment variable is required.
 
 **Solution:**
-- Ensure that you have set the GPTDIFF_LLM_API_KEY environment variable correctly. For Linux/MacOS, you can set it using:
+- Ensure that you have set the PATCHLING_LLM_API_KEY environment variable correctly. For Linux/MacOS, you can set it using:
     ```bash
-    export GPTDIFF_LLM_API_KEY='your-api-key'
+    export PATCHLING_LLM_API_KEY='your-api-key'
     ```
 - For Windows, use:
     ```cmd
-    set GPTDIFF_LLM_API_KEY=your-api-key
+    set PATCHLING_LLM_API_KEY=your-api-key
     ```
-- Verify that the API key is correctly set by running `echo $GPTDIFF_LLM_API_KEY` on Linux/MacOS or `echo %GPTDIFF_LLM_API_KEY%` on Windows.
+- Verify that the API key is correctly set by running `echo $PATCHLING_LLM_API_KEY` on Linux/MacOS or `echo %PATCHLING_LLM_API_KEY%` on Windows.
 
 ### Issue 2: Unable to Apply Generated Diff
 **Description:**
@@ -85,7 +85,7 @@ You encounter `UnicodeDecodeError` while reading some files.
 The model seems to be generating incorrect or irrelevant diffs.
 
 **Solution:**
-1. Check that you're using the appropriate model for your task. The default model can be changed by setting the `GPTDIFF_MODEL` environment variable.
+1. Check that you're using the appropriate model for your task. The default model can be changed by setting the `PATCHLING_MODEL` environment variable.
 2. Try adjusting the `--temperature` parameter for more deterministic output:
     ```bash
     patchling "your prompt" --temperature 0.3
@@ -134,7 +134,7 @@ Running agent loops is consuming more API credits than expected.
     ```
 2. Use a faster, cheaper model for iterative improvements:
     ```bash
-    export GPTDIFF_MODEL='gemini-2.5-flash-lite'
+    export PATCHLING_MODEL='gemini-2.5-flash-lite'
     ```
 3. Target specific directories to reduce context size:
     ```bash

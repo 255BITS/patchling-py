@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **Environment variables are now named `PATCHLING_` instead of `GPTDIFF_`.**
+  `PATCHLING_MODEL`, `PATCHLING_LLM_BASE_URL`, `PATCHLING_LLM_API_KEY`,
+  `PATCHLING_FILTER_MODEL`, `PATCHLING_SMARTAPPLY_MODEL`,
+  `PATCHLING_SMARTAPPLY_BASE_URL` and `PATCHLING_SMARTAPPLY_API_KEY` are the
+  canonical names across the library, the CLI and the docs. The `GPTDIFF_`
+  spellings from the project's gptdiff days keep working as legacy aliases:
+  they are consulted when the `PATCHLING_` name is unset, and `PATCHLING_`
+  always wins when both are set. The `gptdiff` / `gptpatch` command aliases
+  are unchanged.
+
 ## 0.9.5 — 2026-11-09
 
 ### Fixed

@@ -29,7 +29,7 @@ patchling-apply path/to/diff.patch
 ## Options
 
 - **--project-dir**: Specify the target directory for applying the diff (default: current directory)
-- **--model**: (Optional) Starting in 0.9.5, selects the model used to apply the diff. This overrides `GPTDIFF_SMARTAPPLY_MODEL`. The default is `openai/gpt-4.1-mini`.
+- **--model**: (Optional) Starting in 0.9.5, selects the model used to apply the diff. This overrides `PATCHLING_SMARTAPPLY_MODEL`. The default is `openai/gpt-4.1-mini`.
 - **--max_tokens**: (Optional) Maximum tokens to use for LLM responses
 - **--nobeep**: Disable the completion beep notification
 - **--dumb**: Attempt to apply the diff using standard patch logic (like git apply) before falling back to smart apply

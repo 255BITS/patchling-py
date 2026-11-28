@@ -16,10 +16,10 @@ Get your API key from [nano-gpt.com/api](https://nano-gpt.com/api), then set it:
 
 ```bash
 # Linux/macOS
-export GPTDIFF_LLM_API_KEY='your-api-key'
+export PATCHLING_LLM_API_KEY='your-api-key'
 
 # Windows
-set GPTDIFF_LLM_API_KEY=your-api-key
+set PATCHLING_LLM_API_KEY=your-api-key
 ```
 
 ## Step 3: Your First Transformation
@@ -45,7 +45,7 @@ Applying changes...
 ✅ Successfully applied patch to 3 files
 ```
 
-**Tip:** The default model is `deepseek/deepseek-v4.1-flash-1017` (`DEFAULT_MODEL`; set `GPTDIFF_MODEL` to change it). For very simple changes you can pick a cheaper model:
+**Tip:** The default model is `deepseek/deepseek-v4.1-flash-1017` (`DEFAULT_MODEL`; set `PATCHLING_MODEL` to change it). For very simple changes you can pick a cheaper model:
 ```bash
 patchling "Fix typos in comments" --model gemini-2.5-flash-lite --apply
 ```

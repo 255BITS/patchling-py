@@ -591,7 +591,7 @@ def _check_policy(name: str, value: str) -> str:
 def _resolve_model(model: Optional[str]) -> str:
     from .env import get_env
 
-    return model or get_env("GPTDIFF_FILTER_MODEL") or DEFAULT_FILTER_MODEL
+    return model or get_env("PATCHLING_FILTER_MODEL") or DEFAULT_FILTER_MODEL
 
 
 def output_token_budget(model: Optional[str], requested: int) -> int:
@@ -1211,8 +1211,8 @@ def filter_relevant(
     ``max_tokens`` to disable that limit. ``skip_patterns`` defaults to
     lockfiles and minified bundles; pass an empty sequence to disable that.
     Credentials resolve the same way as the rest of the library: explicit
-    ``api_key`` / ``base_url``, then ``GPTDIFF_LLM_API_KEY`` and
-    ``GPTDIFF_LLM_BASE_URL`` (including ``set_env`` overrides).
+    ``api_key`` / ``base_url``, then ``PATCHLING_LLM_API_KEY`` and
+    ``PATCHLING_LLM_BASE_URL`` (including ``set_env`` overrides).
 
     JavaScript camelCase options (``onBinary``, ``maxBytes``, ``ignore``,
     ``retries``, ``retryBaseMs``, and every other key of
@@ -1367,7 +1367,7 @@ def filter_relevant(
             break
     if needs_call and not api_key:
         raise RuntimeError(
-            "GPTDIFF_LLM_API_KEY is required for the relevance filter. "
+            "PATCHLING_LLM_API_KEY is required for the relevance filter. "
             "Set it in the environment or pass api_key=."
         )
 

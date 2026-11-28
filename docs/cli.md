@@ -62,7 +62,7 @@ patchling "Refactor legacy API" --temperature 0.3
 
 ### Model Selection
 `--model`
-**Choose LLM model (default: $GPTDIFF_MODEL or `deepseek/deepseek-v4.1-flash-1017`, which is `DEFAULT_MODEL`)**
+**Choose LLM model (default: $PATCHLING_MODEL or `deepseek/deepseek-v4.1-flash-1017`, which is `DEFAULT_MODEL`)**
 *Options:* a compatible text-generation model, for example `xiaomi/mimo-v2.6-pro` or `anthropic/claude-sonnet-4.6` (complex changes) and `gemini-2.5-flash-lite` (simple, cheap)
 *Example:*
 ```bash
@@ -78,7 +78,7 @@ patchling "Update config system" config/ utils/config_loader.py
 ```
 
 `--max_tokens <number>`: Set the maximum number of tokens for the API response (default: 30000)
-`--applymodel <model_name>`: Model used by `--apply` to rewrite each changed file (smartapply). If not given, the CLI uses `GPTDIFF_SMARTAPPLY_MODEL` when it is set and non-blank, and otherwise `openai/gpt-4.1-mini`. It does **not** fall back to `--model` or `GPTDIFF_MODEL`, which only choose the model that generates the diff. With `--apply`, every file in the diff is sent to this model, except deleted files (`+++ /dev/null`), which are removed without a model call. Each request uses `--max_tokens`.
+`--applymodel <model_name>`: Model used by `--apply` to rewrite each changed file (smartapply). If not given, the CLI uses `PATCHLING_SMARTAPPLY_MODEL` when it is set and non-blank, and otherwise `openai/gpt-4.1-mini`. It does **not** fall back to `--model` or `PATCHLING_MODEL`, which only choose the model that generates the diff. With `--apply`, every file in the diff is sent to this model, except deleted files (`+++ /dev/null`), which are removed without a model call. Each request uses `--max_tokens`.
 `--nowarn`: Disable the warning and confirmation prompt for large token usage
 `--verbose`: Enable verbose output for detailed information during execution
 
@@ -91,7 +91,7 @@ before retrying or allowing an automation loop to continue. See
 
 ### Relevance filter
 
-For a large tree, `--filter-relevant` asks a cheap model whether each file matters to the prompt and sends only the `yes` files on to diff generation. The same base URL and API key as the rest of the tool are used (`GPTDIFF_LLM_BASE_URL`, `GPTDIFF_LLM_API_KEY`). The model defaults to `GPTDIFF_FILTER_MODEL` or `xiaomi/mimo-v2.6-flash`. A pallets/flask pass reported recall 1.0 and about 0.8x the token overhead of the next model tried. Those figures are **UNVERIFIED**. Each check uses prompt version 3, 1024 output tokens, and `reasoning_effort=low`.
+For a large tree, `--filter-relevant` asks a cheap model whether each file matters to the prompt and sends only the `yes` files on to diff generation. The same base URL and API key as the rest of the tool are used (`PATCHLING_LLM_BASE_URL`, `PATCHLING_LLM_API_KEY`). The model defaults to `PATCHLING_FILTER_MODEL` or `xiaomi/mimo-v2.6-flash`. A pallets/flask pass reported recall 1.0 and about 0.8x the token overhead of the next model tried. Those figures are **UNVERIFIED**. Each check uses prompt version 3, 1024 output tokens, and `reasoning_effort=low`.
 
 ```bash
 patchling "Add structured logging to the request handlers" --filter-relevant --call
@@ -122,17 +122,17 @@ patchling "Remove deprecated features" --nobeep
 
 ### Environment Variables
 Patchling uses the following environment variables:
-- `GPTDIFF_LLM_API_KEY`: API key for the LLM service
-- `GPTDIFF_LLM_BASE_URL`: Base URL for the LLM API (default: https://nano-gpt.com/api/v1/)
-- `GPTDIFF_MODEL`: Default model for generating diffs (default: `deepseek/deepseek-v4.1-flash-1017`, exported as `DEFAULT_MODEL`)
-- `GPTDIFF_FILTER_MODEL`: Cheap model for `--filter-relevant` (default: xiaomi/mimo-v2.6-flash). Flask recall 1.0 and ~0.8x overhead figures for that default are UNVERIFIED.
+- `PATCHLING_LLM_API_KEY`: API key for the LLM service
+- `PATCHLING_LLM_BASE_URL`: Base URL for the LLM API (default: https://nano-gpt.com/api/v1/)
+- `PATCHLING_MODEL`: Default model for generating diffs (default: `deepseek/deepseek-v4.1-flash-1017`, exported as `DEFAULT_MODEL`)
+- `PATCHLING_FILTER_MODEL`: Cheap model for `--filter-relevant` (default: xiaomi/mimo-v2.6-flash). Flask recall 1.0 and ~0.8x overhead figures for that default are UNVERIFIED.
 
 For the CLI's `--apply` step (smartapply), you can set separate variables:
-- `GPTDIFF_SMARTAPPLY_MODEL`: Model for applying diffs. `--applymodel` overrides it. If it is unset or blank, the CLI uses `openai/gpt-4.1-mini`, not `GPTDIFF_MODEL`.
-- `GPTDIFF_SMARTAPPLY_API_KEY`: API key for smartapply (defaults to `GPTDIFF_LLM_API_KEY` if not set)
-- `GPTDIFF_SMARTAPPLY_BASE_URL`: Base URL for smartapply (defaults to `GPTDIFF_LLM_BASE_URL`, then `https://nano-gpt.com/api/v1/`, if not set)
+- `PATCHLING_SMARTAPPLY_MODEL`: Model for applying diffs. `--applymodel` overrides it. If it is unset or blank, the CLI uses `openai/gpt-4.1-mini`, not `PATCHLING_MODEL`.
+- `PATCHLING_SMARTAPPLY_API_KEY`: API key for smartapply (defaults to `PATCHLING_LLM_API_KEY` if not set)
+- `PATCHLING_SMARTAPPLY_BASE_URL`: Base URL for smartapply (defaults to `PATCHLING_LLM_BASE_URL`, then `https://nano-gpt.com/api/v1/`, if not set)
 
-These variables are read by the CLI only. The Python `smartapply()` function uses its `model` argument, or else `GPTDIFF_MODEL`, then `DEFAULT_MODEL`. It also tries a deterministic patch first and calls the model only for files that patch cannot handle.
+These variables are read by the CLI only. The Python `smartapply()` function uses its `model` argument, or else `PATCHLING_MODEL`, then `DEFAULT_MODEL`. It also tries a deterministic patch first and calls the model only for files that patch cannot handle.
 
 These allow you to use different models or credentials for generating and applying diffs—perfect for virtual team flexibility!
 

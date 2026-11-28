@@ -256,18 +256,18 @@ def _convert_openai_message_to_anthropic(message):
 
 
 def resolve_api_key(api_key: str | None = None) -> str | None:
-    """Prefer an explicit key, then ``GPTDIFF_LLM_API_KEY``."""
-    return api_key or get_env("GPTDIFF_LLM_API_KEY")
+    """Prefer an explicit key, then ``PATCHLING_LLM_API_KEY``."""
+    return api_key or get_env("PATCHLING_LLM_API_KEY")
 
 
 def resolve_base_url(base_url: str | None = None) -> str:
-    """Prefer an explicit URL, then ``GPTDIFF_LLM_BASE_URL``, then ``DEFAULT_BASE_URL``."""
-    return base_url or get_env("GPTDIFF_LLM_BASE_URL", DEFAULT_BASE_URL) or DEFAULT_BASE_URL
+    """Prefer an explicit URL, then ``PATCHLING_LLM_BASE_URL``, then ``DEFAULT_BASE_URL``."""
+    return base_url or get_env("PATCHLING_LLM_BASE_URL", DEFAULT_BASE_URL) or DEFAULT_BASE_URL
 
 
 def resolve_model(model: str | None = None) -> str:
-    """Prefer an explicit model, then ``GPTDIFF_MODEL``, then ``DEFAULT_MODEL``."""
-    return model or get_env("GPTDIFF_MODEL", DEFAULT_MODEL) or DEFAULT_MODEL
+    """Prefer an explicit model, then ``PATCHLING_MODEL``, then ``DEFAULT_MODEL``."""
+    return model or get_env("PATCHLING_MODEL", DEFAULT_MODEL) or DEFAULT_MODEL
 
 
 def call_llm(
@@ -874,7 +874,7 @@ def parse_arguments():
     parser.add_argument('--model', type=str, default=None, help='Model to use for the API call.')
     parser.add_argument(
         '--applymodel', type=str, default=None,
-        help='Model to use for applying the diff. Overrides GPTDIFF_SMARTAPPLY_MODEL env var; if not set, defaults to "openai/gpt-4.1-mini".')
+        help='Model to use for applying the diff. Overrides PATCHLING_SMARTAPPLY_MODEL env var; if not set, defaults to "openai/gpt-4.1-mini".')
 
     parser.add_argument('--image', action='append', default=[], help='Path to an image file to include in the request. Can be provided multiple times.')
 
@@ -886,7 +886,7 @@ def parse_arguments():
         help='Ask a cheap model which files are relevant to the prompt, and send only the yes files to generate the diff.')
     parser.add_argument(
         '--filter-model', type=str, default=None,
-        help='Model for --filter-relevant (default: $GPTDIFF_FILTER_MODEL or xiaomi/mimo-v2.6-flash).')
+        help='Model for --filter-relevant (default: $PATCHLING_FILTER_MODEL or xiaomi/mimo-v2.6-flash).')
     parser.add_argument(
         '--filter-concurrency', type=int, default=8,
         help='Maximum number of relevance checks to run at once (default: 8).')
@@ -1148,15 +1148,15 @@ def smart_apply_patch(project_dir, diff_text, user_prompt, args, original_files=
             if explicit_model:
                 model = explicit_model
             else:
-                model = (get_env("GPTDIFF_SMARTAPPLY_MODEL") or "").strip() or 'openai/gpt-4.1-mini'
+                model = (get_env("PATCHLING_SMARTAPPLY_MODEL") or "").strip() or 'openai/gpt-4.1-mini'
 
-            smart_api_key = get_env("GPTDIFF_SMARTAPPLY_API_KEY")
+            smart_api_key = get_env("PATCHLING_SMARTAPPLY_API_KEY")
             if smart_api_key and smart_api_key.strip():
                 api_key = smart_api_key
             else:
-                api_key = get_env("GPTDIFF_LLM_API_KEY")
+                api_key = get_env("PATCHLING_LLM_API_KEY")
 
-            smart_base_url = get_env("GPTDIFF_SMARTAPPLY_BASE_URL")
+            smart_base_url = get_env("PATCHLING_SMARTAPPLY_BASE_URL")
             if smart_base_url and smart_base_url.strip():
                 base_url = smart_base_url
             else:
@@ -1419,9 +1419,9 @@ def main():
         exit(0)
     else:
         # Validate API key presence before any API operations
-        if not get_env("GPTDIFF_LLM_API_KEY"):
-            print("\033[1;31mError: GPTDIFF_LLM_API_KEY environment variable required\033[0m")
-            print("Set it with: export GPTDIFF_LLM_API_KEY='your-key'")
+        if not get_env("PATCHLING_LLM_API_KEY"):
+            print("\033[1;31mError: PATCHLING_LLM_API_KEY environment variable required\033[0m")
+            print("Set it with: export PATCHLING_LLM_API_KEY='your-key'")
             sys.exit(1)
 
         # Confirm large requests without specified files

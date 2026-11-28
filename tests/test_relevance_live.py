@@ -1,7 +1,7 @@
 """Live relevance-filter check. Skipped unless LIVE_LLM=1.
 
 CI runs the mocked tests only. This module calls the configured
-OpenAI-compatible endpoint with GPTDIFF_LLM_API_KEY and does not run in CI.
+OpenAI-compatible endpoint with PATCHLING_LLM_API_KEY and does not run in CI.
 """
 
 import os
@@ -15,8 +15,8 @@ pytestmark = pytest.mark.skipif(
 
 
 def test_live_filter_relevant_yes_and_no():
-    api_key = os.getenv("GPTDIFF_LLM_API_KEY")
-    assert api_key, "GPTDIFF_LLM_API_KEY is required when LIVE_LLM=1"
+    api_key = os.getenv("PATCHLING_LLM_API_KEY")
+    assert api_key, "PATCHLING_LLM_API_KEY is required when LIVE_LLM=1"
 
     from patchling import filter_relevant
 
