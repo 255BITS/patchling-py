@@ -1,6 +1,7 @@
 """Exercise the public coroutines with real SDK clients and in-memory HTTP."""
 import asyncio
 import json
+from pathlib import Path
 
 import httpx
 import openai
@@ -302,3 +303,29 @@ async def test_injected_async_generation_and_legacy_prepend(tmp_path):
         diff = await patchling.agenerate_diff("files", "goal", api_key="test", prepend=str(instructions),
                                                call_llm=custom_model)
     assert diff == "x\n" and warning[0].filename == __file__
+
+
+REWRITE_CASES = json.loads(
+    (Path(__file__).parent / "fixtures" / "parity" / "smartapply-rewrite.json").read_text()
+)["cases"]
+
+
+@pytest.mark.parametrize("case", REWRITE_CASES, ids=lambda case: case["id"])
+async def test_async_model_rewrites_use_the_parity_contract(case, transport, monkeypatch):
+    monkeypatch.setattr(core, "_try_local_apply", lambda *args: None)
+    calls = []
+
+    def respond(request):
+        calls.append(request)
+        return completion(case["modelOutput"])
+
+    transport(respond)
+    files = dict(case["original"])
+    if case["expected"] == "SmartApplyError":
+        with pytest.raises(patchling.SmartApplyError):
+            await patchling.asmartapply(case["diff"], files, api_key="test")
+    else:
+        updated = await patchling.asmartapply(case["diff"], files, api_key="test")
+        assert updated == {"f.txt": case["modelOutput"]}
+    assert len(calls) == 1
+    assert files == case["original"]
