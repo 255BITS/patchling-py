@@ -12,6 +12,8 @@ import re
 import hashlib
 from collections import defaultdict
 
+from .editblocks import apply_edit_blocks, is_parsed_edit_block, read_edit_blocks
+
 # Same separators as extractDiffBlocks in 255BITS/patchling (src/text.js).
 # str.splitlines() also splits on vertical tab and unicode separators, which
 # would diverge from that reference.
@@ -98,6 +100,28 @@ def resolve_within(root: str | Path, rel_path: str | Path) -> Path:
     if resolved != root_resolved and root_resolved not in resolved.parents:
         raise UnsafePathError(f"Refusing path outside project root: {rel!r}")
     return joined
+
+
+def is_deletion_patch(patch: str) -> bool:
+    return "+++ /dev/null" in patch and not is_parsed_edit_block(patch)
+
+
+def apply_edit_files(project_dir, file_patches) -> bool:
+    """Validate all SEARCH targets before writing. A failed --dumb attempt can be retried."""
+    writes = []
+    for path, patch in file_patches:
+        target = resolve_within(project_dir, path)
+        original = target.read_bytes() if target.exists() else None
+        updated = apply_patch_to_content((original or b"").decode("utf-8"), patch)
+        if updated is None:
+            raise ValueError(f"SEARCH did not identify a unique target in {path}")
+        data = updated.encode("utf-8")
+        if data != original:
+            writes.append((target, data))
+    for target, data in writes:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+    return bool(writes)
 
 
 def apply_diff(project_dir: str | Path, diff_text: str) -> bool:
@@ -226,6 +250,13 @@ def apply_diff(project_dir: str | Path, diff_text: str) -> bool:
         print("No file patches found in diff.")
         return False
 
+    if is_parsed_edit_block(file_patches[0][1]):
+        try:
+            return apply_edit_files(project_dir, file_patches)
+        except ValueError as exc:
+            print(str(exc))
+            return False
+
     # Reject any path that escapes project_dir before touching the filesystem.
     for file_path, _ in file_patches:
         try:
@@ -247,7 +278,7 @@ def apply_diff(project_dir: str | Path, diff_text: str) -> bool:
     # Process each file patch.
     for file_path, patch in file_patches:
         target_file = Path(project_dir) / file_path
-        if "+++ /dev/null" in patch:
+        if is_deletion_patch(patch):
             # Deletion patch: delete the file if it exists.
             if target_file.exists():
                 target_file.unlink()
@@ -266,7 +297,7 @@ def apply_diff(project_dir: str | Path, diff_text: str) -> bool:
     # Verify that at least one file was changed by comparing hashes.
     for file_path, patch in file_patches:
         target_file = Path(project_dir) / file_path
-        if "+++ /dev/null" in patch:
+        if is_deletion_patch(patch):
             if not target_file.exists():
                 any_change = True
             else:
@@ -313,13 +344,17 @@ def parse_diff_per_file(diff_text: str) -> list[tuple[str, str]]:
     including when those fences are surrounded by prose. Text with no ```diff
     fence is parsed unchanged.
     """
-    diff_text = _prefer_fenced_diff_blocks(diff_text)
 
     def dedup_diffs(diffs):
         groups = defaultdict(list)
         for key, value in diffs:
             groups[key].append(value)
         return [(key, "\n".join(values)) for key, values in groups.items()]
+
+    edits = read_edit_blocks(diff_text)
+    if edits is not None:
+        return dedup_diffs((e.path, e.patch) for e in edits)
+    diff_text = _prefer_fenced_diff_blocks(diff_text)
 
     # Special case: handle LLM-style patch delimiters
     if "*** Begin Patch" in diff_text:
@@ -696,6 +731,9 @@ def apply_patch_to_content(original_content: str | None, patch: str) -> str | No
     """
     if original_content is None:
         original_content = ""
+    edits = read_edit_blocks(patch, single_file=True)
+    if edits is not None:
+        return apply_edit_blocks(original_content, edits)
     parsed = _parse_hunks_detailed(patch, strict_headers=True)
     if not parsed or parsed is _AMBIGUOUS:
         return None
@@ -976,6 +1014,9 @@ def apply_changes_only(original_content: str | None, patch: str) -> str | None:
     """
     if original_content is None:
         original_content = ""
+    edits = read_edit_blocks(patch, single_file=True)
+    if edits is not None:
+        return apply_edit_blocks(original_content, edits)
     parsed = _parse_hunks(patch, strict_headers=False)
     if not parsed or parsed is _AMBIGUOUS:
         return None
