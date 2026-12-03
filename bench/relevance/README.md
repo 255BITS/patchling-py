@@ -32,6 +32,24 @@ python bench/relevance/run.py \
 
 Labels are either a JSON list, a JSON object with a `relevant` array, or a text file with one path per line (`#` comments are ignored). Paths are relative to the repo root.
 
-`--skip-diff` scores the filter only. Cost then uses input-token estimates and does not include a model completion. `--decisions report.json` rescores a saved decision list; together with `--skip-diff` this does not call a model and does not require `LIVE_LLM`.
+`--skip-diff` scores the filter only. Filter usage comes from the classifier responses. The diff comparison uses estimated input sizes and omits diff completions. `--decisions report.json` rescores a saved decision list; together with `--skip-diff` this does not call a model and does not require `LIVE_LLM`.
 
-`--cache path.json` is the on-disk relevance cache (prompt version, model, output-token limit, the effort actually sent, task, file path, mode, preview note, and the body sent). Clear yes/no answers are stored. A cache read error is a miss and the model is called. The default filter model is `xiaomi/mimo-v2.6-flash`. A pallets/flask pass reported recall 1.0 and about 0.8x the token overhead of the next model tried; those figures are UNVERIFIED. The printed summary counts every file included because the answer was empty or malformed or the call failed after retries.
+`--cache path.json` is the on-disk relevance cache (prompt version, model, output-token limit, the effort actually sent, task, file path, mode, preview note, and the body sent). Clear yes/no answers are stored. A cache read error is a miss and the model is called. The default filter model is `xiaomi/mimo-v2.6-flash`. The printed summary counts every file included because the answer was empty or malformed or the call failed after retries.
+
+## Flask routes fixture
+
+[flask-routes.json](flask-routes.json) pins the public Flask tree immediately before the change to display a route's host or subdomain. The labels identify the files requiring edits for this task. We reviewed the command implementation in `src/flask/cli.py`, the command tests in `tests/test_cli.py`, and the release note in `CHANGES.rst` against [Flask PR #5063](https://github.com/pallets/flask/pull/5063). All other scanned files are negatives under this edit-based definition.
+
+From an installed patchling-py checkout, run the classifier once with a fresh cache. Keep the output outside the Flask checkout so it cannot become a candidate on a repeat run.
+
+```bash
+labels=bench/relevance/flask-routes.json
+flask_dir=$(mktemp -d)
+git clone --quiet --no-checkout https://github.com/pallets/flask.git "$flask_dir"
+git -C "$flask_dir" checkout --quiet --detach "$(jq -r .revision "$labels")"
+LIVE_LLM=1 python bench/relevance/run.py --repo "$flask_dir" \
+  --task "$(jq -r .task "$labels")" --labels "$labels" \
+  --filter-model xiaomi/mimo-v2.6-flash --skip-diff --output flask-report.json
+```
+
+On 2026-12-03 the scanner at patchling-py `037cdba` found 224 candidates, including all three labels. For a model result, record the date and both repository commits, verify one decision per candidate and an empty `score.missing_labels`, and report the failed-open count alongside precision and recall. The filter's token overhead in tokens is `tokens.filter.prompt_tokens + tokens.filter.completion_tokens`. Dividing this by `tokens.full_context_estimate` compares filter usage to an **estimated** full-tree read. A filter-only run does not measure downstream diff or apply usage.

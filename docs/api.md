@@ -191,7 +191,6 @@ def filter_relevant(
     files: Dict[str, str],
     task: str,
     model: str = None,          # $PATCHLING_FILTER_MODEL or xiaomi/mimo-v2.6-flash
-                                # Flask recall 1.0 / ~0.8x overhead: UNVERIFIED
     concurrency: int = 8,
     cache=None,                 # RelevanceCache, path, None, or False
     api_key: Optional[str] = None,
@@ -204,7 +203,7 @@ def filter_relevant(
 ) -> FilterRelevantResult
 ```
 
-Opt-in relevance filter for large directories, and the Python counterpart of the JS library's `filterRelevant`. For each file, the full contents and the task are sent to a cheap OpenAI-compatible model (same `PATCHLING_LLM_API_KEY` / `PATCHLING_LLM_BASE_URL` resolution as `generate_diff`). The model is asked whether the file is relevant. Only `yes` files are returned in `result.files` for `generate_diff` and `smartapply`. The default model is `xiaomi/mimo-v2.6-flash`. A pallets/flask pass reported recall 1.0 and about 0.8x the token overhead of the next model tried. Those figures are **UNVERIFIED**.
+Opt-in relevance filter for large directories, and the Python counterpart of the JS library's `filterRelevant`. For each file, the full contents and the task are sent to a cheap OpenAI-compatible model (same `PATCHLING_LLM_API_KEY` / `PATCHLING_LLM_BASE_URL` resolution as `generate_diff`). The model is asked whether the file is relevant. Only `yes` files are returned in `result.files` for `generate_diff` and `smartapply`. The default model is `xiaomi/mimo-v2.6-flash`.
 
 `result.decisions` has one record per input file: `path`, `decision` (`yes` or `no`), `reason`, `raw` (the model text), `tokens`, `cached`, `skipped_reason` (`binary`, `oversize`, `truncated`, or `ignored`), `error` when that file's call failed or the answer was empty or malformed, and `failed_open` for those includes. `result.failed_open` lists them; `result.to_dict()` counts them. Malformed answers are failed open too, so the count matches the number of fallbacks.
 
