@@ -1036,6 +1036,7 @@ def _complete(
     messages,
     max_output_tokens,
     reasoning_effort,
+    timeout,
 ):
     return _call_compatible(
         call,
@@ -1047,6 +1048,7 @@ def _complete(
         temperature=0.0,
         budget_tokens=None,
         reasoning_effort=reasoning_effort,
+        timeout=timeout,
     )
 
 
@@ -1062,6 +1064,7 @@ def _ask(
     note,
     max_output_tokens,
     reasoning_effort,
+    timeout,
 ):
     user_prompt = _build_user_prompt(task, paths, body, note)
     user_content = model_user_prompt(model, _SYSTEM_PROMPT, user_prompt)
@@ -1079,6 +1082,7 @@ def _ask(
             messages=messages,
             max_output_tokens=max_output_tokens,
             reasoning_effort=reasoning_effort,
+            timeout=timeout,
         )
     except Exception as exc:
         if reasoning_effort and _reasoning_effort_rejected(exc):
@@ -1091,6 +1095,7 @@ def _ask(
                 messages=messages,
                 max_output_tokens=max_output_tokens,
                 reasoning_effort=None,
+                timeout=timeout,
             )
         else:
             raise
@@ -1178,9 +1183,12 @@ def filter_relevant(
     retry_backoff: float = DEFAULT_RETRY_BACKOFF,
     sleep: Optional[Callable[[float], None]] = None,
     call_llm: Optional[Callable] = None,
+    timeout: Optional[float] = None,
     **kwargs,
 ):
     """Ask a cheap model which files are relevant to ``task``.
+
+    ``timeout`` is the provider request timeout in seconds for each attempt.
 
     Parallel to JS ``filterRelevant(files, task, { model, concurrency, cache })``.
     ``files`` is a ``{path: content}`` map (str or bytes). Returns a
@@ -1420,6 +1428,7 @@ def filter_relevant(
                     note=sample["note"],
                     max_output_tokens=output_budget,
                     reasoning_effort=effort,
+                    timeout=timeout,
                 )
                 break
             except _EnvelopeError as exc:

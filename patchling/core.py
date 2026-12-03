@@ -21,7 +21,7 @@ import argparse
 import pkgutil
 import contextvars
 from pkgutil import get_data
-import threading
+from concurrent.futures import ThreadPoolExecutor
 from threading import Lock
 import shutil
 import base64
@@ -51,6 +51,7 @@ from .relevance import count_tokens
 
 logger = logging.getLogger(__name__)
 VERBOSE = False
+_DEFAULT_APPLY_CONCURRENCY = 8
 diff_context = contextvars.ContextVar('diffcontent', default=[])
 
 def create_diff_toolbox():
@@ -278,6 +279,7 @@ def call_llm(
     budget_tokens: int | None = None,
     reasoning_effort: str | None = None,
     *,
+    timeout: float | None = None,
     on_token: Callable[[str], None] | None = None,
     max_retries: int = 3,
 ) -> Any:
@@ -319,7 +321,10 @@ def call_llm(
             data["thinking"] = {"budget_tokens": budget_tokens, "type": "enabled"}
         
         def send():
-            response = requests.post(anthropic_url, headers=headers, json=data)
+            response = requests.post(
+                anthropic_url, headers=headers, json=data,
+                **({"timeout": timeout} if timeout is not None else {}),
+            )
             response.raise_for_status()
             return response
 
@@ -352,6 +357,8 @@ def call_llm(
     else:
         client = OpenAI(api_key=api_key, base_url=base_url, max_retries=0)
         request = {"model": model, "messages": messages, "temperature": temperature}
+        if timeout is not None:
+            request["timeout"] = timeout
         if max_tokens is not None:
             request["max_tokens"] = max_tokens
         if on_token is not None:
@@ -466,6 +473,7 @@ def call_llm_for_diff(
     budget_tokens: int | None = None,
     images: list[dict[str, str]] | None = None,
     *,
+    timeout: float | None = None,
     on_token: Callable[[str], None] | None = None,
     on_usage: Callable[[dict[str, int]], None] | None = None,
     call_llm: Callable[..., Any] | None = None,
@@ -508,6 +516,8 @@ def call_llm_for_diff(
                  green, model, reset, blue, domain_for_url(base_url), reset, token_count)
 
     options = {"on_token": on_token} if on_token is not None else {}
+    if timeout is not None:
+        options["timeout"] = timeout
     response = call_llm(
         api_key=api_key,
         base_url=base_url,
@@ -638,11 +648,12 @@ def generate_diff(
     anthropic_budget_tokens: int | str | None = None,
     images: list[str] | None = None,
     *,
+    timeout: float | None = None,
     on_token: Callable[[str], None] | None = None,
     on_usage: Callable[[dict[str, int]], None] | None = None,
     call_llm: Callable[..., Any] | None = None,
 ) -> str:
-    """API: Generate a git diff from the environment and goal.
+    """Generate a git diff, with an optional provider request timeout in seconds.
 
     prepend is instruction text for the system prompt. An existing local file
     path is accepted with a DeprecationWarning for one release. HTTP(S) URLs
@@ -679,6 +690,7 @@ def generate_diff(
         base_url=base_url,
         budget_tokens=int(anthropic_budget_tokens) if anthropic_budget_tokens is not None else None,
         images=encoded_images,
+        timeout=timeout,
         on_token=on_token,
         on_usage=on_usage,
         call_llm=call_llm,
@@ -731,6 +743,9 @@ def smartapply(
     api_key: str | None = None,
     base_url: str | None = None,
     max_tokens: int | None = None,
+    *,
+    timeout: float | None = None,
+    concurrency: int = _DEFAULT_APPLY_CONCURRENCY,
 ) -> dict[str, str]:
     """Applies unified diffs to file contents with AI-powered conflict resolution.
     
@@ -746,6 +761,8 @@ def smartapply(
         files: Dictionary of {file_path: content} to modify
         model: LLM to use for conflict resolution (default: DEFAULT_MODEL, deepseek/deepseek-v4.1-flash-1017)
         api_key: Optional API key override
+        timeout: Provider request timeout in seconds for each file
+        concurrency: Maximum files processed at once (default 8)
         base_url: Optional API base URL override
 
     Returns:
@@ -775,7 +792,8 @@ def smartapply(
             pass
     """
     return _run_smartapply(
-        diff_text, files, model, api_key, base_url, max_tokens, raise_errors=True
+        diff_text, files, model, api_key, base_url, max_tokens,
+        concurrency=concurrency, timeout=timeout, raise_errors=True
     ).files
 
 
@@ -786,13 +804,17 @@ def smartapply_detailed(
     api_key: str | None = None,
     base_url: str | None = None,
     max_tokens: int | None = None,
+    *,
+    timeout: float | None = None,
+    concurrency: int = _DEFAULT_APPLY_CONCURRENCY,
 ) -> SmartApplyDetailedResult:
     """Apply every parsed file and return its outcome in diff order.
 
     Failed files retain their original contents. A failed creation stays absent.
     """
     return _run_smartapply(
-        diff_text, files, model, api_key, base_url, max_tokens, raise_errors=False
+        diff_text, files, model, api_key, base_url, max_tokens,
+        concurrency=concurrency, timeout=timeout, raise_errors=False
     )
 
 
@@ -804,8 +826,12 @@ def _run_smartapply(
     base_url: str | None = None,
     max_tokens: int | None = None,
     *,
+    concurrency: int,
+    timeout: float | None,
     raise_errors: bool,
 ) -> SmartApplyDetailedResult:
+    if isinstance(concurrency, bool) or not isinstance(concurrency, int) or concurrency < 1:
+        raise ValueError("concurrency must be a positive integer")
     if model is None:
         model = resolve_model(None)
     parsed_diffs = parse_diff_per_file(diff_text)
@@ -837,7 +863,7 @@ def _run_smartapply(
 
         updated = call_llm_for_apply_with_think_tool_available(
             path, original, patch, model,
-            api_key=api_key, base_url=base_url, max_tokens=max_tokens,
+            api_key=api_key, base_url=base_url, max_tokens=max_tokens, timeout=timeout,
         )
         cleaned = strip_bad_output(updated, original)
         if output_collapsed(original, cleaned, patch):
@@ -851,7 +877,8 @@ def _run_smartapply(
             )
         return "llm", cleaned
 
-    def process_file(path, patch):
+    def process_file(file_patch):
+        path, patch = file_patch
         try:
             status, content = apply_file(path, patch)
             with lock:
@@ -867,20 +894,11 @@ def _run_smartapply(
                 else:
                     outcomes[path] = SmartApplyFileResult(path, "failed", str(exc))
 
-    threads = []
-
-    for path, patch in parsed_diffs:
-        thread = threading.Thread(target=process_file, args=(path, patch))
-        thread.start()
-        threads.append(thread)
-
-    # Wait for all threads to complete
-    for thread in threads:
-        thread.join()
+    with ThreadPoolExecutor(max_workers=concurrency) as pool:
+        list(pool.map(process_file, parsed_diffs))
 
     if errors:
         raise errors[0]
-
     return SmartApplyDetailedResult(result, [outcomes[path] for path, _ in parsed_diffs])
 
 
@@ -962,12 +980,19 @@ def absolute_to_relative(absolute_path):
 def colorize_warning_warning(message):
     return f"\033[91m\033[1m{message}\033[0m"
 
-def call_llm_for_apply_with_think_tool_available(file_path, original_content, file_diff, model, api_key=None, base_url=None, extra_prompt=None, max_tokens=None):
+def call_llm_for_apply_with_think_tool_available(
+    file_path, original_content, file_diff, model,
+    api_key=None, base_url=None, extra_prompt=None, max_tokens=None, timeout=None,
+):
     parser = XMLParser("think")
     toolbox = create_think_toolbox()
     if max_tokens is None:
         max_tokens = sized_max_tokens(original_content, file_diff)
-    full_response = call_llm_for_apply(file_path, original_content, file_diff, model, api_key=api_key, base_url=base_url, extra_prompt=extra_prompt, max_tokens=max_tokens)
+    full_response = call_llm_for_apply(
+        file_path, original_content, file_diff, model, api_key=api_key,
+        base_url=base_url, extra_prompt=extra_prompt, max_tokens=max_tokens,
+        **({"timeout": timeout} if timeout is not None else {}),
+    )
     full_response, reasoning = swallow_reasoning(full_response)
     if reasoning and len(reasoning) > 0:
         print("Swallowed reasoning", reasoning)
@@ -1000,6 +1025,7 @@ def call_llm_for_apply(
     base_url: str | None = None,
     extra_prompt: str | None = None,
     max_tokens: int | None = None,
+    timeout: float | None = None,
 ) -> str:
     """AI-powered diff application with conflict resolution.
     
@@ -1055,10 +1081,13 @@ Diff to apply:
         max_tokens = sized_max_tokens(original_content, file_diff)
     client = OpenAI(api_key=api_key, base_url=base_url, max_retries=0)
     start_time = time.time()
-    response = client.chat.completions.create(model=model,
+    response = client.chat.completions.create(
+        model=model,
         messages=messages,
         temperature=0.0,
-        max_tokens=max_tokens)
+        max_tokens=max_tokens,
+        **({"timeout": timeout} if timeout is not None else {}),
+    )
     full_response = response.choices[0].message.content
     if full_response is None:
         raise SmartApplyError(f"LLM returned no content while applying {file_path}")
@@ -1127,13 +1156,13 @@ def smart_apply_patch(project_dir, diff_text, user_prompt, args, original_files=
         if args.beep:
             print("\a")
         return SmartApplyResult(error=message)
-    threads = []
     success_files = []
     skipped_files = []
     failures = {}
     success_lock = Lock()
 
-    def process_file(file_path, file_diff):
+    def process_file(file_patch):
+        file_path, file_diff = file_patch
         try:
             full_path = resolve_within(project_dir, file_path)
             if VERBOSE:
@@ -1206,12 +1235,8 @@ def smart_apply_patch(project_dir, diff_text, user_prompt, args, original_files=
             with success_lock:
                 failures[file_path] = str(e)
 
-    for file_path, file_diff in parsed_diffs:
-        thread = threading.Thread(target=process_file, args=(file_path, file_diff))
-        thread.start()
-        threads.append(thread)
-    for thread in threads:
-        thread.join()
+    with ThreadPoolExecutor(max_workers=_DEFAULT_APPLY_CONCURRENCY) as pool:
+        list(pool.map(process_file, parsed_diffs))
     elapsed = time.time() - start_time
     minutes, seconds = divmod(int(elapsed), 60)
     time_str = f"{minutes}m {seconds}s" if minutes else f"{seconds}s"

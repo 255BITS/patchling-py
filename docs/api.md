@@ -18,6 +18,7 @@ def generate_diff(
     anthropic_budget_tokens: int | None = None,
     images: list[str] | None = None,  # List of image file paths encoded and sent with the prompt
     *,
+    timeout: float | None = None,  # Provider request timeout in seconds
     on_token: Callable[[str], None] | None = None,
     on_usage: Callable[[dict[str, int]], None] | None = None,
     call_llm: Callable[..., Any] | None = None,
@@ -75,6 +76,9 @@ def smartapply(  # AI-powered patch resolver
     api_key: str | None = None,
     base_url: str | None = None,
     max_tokens: int | None = None,  # sized from the file when omitted
+    *,
+    timeout: float | None = None,  # Per provider request, in seconds
+    concurrency: int = 8,  # Maximum files processed at once
 ) -> dict[str, str]
 ```
 **Applies diffs with AI-powered conflict resolution**
@@ -265,6 +269,7 @@ def filter_relevant(
     on_oversize: str = "truncate",  # include, exclude, or truncate
     on_binary: str = "exclude",     # include, exclude, or truncate
     skip_patterns=None,         # lockfile/generated globs; () disables
+    timeout: float | None = None,  # Per provider attempt, in seconds
 ) -> FilterRelevantResult
 ```
 
