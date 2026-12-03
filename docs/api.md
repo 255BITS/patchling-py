@@ -148,6 +148,27 @@ except APIError as e:  # Built-in error handling
     updated = smartapply(diff, files, model='gemini-2.5-flash-lite')  # Retry
 ```
 
+### smartapply_detailed
+
+Use `smartapply_detailed` with the same arguments as `smartapply` to keep successful edits
+when another file fails. The returned `SmartApplyDetailedResult` dataclass contains a new
+`files` dictionary and one `SmartApplyFileResult` per parsed path in diff order.
+
+```python
+from patchling import smartapply_detailed
+
+applied = smartapply_detailed(diff, files)
+for result in applied.results:
+    if result.status == "failed":
+        print(result.path, result.error)
+updated = applied.files
+```
+
+A `clean` patch applied directly, an `adapted` patch used deterministic recovery,
+and an `llm` patch used the accepted model rewrite. A `deleted` path is omitted from
+`files`. A `failed` path keeps its original content or stays absent if it was new.
+The `error` field holds the failure message on failure and `None` on success.
+
 ### transform
 
 Generate a diff, apply it to an in-memory file map, and check the candidate with a synchronous verifier.
