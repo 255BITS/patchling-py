@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlparse
 import subprocess
 import hashlib
@@ -728,6 +728,23 @@ def sized_max_tokens(original_content, file_diff):
     return max(256, file_tokens + diff_tokens + 128)
 
 
+@dataclass
+class SmartApplyFileResult:
+    """Outcome for one parsed path, with an error message on failure."""
+
+    path: str
+    status: Literal["clean", "adapted", "llm", "deleted", "failed"]
+    error: str | None = None
+
+
+@dataclass
+class SmartApplyDetailedResult:
+    """Updated file contents and per-file outcomes in diff order."""
+
+    files: dict[str, str]
+    results: list[SmartApplyFileResult]
+
+
 def smartapply(
     diff_text: str,
     files: dict[str, str],
@@ -778,6 +795,38 @@ def smartapply(
         def new():
             pass
     """
+    return _run_smartapply(
+        diff_text, files, model, api_key, base_url, max_tokens, raise_errors=True
+    ).files
+
+
+def smartapply_detailed(
+    diff_text: str,
+    files: dict[str, str],
+    model: str | None = None,
+    api_key: str | None = None,
+    base_url: str | None = None,
+    max_tokens: int | None = None,
+) -> SmartApplyDetailedResult:
+    """Apply every parsed file and return its outcome in diff order.
+
+    Failed files retain their original contents. A failed creation stays absent.
+    """
+    return _run_smartapply(
+        diff_text, files, model, api_key, base_url, max_tokens, raise_errors=False
+    )
+
+
+def _run_smartapply(
+    diff_text: str,
+    files: dict[str, str],
+    model: str | None = None,
+    api_key: str | None = None,
+    base_url: str | None = None,
+    max_tokens: int | None = None,
+    *,
+    raise_errors: bool,
+) -> SmartApplyDetailedResult:
     if model is None:
         model = resolve_model(None)
     parsed_diffs = parse_diff_per_file(diff_text)
@@ -791,52 +840,53 @@ def smartapply(
     # Copy so a failure cannot hand back a half-mutated caller dict, and so
     # the input is left alone as the docstring promises.
     result = dict(files)
-    originals = {path: result.get(path, "") for path, _patch in parsed_diffs}
+    originals = {path: result.get(path) or "" for path, _patch in parsed_diffs}
+    outcomes: dict[str, SmartApplyFileResult] = {}
     errors = []
-    error_lock = Lock()
+    lock = Lock()
+
+    def apply_file(path, patch):
+        original = originals[path]
+        if '+++ /dev/null' in patch:
+            return "deleted", None
+        clean = apply_patch_to_content(original, patch)
+        if clean is not None:
+            return "clean", clean
+        adapted = apply_changes_only(original, patch)
+        if adapted is not None:
+            return "adapted", adapted
+
+        updated = call_llm_for_apply_with_think_tool_available(
+            path, original, patch, model,
+            api_key=api_key, base_url=base_url, max_tokens=max_tokens,
+        )
+        cleaned = strip_bad_output(updated, original)
+        if output_collapsed(original, cleaned, patch):
+            raise SmartApplyError(
+                f"LLM output for {path} is empty or drastically shorter than the file"
+            )
+        if not llm_output_respects_diff(original, cleaned, patch):
+            raise SmartApplyError(
+                f"LLM output for {path} changed lines other than the diff's "
+                "additions and deletions"
+            )
+        return "llm", cleaned
 
     def process_file(path, patch):
         try:
-            original = originals.get(path, "")
-            if original is None:
-                original = ""
-            # Handle file deletions
-            if '+++ /dev/null' in patch:
-                with error_lock:
+            status, content = apply_file(path, patch)
+            with lock:
+                if status == "deleted":
                     result.pop(path, None)
-                return
-            # Deterministic fast path: a clean hunk never needs the model, so
-            # a model that drops each file's first line cannot corrupt it.
-            deterministic = apply_patch_to_content(original, patch)
-            if deterministic is None:
-                # Wrong context / ellipsis: change only +/- lines, and do not
-                # copy the diff's mismatched context into the file.
-                deterministic = apply_changes_only(original, patch)
-            if deterministic is not None:
-                with error_lock:
-                    result[path] = deterministic
-                return
-            updated = call_llm_for_apply_with_think_tool_available(
-                path, original, patch, model,
-                api_key=api_key, base_url=base_url, max_tokens=max_tokens,
-            )
-            cleaned = strip_bad_output(updated, original)
-            if output_collapsed(original, cleaned, patch):
-                raise SmartApplyError(
-                    f"LLM output for {path} is empty or drastically shorter than the file"
-                )
-            if not llm_output_respects_diff(original, cleaned, patch):
-                raise SmartApplyError(
-                    f"LLM output for {path} changed lines other than the diff's "
-                    "additions and deletions"
-                )
-            with error_lock:
-                result[path] = cleaned
+                else:
+                    result[path] = content
+                outcomes[path] = SmartApplyFileResult(path, status)
         except Exception as exc:
-            # Capture here so the worker does not dump a traceback through
-            # threading.excepthook. The caller sees the original exception.
-            with error_lock:
-                errors.append(exc)
+            with lock:
+                if raise_errors:
+                    errors.append(exc)
+                else:
+                    outcomes[path] = SmartApplyFileResult(path, "failed", str(exc))
 
     threads = []
 
@@ -852,7 +902,8 @@ def smartapply(
     if errors:
         raise errors[0]
 
-    return result
+    return SmartApplyDetailedResult(result, [outcomes[path] for path, _ in parsed_diffs])
+
 
 def parse_arguments():
     from . import __version__
