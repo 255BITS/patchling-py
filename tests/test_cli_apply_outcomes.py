@@ -26,10 +26,10 @@ def options(**overrides):
 
 @pytest.fixture(autouse=True)
 def offline_provider(monkeypatch):
-    monkeypatch.setenv("GPTDIFF_LLM_API_KEY", "test-key")
-    monkeypatch.delenv("GPTDIFF_SMARTAPPLY_MODEL", raising=False)
-    monkeypatch.delenv("GPTDIFF_SMARTAPPLY_API_KEY", raising=False)
-    monkeypatch.delenv("GPTDIFF_SMARTAPPLY_BASE_URL", raising=False)
+    monkeypatch.setenv("PATCHLING_LLM_API_KEY", "test-key")
+    monkeypatch.delenv("PATCHLING_SMARTAPPLY_MODEL", raising=False)
+    monkeypatch.delenv("PATCHLING_SMARTAPPLY_API_KEY", raising=False)
+    monkeypatch.delenv("PATCHLING_SMARTAPPLY_BASE_URL", raising=False)
 
     def unexpected(*args, **kwargs):
         pytest.fail("a CLI regression test attempted an unmocked model call")
@@ -194,7 +194,7 @@ def test_empty_model_response_leaves_original_and_fails(tmp_path, monkeypatch):
 
 def test_apply_cli_model_flag_overrides_apply_environment(tmp_path, monkeypatch):
     (tmp_path / "file.txt").write_text("old\n")
-    monkeypatch.setenv("GPTDIFF_SMARTAPPLY_MODEL", "environment-model")
+    monkeypatch.setenv("PATCHLING_SMARTAPPLY_MODEL", "environment-model")
     models = []
 
     def complete(_path, _content, _diff, model, **kwargs):
@@ -209,7 +209,7 @@ def test_apply_cli_model_flag_overrides_apply_environment(tmp_path, monkeypatch)
 @pytest.mark.parametrize("apply_model,expected", [(None, "environment-model"), ("requested-apply", "requested-apply")])
 def test_generate_cli_keeps_diff_and_apply_model_selection_separate(tmp_path, monkeypatch, fake_tiktoken, apply_model, expected):
     (tmp_path / "file.txt").write_text("old\n")
-    monkeypatch.setenv("GPTDIFF_SMARTAPPLY_MODEL", "environment-model")
+    monkeypatch.setenv("PATCHLING_SMARTAPPLY_MODEL", "environment-model")
     models = []
 
     def complete(_path, _content, _diff, model, **kwargs):
@@ -270,7 +270,7 @@ else:
 # The installed console scripts use this same sys.exit(main()) contract.
 sys.exit(main())
 '''
-    env = dict(os.environ, GPTDIFF_LLM_API_KEY="test-key", PYTHONPATH=str(Path(__file__).resolve().parents[1]))
+    env = dict(os.environ, PATCHLING_LLM_API_KEY="test-key", PYTHONPATH=str(Path(__file__).resolve().parents[1]))
     result = subprocess.run([sys.executable, "-c", script, str(tmp_path), entrypoint],
                             cwd=tmp_path, env=env, capture_output=True, text=True)
     assert result.returncode == 1, result.stderr

@@ -8,7 +8,7 @@ from patchling import generate_diff, smartapply, build_environment
 import os
 
 # Set the GPTDiff API key
-os.environ['GPTDIFF_LLM_API_KEY'] = 'your-api-key'
+os.environ['PATCHLING_LLM_API_KEY'] = 'your-api-key'
 
 # Original codebase represented as a dictionary
 files = {

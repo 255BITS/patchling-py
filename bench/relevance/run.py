@@ -4,7 +4,7 @@
 Reports precision/recall, token use and estimated cost versus sending every
 file, then runs generate_diff + smartapply both ways and compares the diffs.
 
-Live model calls require LIVE_LLM=1 and GPTDIFF_LLM_API_KEY. Scoring a
+Live model calls require LIVE_LLM=1 and PATCHLING_LLM_API_KEY. Scoring a
 previously saved decisions file with --skip-diff does not.
 
     python bench/relevance/run.py \\
@@ -351,7 +351,7 @@ def parse_args(argv=None):
     parser.add_argument("--task", required=True, help="Natural-language task the filter and the diff share.")
     parser.add_argument("--labels", required=True, help="Hand-labeled relevant files: JSON or one path per line.")
     parser.add_argument("--filter-model", default=None, help="Cheap model for filter_relevant.")
-    parser.add_argument("--diff-model", default=None, help="Model for generate_diff. Defaults to GPTDIFF_MODEL.")
+    parser.add_argument("--diff-model", default=None, help="Model for generate_diff. Defaults to PATCHLING_MODEL.")
     parser.add_argument("--apply-model", default=None, help="Model for smartapply. Defaults to the diff model.")
     parser.add_argument("--concurrency", type=int, default=8)
     parser.add_argument("--cache", default=None, help="On-disk relevance cache path.")
@@ -384,16 +384,16 @@ def main(argv=None) -> int:
             file=sys.stderr,
         )
         return 2
-    if (needs_live_filter or needs_live_diff) and not os.getenv("GPTDIFF_LLM_API_KEY"):
-        print("GPTDIFF_LLM_API_KEY is not set.", file=sys.stderr)
+    if (needs_live_filter or needs_live_diff) and not os.getenv("PATCHLING_LLM_API_KEY"):
+        print("PATCHLING_LLM_API_KEY is not set.", file=sys.stderr)
         return 2
 
     with open(args.labels, "r", encoding="utf-8") as handle:
         relevant = metrics.parse_label_list(handle.read(), filename=args.labels)
 
     files = load_repo_files(args.repo)
-    api_key = os.getenv("GPTDIFF_LLM_API_KEY")
-    base_url = os.getenv("GPTDIFF_LLM_BASE_URL", "https://nano-gpt.com/api/v1/")
+    api_key = os.getenv("PATCHLING_LLM_API_KEY")
+    base_url = os.getenv("PATCHLING_LLM_BASE_URL", "https://nano-gpt.com/api/v1/")
 
     if args.decisions:
         decisions = load_saved_decisions(args.decisions)
@@ -419,8 +419,8 @@ def main(argv=None) -> int:
 
     diff_full = diff_filtered = None
     if not args.skip_diff:
-        diff_model = args.diff_model or os.getenv("GPTDIFF_MODEL", "deepseek/deepseek-v4.1-flash-1017")
-        apply_model = args.apply_model or os.getenv("GPTDIFF_SMARTAPPLY_MODEL") or diff_model
+        diff_model = args.diff_model or os.getenv("PATCHLING_MODEL", "deepseek/deepseek-v4.1-flash-1017")
+        apply_model = args.apply_model or os.getenv("PATCHLING_SMARTAPPLY_MODEL") or diff_model
         kept = yes_files(files, decisions)
         print(f"Running generate_diff + smartapply on all {len(files)} files...")
         diff_full = run_pipeline(files, args.task, diff_model, apply_model, api_key, base_url)

@@ -46,14 +46,14 @@ pip install patchling
 
 ### 2. Configure
 
-Get an API key from [nano-gpt.com/api](https://nano-gpt.com/api) (or use your own OpenAI-compatible endpoint via `GPTDIFF_LLM_BASE_URL`), then:
+Get an API key from [nano-gpt.com/api](https://nano-gpt.com/api) (or use your own OpenAI-compatible endpoint via `PATCHLING_LLM_BASE_URL`), then:
 
 ```bash
 # Linux/macOS
-export GPTDIFF_LLM_API_KEY='your-api-key'
+export PATCHLING_LLM_API_KEY='your-api-key'
 
 # Windows
-set GPTDIFF_LLM_API_KEY=your-api-key
+set PATCHLING_LLM_API_KEY=your-api-key
 ```
 
 ### 3. Use

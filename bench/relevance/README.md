@@ -16,11 +16,11 @@ With a live key it then runs `generate_diff` and `smartapply` twice: once on eve
 
 ## Run
 
-Live calls are gated. Nothing is sent unless `LIVE_LLM=1` and `GPTDIFF_LLM_API_KEY` are set (same key and `GPTDIFF_LLM_BASE_URL` as the rest of the library).
+Live calls are gated. Nothing is sent unless `LIVE_LLM=1` and `PATCHLING_LLM_API_KEY` are set (same key and `PATCHLING_LLM_BASE_URL` as the rest of the library).
 
 ```bash
 export LIVE_LLM=1
-export GPTDIFF_LLM_API_KEY='your-key'
+export PATCHLING_LLM_API_KEY='your-key'
 
 python bench/relevance/run.py \
   --repo /path/to/repo \
