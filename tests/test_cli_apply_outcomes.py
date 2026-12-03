@@ -249,7 +249,6 @@ def test_console_entrypoint_process_exits_nonzero_on_refusal(tmp_path, entrypoin
     target.write_text("old\n")
     script = r'''
 from pathlib import Path
-from types import SimpleNamespace
 import sys
 import patchling.core as core
 import patchling.gptpatch as apply_cli
@@ -260,7 +259,7 @@ def refuse(*args, **kwargs):
 core.call_llm_for_apply_with_think_tool_available = refuse
 core.call_llm_for_diff = lambda *a, **k: ("mock response", diff, 1, 1, 2)
 core.load_project_files = lambda *a: [(str(root / "file.txt"), "old\n")]
-core.tiktoken.get_encoding = lambda *a: SimpleNamespace(encode=lambda text: list(text))
+core._get_token_encoding = lambda: None
 if entrypoint == "apply":
     sys.argv = ["patchling-apply", "--diff", diff, "--project-dir", str(root), "--nobeep"]
     main = apply_cli.main

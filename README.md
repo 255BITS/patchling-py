@@ -260,3 +260,25 @@ mkdocs serve
 - [AI Agent Toolbox](https://github.com/255BITS/ai-agent-toolbox) — powers Patchling's tool-call parsing across models
 
 MIT licensed. Built by [255labs](https://255labs.xyz).
+
+## Publishing to PyPI
+
+Register the GitHub Trusted Publisher for `255BITS/patchling-py`, workflow
+`publish.yml`, environment `pypi`, in the
+[project's PyPI publishing settings](https://pypi.org/manage/project/patchling/settings/publishing/).
+The GitHub environment permits deployments from `main`.
+
+After the version and changelog land, submit a release PR updating
+`.github/pypi-release.txt` with the version and the full commit SHA to ship.
+PR checks build the wheel and sdist from that commit and run the offline suite.
+Once the release PR is merged and publication is approved, run:
+
+```sh
+gh workflow run publish.yml --repo 255BITS/patchling-py --ref main -f version=0.9.5
+```
+
+Supply the version recorded in the release pin. The workflow uploads missing
+versions through Trusted Publishing, verifies both file hashes, installs the
+public package in clean environments on Python 3.10–3.13, and creates a GitHub
+release at the pinned commit after a successful upload. If a post-upload job
+fails, rerun failed jobs on the original workflow run.
