@@ -70,7 +70,8 @@ def test_unlocated_hunk_uses_original_file_and_patch_once(monkeypatch, ambiguous
     assert seen == [(source, patch)]
 
 
-@pytest.mark.parametrize("response", [lambda _: "", lambda s: s[15:], lambda s: s.replace("k155", "oops")])
+@pytest.mark.parametrize("response", [lambda _: "", lambda s: s[15:], lambda s: s.replace("k155", "oops"),
+                                      lambda s: s.replace('mode = "new"', 'wrong value')])
 def test_invalid_region_is_refused_without_wider_retry(monkeypatch, response):
     lines = source_lines()
     lines[180:182] = ["[red]", "mode = 'old'"]
@@ -105,6 +106,17 @@ def test_cli_preserves_eof_and_fences_with_crlf_source(tmp_path, monkeypatch, en
     result = core.smart_apply_patch(tmp_path, HEADER + fuzzy("red"), "", options)
     assert result.ok
     assert target.read_bytes() == source.replace("'old'", '"new"').encode()
+
+
+def test_stray_diff_marker_is_refused(monkeypatch):
+    lines = source_lines()
+    lines[180:182] = ["[red]", "mode = 'old'"]
+    source = "\n".join(lines)
+    monkeypatch.setattr(core, "call_llm_for_apply", lambda _p, region, *_a, **_kw:
+                        region.replace("mode = 'old'", '-mode = "new"'))
+    result = core.smartapply_detailed(HEADER + fuzzy("red"), {"settings.ini": source})
+    assert result.results[0].status == "failed"
+    assert result.files["settings.ini"] == source
 
 
 def test_cli_verifies_spliced_file_before_writing(tmp_path, monkeypatch):

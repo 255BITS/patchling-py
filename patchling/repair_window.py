@@ -99,8 +99,11 @@ def _replacement(raw, win, response):
         i += 1
     pos = win.start
     result = []
-    for kind, _ in win.ops:
+    for kind, text in win.ops:
         if kind == "add":
+            added = lines[i]
+            if _anchor_key(added) != _anchor_key(text):
+                return None
             neighbor = raw[max(win.start, pos - 1)]
             ending = neighbor[len(neighbor.rstrip("\r\n")):]
             if not ending:
@@ -108,7 +111,7 @@ def _replacement(raw, win, response):
                 ending = prev[len(prev.rstrip("\r\n")):] or "\n"
             if result and not result[-1].endswith(("\r", "\n")):
                 result[-1] += ending
-            result.append(lines[i] + ending)
+            result.append(added + ending)
             i += 1
         else:
             if kind == "context":
