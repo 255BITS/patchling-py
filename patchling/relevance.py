@@ -25,8 +25,9 @@ excluded before their bytes are decoded.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import inspect
 import json
 import logging
@@ -38,9 +39,9 @@ import sys
 import tempfile
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
-from typing import Callable, Optional
+from typing import Awaitable, Callable, Optional
 
 # Default filter model. A pallets/flask pass reported recall 1.0 and about
 # 0.8x the token overhead of the next model tried. Those figures are UNVERIFIED.
@@ -1024,84 +1025,15 @@ def _build_user_prompt(task: str, paths, body: str, note: Optional[str]) -> str:
     return "\n\n".join(parts)
 
 
-def _complete(
-    *,
-    call,
-    api_key,
-    base_url,
-    model,
-    messages,
-    max_output_tokens,
-    reasoning_effort,
-):
-    return _call_compatible(
-        call,
-        api_key=api_key,
-        base_url=base_url,
-        model=model,
-        messages=messages,
-        max_tokens=max_output_tokens,
-        temperature=0.0,
-        budget_tokens=None,
-        reasoning_effort=reasoning_effort,
-    )
-
-
-def _ask(
-    *,
-    call,
-    api_key,
-    base_url,
-    model,
-    task,
-    paths,
-    body,
-    note,
-    max_output_tokens,
-    reasoning_effort,
-):
+def _relevance_messages(model, task, paths, body, note):
     user_prompt = _build_user_prompt(task, paths, body, note)
     user_content = user_prompt
     if model and "gemini" in model:
         user_content = _SYSTEM_PROMPT + "\n" + user_prompt
-    messages = [
+    return [
         {"role": "system", "content": _SYSTEM_PROMPT},
         {"role": "user", "content": user_content},
     ]
-    sent_effort = reasoning_effort
-    try:
-        response = _complete(
-            call=call,
-            api_key=api_key,
-            base_url=base_url,
-            model=model,
-            messages=messages,
-            max_output_tokens=max_output_tokens,
-            reasoning_effort=reasoning_effort,
-        )
-    except Exception as exc:
-        if reasoning_effort and _reasoning_effort_rejected(exc):
-            sent_effort = None
-            response = _complete(
-                call=call,
-                api_key=api_key,
-                base_url=base_url,
-                model=model,
-                messages=messages,
-                max_output_tokens=max_output_tokens,
-                reasoning_effort=None,
-            )
-        else:
-            raise
-    raw, prompt_tokens, completion_tokens, total_tokens = _usage_and_text(response)
-    # call_llm swallows a legacy SDK TypeError and retries with no effort.
-    # That response records effort "" so the decision is not stored as "low".
-    from .core import effort_sent_for
-
-    recorded = effort_sent_for(response)
-    if recorded is not None:
-        sent_effort = recorded or None
-    return raw, prompt_tokens, completion_tokens, total_tokens, sent_effort
 
 
 # CamelCase names accepted by JS ``filterRelevant``. Most invert
@@ -1227,6 +1159,136 @@ def filter_relevant(
     raises ``TypeError``.
     """
     _reject_unknown_options(kwargs)
+    batch = _prepare_filter(
+        files, task, model, concurrency, cache, api_key, base_url, max_bytes, max_tokens,
+        on_oversize, on_binary, max_output_tokens, skip_patterns, max_attempts, retry_backoff,
+    )
+    if call_llm is None:
+        from .core import call_llm
+    if sleep is None:
+        sleep = time.sleep
+
+    def run(query):
+        while True:
+            try:
+                response = _call_compatible(call_llm, **query.request)
+            except Exception as exc:
+                if not query.retry(exc):
+                    return query.failure(exc)
+                if query.delay is not None:
+                    sleep(query.delay)
+            else:
+                return query.decisions(response)
+
+    try:
+        if batch.queries:
+            with ThreadPoolExecutor(max_workers=batch.workers) as pool:
+                for decisions in pool.map(run, batch.queries):
+                    batch.record(decisions)
+    finally:
+        batch.flush()
+    return batch.result()
+
+
+async def afilter_relevant(
+    files: dict,
+    task: str,
+    model: Optional[str] = None,
+    concurrency: int = DEFAULT_CONCURRENCY,
+    cache=None,
+    *,
+    api_key: Optional[str] = None,
+    base_url: Optional[str] = None,
+    max_bytes: Optional[int] = DEFAULT_MAX_BYTES,
+    max_tokens: Optional[int] = DEFAULT_MAX_TOKENS,
+    on_oversize: str = "truncate",
+    on_binary: str = "exclude",
+    max_output_tokens: int = DEFAULT_MAX_OUTPUT_TOKENS,
+    skip_patterns=None,
+    max_attempts: int = DEFAULT_MAX_ATTEMPTS,
+    retry_backoff: float = DEFAULT_RETRY_BACKOFF,
+    sleep: Optional[Callable[[float], Awaitable[None]]] = None,
+    call_llm: Optional[Callable] = None,
+    **kwargs,
+) -> FilterRelevantResult:
+    """Filter files concurrently. Injected call_llm and sleep hooks are awaitable."""
+    from .core import _async_completion
+
+    _reject_unknown_options(kwargs)
+    batch = await asyncio.to_thread(
+        _prepare_filter, files, task, model, concurrency, cache, api_key, base_url, max_bytes,
+        max_tokens, on_oversize, on_binary, max_output_tokens, skip_patterns, max_attempts, retry_backoff,
+    )
+    if sleep is None:
+        sleep = asyncio.sleep
+
+    # Each worker takes the next query before awaiting. This bounds both
+    # the number of tasks and the number of in-flight model calls.
+    queries = iter(batch.queries)
+
+    async def worker(complete):
+        for query in queries:
+            while True:
+                try:
+                    response = await _call_compatible(complete, **query.request)
+                except Exception as exc:
+                    if not query.retry(exc):
+                        batch.record(query.failure(exc))
+                        break
+                    if query.delay is not None:
+                        await sleep(query.delay)
+                else:
+                    batch.record(query.decisions(response))
+                    break
+
+    try:
+        if batch.queries:
+            transport = (_async_completion(batch.api_key, batch.base_url)
+                         if call_llm is None else nullcontext(call_llm))
+            async with transport as complete:
+                outcomes = await asyncio.gather(
+                    *(worker(complete) for _ in range(batch.workers)), return_exceptions=True,
+                )
+                for outcome in outcomes:
+                    if isinstance(outcome, BaseException):
+                        raise outcome
+    finally:
+        await asyncio.to_thread(batch.flush)
+    return batch.result()
+
+
+@dataclass
+class _FilterBatch:
+    files: dict
+    normalized: dict
+    by_path: dict
+    queries: list
+    model: str
+    workers: int
+    cache: Optional[RelevanceCache]
+    api_key: Optional[str]
+    base_url: str
+
+    def record(self, decisions):
+        self.by_path.update((decision.path, decision) for decision in decisions)
+
+    def result(self):
+        decisions = [self.by_path[path] for path in self.files]
+        included = {d.path: self.normalized[d.path] for d in decisions if d.decision == "yes"}
+        return FilterRelevantResult(files=included, decisions=decisions, model=self.model)
+
+    def flush(self):
+        if self.cache is not None:
+            try:
+                self.cache.flush()
+            except Exception as exc:
+                _log.warning("relevance cache write failed: %s", exc)
+
+
+def _prepare_filter(
+    files, task, model, concurrency, cache, api_key, base_url, max_bytes, max_tokens,
+    on_oversize, on_binary, max_output_tokens, skip_patterns, max_attempts, retry_backoff,
+):
     if not isinstance(files, dict):
         raise TypeError("files must be a dict of path -> content")
     if not isinstance(task, str) or task.strip() == "":
@@ -1242,26 +1304,18 @@ def filter_relevant(
     effort = reasoning_effort_for(model)
     cache_obj = _resolve_cache(cache)
     patterns = DEFAULT_SKIP_PATTERNS if skip_patterns is None else tuple(skip_patterns)
-    max_attempts = max(1, int(max_attempts))
-    if sleep is None:
-        sleep = time.sleep
 
     from .core import resolve_api_key, resolve_base_url
 
     api_key = resolve_api_key(api_key)
     base_url = resolve_base_url(base_url)
 
-    if call_llm is None:
-        from .core import call_llm as call_llm  # noqa: PLW0621
-
     by_path: dict[str, RelevanceDecision] = {}
-    text_by_path: dict[str, str] = {}
     # Binary includes keep the caller's object. Decoding would replace or drop
     # the invalid byte and the bytes that follow it.
-    binary_original: dict = {}
+    normalized = {}
     # Group files that share a cache key so each distinct body is sent once.
     groups: dict[str, list] = {}
-    group_order: list[str] = []
 
     for path, content in files.items():
         if path_is_skipped(path, patterns):
@@ -1273,10 +1327,7 @@ def filter_relevant(
             )
             continue
         binary, text = _prepare_content(content)
-        if not binary:
-            text_by_path[path] = text
-        else:
-            binary_original[path] = content
+        normalized[path] = content if binary else text
         if binary:
             if on_binary == "truncate":
                 note = (
@@ -1287,7 +1338,7 @@ def filter_relevant(
                 item = _pending_item(
                     path, body, note, "truncated", "binary", task, model, output_budget, effort
                 )
-                _enqueue(groups, group_order, item)
+                groups.setdefault(item["key"], []).append(item)
             else:
                 decision = "yes" if on_binary == "include" else "no"
                 verb = "included" if decision == "yes" else "excluded"
@@ -1313,7 +1364,7 @@ def filter_relevant(
                 item = _pending_item(
                     path, body, note, "truncated", "truncated", task, model, output_budget, effort
                 )
-                _enqueue(groups, group_order, item)
+                groups.setdefault(item["key"], []).append(item)
             else:
                 decision = "yes" if on_oversize == "include" else "no"
                 verb = "included" if decision == "yes" else "excluded"
@@ -1329,7 +1380,7 @@ def filter_relevant(
             continue
 
         item = _pending_item(path, text, None, None, "full", task, model, output_budget, effort)
-        _enqueue(groups, group_order, item)
+        groups.setdefault(item["key"], []).append(item)
 
     def _safe_get(key: str):
         if cache_obj is None:
@@ -1360,172 +1411,102 @@ def filter_relevant(
                 return key, hit
         return None, None
 
-    needs_call = False
-    for key in group_order:
-        if _lookup(groups[key][0])[0] is None:
-            needs_call = True
-            break
-    if needs_call and not api_key:
+    queries = []
+    max_attempts = max(1, int(max_attempts))
+    for items in groups.values():
+        sample = items[0]
+        hit_key, hit = _lookup(sample)
+        if hit is not None:
+            for item in items:
+                path = item["path"]
+                by_path[path] = _decision_from_record(path, {**hit, "cache_key": hit_key}, cached=True)
+            continue
+        messages = _relevance_messages(model, task, [item["path"] for item in items], sample["body"], sample["note"])
+        request = dict(
+            api_key=api_key, base_url=base_url, model=model, messages=messages,
+            max_tokens=output_budget, temperature=0.0, budget_tokens=None, reasoning_effort=effort,
+        )
+        queries.append(_RelevanceQuery(items, request, cache_obj, effort, max_attempts, retry_backoff))
+    if queries and not api_key:
         raise RuntimeError(
             "PATCHLING_LLM_API_KEY is required for the relevance filter. "
             "Set it in the environment or pass api_key=."
         )
 
-    def run_group(key: str):
-        items = groups[key]
+    return _FilterBatch(files, normalized, by_path, queries, model, min(concurrency, len(queries)),
+                        cache_obj, api_key, base_url)
 
-        def fail_open(message, raw=None, prompt_tokens=0, completion_tokens=0, total_tokens=0):
-            # One decision per path. A fallback is never marked cached, so the
-            # summary does not undercount files that were included by default.
-            return [
-                RelevanceDecision(
-                    path=item["path"],
-                    decision="yes",
-                    reason=f"error; included by default: {message}",
-                    raw=raw,
-                    tokens=total_tokens,
-                    prompt_tokens=prompt_tokens,
-                    completion_tokens=completion_tokens,
-                    cached=False,
-                    skipped_reason=item["skipped_reason"],
-                    error=message,
-                    failed_open=True,
-                    cache_key=key,
-                )
-                for item in items
-            ]
 
-        sample = items[0]
-        hit_key, hit = _lookup(sample)
-        if hit is not None:
-            return [
-                _decision_from_record(item["path"], {**hit, "cache_key": hit_key}, cached=True)
-                for item in items
-            ]
+@dataclass
+class _RelevanceQuery:
+    """A cache miss and the retry state for its one in-flight classification."""
+    items: list
+    request: dict
+    cache: Optional[RelevanceCache]
+    effort: Optional[str]
+    max_attempts: int
+    retry_backoff: float
+    attempt: int = 1
+    delay: Optional[float] = None
 
-        attempt = 0
-        while True:
-            try:
-                raw, prompt_tokens, completion_tokens, total_tokens, sent_effort = _ask(
-                    call=call_llm,
-                    api_key=api_key,
-                    base_url=base_url,
-                    model=model,
-                    task=task,
-                    paths=[item["path"] for item in items],
-                    body=sample["body"],
-                    note=sample["note"],
-                    max_output_tokens=output_budget,
-                    reasoning_effort=effort,
-                )
-                break
-            except _EnvelopeError as exc:
-                return fail_open(f"malformed response: {exc}")
-            except Exception as exc:
-                if attempt >= max_attempts - 1 or not is_transient_error(exc):
-                    return fail_open(f"{type(exc).__name__}: {exc}")
-                sleep(retry_backoff * (2 ** attempt))
-                attempt += 1
+    def retry(self, exc):
+        if self.request["reasoning_effort"] and _reasoning_effort_rejected(exc):
+            self.request["reasoning_effort"] = None
+            self.delay = None
+            return True
+        if self.attempt >= self.max_attempts or not is_transient_error(exc):
+            return False
+        self.delay = self.retry_backoff * (2 ** (self.attempt - 1))
+        self.attempt += 1
+        self.request["reasoning_effort"] = self.effort
+        return True
 
+    def failure(self, exc):
+        if isinstance(exc, _EnvelopeError):
+            error = f"malformed response: {exc}"
+        else:
+            error = f"{type(exc).__name__}: {exc}"
+        return self.records("yes", f"error; included by default: {error}", error=error)
+
+    def decisions(self, response):
+        from .core import effort_sent_for
+
+        try:
+            raw, prompt, completion, total = _usage_and_text(response)
+        except _EnvelopeError as exc:
+            return self.failure(exc)
         parsed, cleaned = parse_relevance_answer(raw)
-        # A reasoning model can consume the completion budget and leave no
-        # visible answer. That is a failed-open error, not an ambiguous yes.
+        usage = dict(raw=raw, prompt_tokens=prompt, completion_tokens=completion, tokens=total)
         if not (cleaned or "").strip():
-            return fail_open(
-                "empty answer",
-                raw=raw,
-                prompt_tokens=prompt_tokens,
-                completion_tokens=completion_tokens,
-                total_tokens=total_tokens,
-            )
+            return self.records("yes", "error; included by default: empty answer", error="empty answer", **usage)
         if parsed is None:
-            # Malformed text is a fallback, same as an empty answer: include
-            # the file, count it failed open, and do not cache it.
-            return [
-                RelevanceDecision(
-                    path=item["path"],
-                    decision="yes",
-                    reason=f"malformed answer; included by default: {cleaned}",
-                    raw=raw,
-                    tokens=total_tokens,
-                    prompt_tokens=prompt_tokens,
-                    completion_tokens=completion_tokens,
-                    cached=False,
-                    skipped_reason=item["skipped_reason"],
-                    error="malformed answer",
-                    failed_open=True,
-                    cache_key=key,
-                )
-                for item in items
-            ]
-        decision = parsed
-        reason = cleaned
-        store_key = sample["key"] if sent_effort else sample["key_omitted"]
-        record = {
-            "decision": decision,
-            "reason": reason,
-            "raw": raw,
-            "tokens": total_tokens,
-            "prompt_tokens": prompt_tokens,
-            "completion_tokens": completion_tokens,
-            "skipped_reason": sample["skipped_reason"],
-            "error": None,
-            "failed_open": False,
-            "cache_key": store_key,
-        }
-        if cache_obj is not None:
+            return self.records("yes", f"malformed answer; included by default: {cleaned}",
+                                error="malformed answer", **usage)
+
+        # A legacy SDK may have retried without the requested reasoning effort.
+        effort = effort_sent_for(response)
+        if effort is None:
+            effort = self.request["reasoning_effort"]
+        return self.records(parsed, cleaned, omit_effort=not effort, **usage)
+
+    def records(
+        self, decision, reason, *, error=None, omit_effort=False, raw=None,
+        prompt_tokens=0, completion_tokens=0, tokens=0,
+    ):
+        sample = self.items[0]
+        key = sample["key_omitted"] if omit_effort else sample["key"]
+        record = dict(
+            decision=decision, reason=reason, raw=raw, tokens=tokens,
+            prompt_tokens=prompt_tokens, completion_tokens=completion_tokens,
+            skipped_reason=sample["skipped_reason"], error=error,
+            failed_open=error is not None, cache_key=key,
+        )
+        if error is None and self.cache is not None:
             try:
-                cache_obj.put(store_key, record)
+                self.cache.put(key, record)
             except Exception as exc:
                 _log.warning("relevance cache write failed for %s: %s", sample["path"], exc)
-        return [
-            RelevanceDecision(
-                path=item["path"],
-                decision=decision,
-                reason=reason,
-                raw=raw,
-                tokens=total_tokens,
-                prompt_tokens=prompt_tokens,
-                completion_tokens=completion_tokens,
-                cached=False,
-                skipped_reason=item["skipped_reason"],
-                error=None,
-                failed_open=False,
-                cache_key=store_key,
-            )
-            for item in items
-        ]
-
-    try:
-        if groups:
-            workers = min(concurrency, len(groups))
-            with ThreadPoolExecutor(max_workers=workers) as executor:
-                futures = {executor.submit(run_group, key): key for key in group_order}
-                for future in as_completed(futures):
-                    for decision in future.result():
-                        by_path[decision.path] = decision
-    finally:
-        if cache_obj is not None:
-            try:
-                cache_obj.flush()
-            except Exception as exc:
-                _log.warning("relevance cache write failed: %s", exc)
-
-    decisions = [by_path[path] for path in files]
-    included = {}
-    for path, content in files.items():
-        decision = by_path[path]
-        if decision.decision == "yes":
-            if path in binary_original:
-                included[path] = binary_original[path]
-            elif path in text_by_path:
-                included[path] = text_by_path[path]
-            elif isinstance(content, str):
-                included[path] = content
-            else:
-                included[path] = _coerce_text(content)
-
-    return FilterRelevantResult(files=included, decisions=decisions, model=model)
+        return [_decision_from_record(item["path"], record, cached=False) for item in self.items]
 
 
 def _pending_item(path, body, note, skipped_reason, mode, task, model, max_output_tokens, effort):
@@ -1549,14 +1530,6 @@ def _pending_item(path, body, note, skipped_reason, mode, task, model, max_outpu
         "key": RelevanceCache.make_key(**common, effort=effort),
         "key_omitted": RelevanceCache.make_key(**common, effort=""),
     }
-
-
-def _enqueue(groups, group_order, item):
-    key = item["key"]
-    if key not in groups:
-        groups[key] = []
-        group_order.append(key)
-    groups[key].append(item)
 
 
 def format_filter_summary(result: FilterRelevantResult, verbose: bool = False) -> str:

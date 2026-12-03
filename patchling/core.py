@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 from functools import cache
+import asyncio
+from contextlib import asynccontextmanager
 from pathlib import Path
 from dataclasses import dataclass, field
 from typing import Any, Literal
@@ -27,7 +29,8 @@ import weakref
 import warnings
 
 import openai
-from openai import OpenAI
+import httpx
+from openai import AsyncOpenAI, OpenAI
 import requests
 from ai_agent_toolbox import Toolbox, XMLParser
 from .applydiff import (
@@ -272,6 +275,134 @@ def resolve_model(model: str | None = None) -> str:
     return model or get_env("PATCHLING_MODEL", DEFAULT_MODEL) or DEFAULT_MODEL
 
 
+def _anthropic_request(api_key, model, messages, max_tokens, temperature, budget_tokens):
+    headers = {
+        "x-api-key": api_key,
+        "Content-Type": "application/json",
+        "anthropic-version": "2023-06-01"
+    }
+
+    # Extract system message if present
+    system_message = None
+    filtered_messages = []
+
+    for message in messages:
+        if message["role"] == "system":
+            system_message = message["content"]
+        else:
+            filtered_messages.append(message)
+
+    # Prepare request data
+    filtered_messages = [_convert_openai_message_to_anthropic(m) for m in filtered_messages]
+    data = {
+        "model": model,
+        "messages": filtered_messages,
+        "max_tokens": max_tokens,
+        "temperature": temperature
+    }
+
+    # Add system message as top-level parameter if found
+    if system_message:
+        data["system"] = system_message
+
+    if budget_tokens:
+        data["temperature"] = 1
+        data["thinking"] = {"budget_tokens": budget_tokens, "type": "enabled"}
+    return dict(headers=headers, json=data)
+
+
+def _anthropic_response(response_data):
+    if 'error' in response_data:
+        print(f"Error from Anthropic API: {response_data}")
+        return response_data
+
+    # Format response to match OpenAI structure for compatibility
+    class OpenAICompatResponse:
+        class Choice:
+            class Message:
+                def __init__(self, content):
+                    self.content = content
+
+            def __init__(self, message):
+                self.message = message
+
+        class Usage:
+            def __init__(self, prompt_tokens, completion_tokens, total_tokens):
+                self.prompt_tokens = prompt_tokens
+                self.completion_tokens = completion_tokens
+                self.total_tokens = total_tokens
+
+        def __init__(self, choices, usage):
+            self.choices = choices
+            self.usage = usage
+
+    # Get content from the response
+    thinking_items = [item["thinking"] for item in response_data["content"] if item["type"] == "thinking"]
+    text_items = [item["text"] for item in response_data["content"] if item["type"] == "text"]
+    if not text_items:
+        raise ValueError("No 'text' type found in response content")
+    text_content = text_items[0]
+    if thinking_items:
+        wrapped_thinking = f"<think>{thinking_items[0]}</think>"
+        message_content = wrapped_thinking + "\n" + text_content
+    else:
+        message_content = text_content
+
+    # Extract token usage information
+    input_tokens = response_data["usage"]["input_tokens"]
+    output_tokens = response_data["usage"]["output_tokens"]
+    total_tokens = input_tokens + output_tokens
+
+    # Create the response object with usage information
+    message = OpenAICompatResponse.Choice.Message(message_content)
+    choice = OpenAICompatResponse.Choice(message)
+    usage = OpenAICompatResponse.Usage(input_tokens, output_tokens, total_tokens)
+
+    return OpenAICompatResponse([choice], usage)
+
+
+def _chat_request(model, messages, max_tokens, temperature, reasoning_effort=None):
+    request = {
+        "model": model,
+        "messages": messages,
+        "max_tokens": max_tokens,
+        "temperature": temperature,
+    }
+    # Relevance checks set this so a reasoning model does not spend the
+    # whole completion budget on hidden reasoning and return an empty answer.
+    if reasoning_effort:
+        request["reasoning_effort"] = reasoning_effort
+    return request
+
+
+@asynccontextmanager
+async def _async_completion(api_key, base_url):
+    """Open one transport for a generation or relevance-filter operation."""
+    if "api.anthropic.com" in base_url:
+        async with httpx.AsyncClient(timeout=None) as client:
+            async def complete(model, messages, max_tokens, temperature, budget_tokens=None, reasoning_effort=None):
+                request = _anthropic_request(api_key, model, messages, max_tokens, temperature, budget_tokens)
+                response = await client.post("https://api.anthropic.com/v1/messages", **request)
+                return _anthropic_response(response.json())
+
+            yield complete
+    else:
+        async with AsyncOpenAI(api_key=api_key, base_url=base_url, max_retries=0) as client:
+            async def complete(model, messages, max_tokens, temperature, budget_tokens=None, reasoning_effort=None):
+                request = _chat_request(model, messages, max_tokens, temperature, reasoning_effort)
+                try:
+                    return await client.chat.completions.create(**request)
+                except TypeError as exc:
+                    if "reasoning_effort" not in request or not _provider_rejected_reasoning_effort(exc):
+                        raise
+                    del request["reasoning_effort"]
+                    response = await client.chat.completions.create(**request)
+                    note_effort_sent(response, "")
+                    return response
+
+            yield complete
+
+
 def call_llm(
     api_key: str | None,
     base_url: str,
@@ -282,126 +413,32 @@ def call_llm(
     budget_tokens: int | None = None,
     reasoning_effort: str | None = None,
 ) -> Any:
-    # Check if we're using Anthropic
     if "api.anthropic.com" in base_url:
-        anthropic_url = "https://api.anthropic.com/v1/messages"
-        
-        headers = {
-            "x-api-key": api_key,
-            "Content-Type": "application/json",
-            "anthropic-version": "2023-06-01"
-        }
-        
-        # Extract system message if present
-        system_message = None
-        filtered_messages = []
-        
-        for message in messages:
-            if message["role"] == "system":
-                system_message = message["content"]
-            else:
-                filtered_messages.append(message)
-        
-        # Prepare request data
-        filtered_messages = [_convert_openai_message_to_anthropic(m) for m in filtered_messages]
-        data = {
-            "model": model,
-            "messages": filtered_messages,
-            "max_tokens": max_tokens,
-            "temperature": temperature
-        }
-        
-        # Add system message as top-level parameter if found
-        if system_message:
-            data["system"] = system_message
+        request = _anthropic_request(api_key, model, messages, max_tokens, temperature, budget_tokens)
+        response = requests.post("https://api.anthropic.com/v1/messages", **request)
+        return _anthropic_response(response.json())
 
-        if budget_tokens:
-            data["temperature"] = 1
-            data["thinking"] = {"budget_tokens": budget_tokens, "type": "enabled"}
-        
-        # Make the API call
-        response = requests.post(anthropic_url, headers=headers, json=data)
-        response_data = response.json()
-        
-        if 'error' in response_data:
-            print(f"Error from Anthropic API: {response_data}")
-            return response_data
-        
-        # Format response to match OpenAI structure for compatibility
-        class OpenAICompatResponse:
-            class Choice:
-                class Message:
-                    def __init__(self, content):
-                        self.content = content
-                
-                def __init__(self, message):
-                    self.message = message
-            
-            class Usage:
-                def __init__(self, prompt_tokens, completion_tokens, total_tokens):
-                    self.prompt_tokens = prompt_tokens
-                    self.completion_tokens = completion_tokens
-                    self.total_tokens = total_tokens
-            
-            def __init__(self, choices, usage):
-                self.choices = choices
-                self.usage = usage
-        
-        # Get content from the response
-        thinking_items = [item["thinking"] for item in response_data["content"] if item["type"] == "thinking"]
-        text_items = [item["text"] for item in response_data["content"] if item["type"] == "text"]
-        if not text_items:
-            raise ValueError("No 'text' type found in response content")
-        text_content = text_items[0]
-        if thinking_items:
-            wrapped_thinking = f"<think>{thinking_items[0]}</think>"
-            message_content = wrapped_thinking + "\n" + text_content
-        else:
-            message_content = text_content
-        
-        # Extract token usage information
-        input_tokens = response_data["usage"]["input_tokens"]
-        output_tokens = response_data["usage"]["output_tokens"]
-        total_tokens = input_tokens + output_tokens
-        
-        # Create the response object with usage information
-        message = OpenAICompatResponse.Choice.Message(message_content)
-        choice = OpenAICompatResponse.Choice(message)
-        usage = OpenAICompatResponse.Usage(input_tokens, output_tokens, total_tokens)
-        
-        return OpenAICompatResponse([choice], usage)
-    else:
-        # Use OpenAI client as before
-        client = OpenAI(api_key=api_key, base_url=base_url, max_retries=0)
-        request = {
-            "model": model,
-            "messages": messages,
-            "max_tokens": max_tokens,
-            "temperature": temperature,
-        }
-        # Relevance checks set this so a reasoning model does not spend the
-        # whole completion budget on hidden reasoning and return an empty answer.
-        if reasoning_effort:
-            request["reasoning_effort"] = reasoning_effort
-        try:
+    client = OpenAI(api_key=api_key, base_url=base_url, max_retries=0)
+    request = _chat_request(model, messages, max_tokens, temperature, reasoning_effort)
+    try:
+        response = client.chat.completions.create(**request)
+    except TypeError as exc:
+        # Retry once, without the parameter, only when this call sent it
+        # and the error says the parameter is unsupported. A generic
+        # TypeError is not retried, and a call that did not send
+        # reasoning_effort is made exactly once.
+        if "reasoning_effort" in request and _provider_rejected_reasoning_effort(exc):
+            request.pop("reasoning_effort", None)
             response = client.chat.completions.create(**request)
-        except TypeError as exc:
-            # Retry once, without the parameter, only when this call sent it
-            # and the error says the parameter is unsupported. A generic
-            # TypeError is not retried, and a call that did not send
-            # reasoning_effort is made exactly once.
-            if "reasoning_effort" in request and _provider_rejected_reasoning_effort(exc):
-                request.pop("reasoning_effort", None)
-                response = client.chat.completions.create(**request)
-                # The caller asked for an effort this SDK refused. Record that
-                # nothing was sent so a relevance decision is not cached under
-                # the requested effort.
-                note_effort_sent(response, "")
-                return response
-            raise
-        if "reasoning_effort" in request:
-            note_effort_sent(response, request["reasoning_effort"])
-        return response
+            # The caller asked for an effort this SDK refused. Record that
+            # nothing was sent so a relevance decision is not cached under
+            # the requested effort.
+            note_effort_sent(response, "")
+            return response
+        raise
+    if "reasoning_effort" in request:
+        note_effort_sent(response, request["reasoning_effort"])
+    return response
 
 
 # Responses are not always able to grow an attribute (some SDK models are
@@ -487,12 +524,20 @@ def call_llm_for_diff(
     budget_tokens: int | None = None,
     images: list[dict[str, str]] | None = None,
 ) -> tuple[str, str, int, int, int]:
+    start_time = time.time()
+    messages = _diff_messages(system_prompt, user_prompt, files_content, model, base_url, images)
+    response = call_llm(
+        api_key=resolve_api_key(api_key), base_url=resolve_base_url(base_url), model=model,
+        messages=messages, max_tokens=max_tokens, budget_tokens=budget_tokens, temperature=temperature,
+    )
+    return _parse_diff_response(response, start_time)
+
+
+def _diff_messages(system_prompt, user_prompt, files_content, model, base_url, images):
     # Use colors in print statements
-    red = "\033[91m"
     green = "\033[92m"
     blue = "\033[94m"
     reset = "\033[0m"
-    start_time = time.time()
 
     tool_prompt="""Save the calculated diff as used in 'git apply'. Should include the file and line number. For example:
 ```diff
@@ -535,18 +580,10 @@ You must include the '--- file' and/or '+++ file' part of the diff. File modific
     else:
         print(f"Generating diff using model '{green}{model}{reset}' from '{blue}{domain_for_url(base_url)}{reset}' with {token_count} input tokens...")
 
-    api_key = resolve_api_key(api_key)
-    base_url = resolve_base_url(base_url)
+    return messages
 
-    response = call_llm(
-        api_key=api_key,
-        base_url=base_url,
-        model=model,
-        messages=messages,
-        max_tokens=max_tokens,
-        budget_tokens=budget_tokens,
-        temperature=temperature
-    )
+
+def _parse_diff_response(response, start_time):
     if VERBOSE:
         print("Debug: Raw LLM Response\n---")
         print(response.choices[0].message.content.strip())
@@ -685,6 +722,15 @@ def generate_diff(
     path is accepted with a DeprecationWarning for one release. HTTP(S) URLs
     are literal text.
     """
+    system_prompt, model, budget, encoded_images = _generation_inputs(model, prepend, anthropic_budget_tokens, images)
+    _, diff_text, _, _, _ = call_llm_for_diff(
+        system_prompt, goal, environment, model, temperature=temperature, max_tokens=max_tokens,
+        api_key=api_key, base_url=base_url, budget_tokens=budget, images=encoded_images,
+    )
+    return diff_text
+
+
+def _generation_inputs(model, prepend, anthropic_budget_tokens, images):
     if model is None:
         model = resolve_model(None)
         # Use ANTHROPIC_BUDGET_TOKENS env var if set and no cli override provided
@@ -696,7 +742,7 @@ def generate_diff(
             "Passing a file path to generate_diff(prepend=...) is deprecated and will be "
             "removed after one release. Read the file and pass its instruction text instead.",
             DeprecationWarning,
-            stacklevel=2,
+            stacklevel=3,
         )
         prepend = load_prepend_file(prepend)
 
@@ -705,19 +751,33 @@ def generate_diff(
     system_prompt = prefix + f'Output a full unified git diff into a "{diff_tag}" block.'
     encoded_images = load_images(images)
 
-    _, diff_text, _, _, _ = call_llm_for_diff(
-        system_prompt,
-        goal,
-        environment,
-        model,
-        temperature=temperature,
-        max_tokens=max_tokens,
-        api_key=api_key,
-        base_url=base_url,
-        budget_tokens=int(anthropic_budget_tokens) if anthropic_budget_tokens is not None else None,
-        images=encoded_images,
+    budget = int(anthropic_budget_tokens) if anthropic_budget_tokens is not None else None
+    return system_prompt, model, budget, encoded_images
+
+
+async def agenerate_diff(
+    environment: str,
+    goal: str,
+    model: str | None = None,
+    temperature: float = 1.0,
+    max_tokens: int = 32000,
+    api_key: str | None = None,
+    base_url: str | None = None,
+    prepend: str | None = None,
+    anthropic_budget_tokens: int | str | None = None,
+    images: list[str] | None = None,
+) -> str:
+    """Generate a unified diff with asynchronous model I/O."""
+    system_prompt, model, budget, encoded_images = await asyncio.to_thread(
+        _generation_inputs, model, prepend, anthropic_budget_tokens, images,
     )
-    return diff_text
+    start_time = time.time()
+    base_url = resolve_base_url(base_url)
+    messages = await asyncio.to_thread(_diff_messages, system_prompt, goal, environment, model, base_url, encoded_images)
+    async with _async_completion(resolve_api_key(api_key), base_url) as complete:
+        response = await complete(model, messages, max_tokens, temperature, budget_tokens=budget)
+    return _parse_diff_response(response, start_time)[1]
+
 
 class SmartApplyError(Exception):
     """Raised when a diff cannot be applied without corrupting the file.
@@ -842,13 +902,7 @@ def _run_smartapply(
 ) -> SmartApplyDetailedResult:
     if model is None:
         model = resolve_model(None)
-    parsed_diffs = parse_diff_per_file(diff_text)
-    # Library calls stay quiet; the diff echo is debug output for --verbose.
-    if VERBOSE:
-        print("-" * 40)
-        print("SMARTAPPLY")
-        print(diff_text)
-        print("-" * 40)
+    parsed_diffs = _smartapply_patches(diff_text)
 
     # Copy so a failure cannot hand back a half-mutated caller dict, and so
     # the input is left alone as the docstring promises.
@@ -860,39 +914,20 @@ def _run_smartapply(
 
     def apply_file(path, patch):
         original = originals[path]
-        if '+++ /dev/null' in patch:
-            return "deleted", None
-        clean = apply_patch_to_content(original, patch)
-        if clean is not None:
-            return "clean", clean
-        adapted = apply_changes_only(original, patch)
-        if adapted is not None:
-            return "adapted", adapted
-
+        local = _try_local_apply(original, patch)
+        if local is not None:
+            return local
         updated = call_llm_for_apply_with_think_tool_available(
             path, original, patch, model,
             api_key=api_key, base_url=base_url, max_tokens=max_tokens,
         )
-        cleaned = strip_bad_output(updated, original)
-        if output_collapsed(original, cleaned, patch):
-            raise SmartApplyError(
-                f"LLM output for {path} is empty or drastically shorter than the file"
-            )
-        if not llm_output_respects_diff(original, cleaned, patch):
-            raise SmartApplyError(
-                f"LLM output for {path} changed lines other than the diff's "
-                "additions and deletions"
-            )
-        return "llm", cleaned
+        return "llm", _validated_rewrite(path, original, patch, updated)
 
     def process_file(path, patch):
         try:
             status, content = apply_file(path, patch)
             with lock:
-                if status == "deleted":
-                    result.pop(path, None)
-                else:
-                    result[path] = content
+                _record_applied_file(result, path, status, content)
                 outcomes[path] = SmartApplyFileResult(path, status)
         except Exception as exc:
             with lock:
@@ -916,6 +951,95 @@ def _run_smartapply(
         raise errors[0]
 
     return SmartApplyDetailedResult(result, [outcomes[path] for path, _ in parsed_diffs])
+
+
+def _smartapply_patches(diff_text):
+    parsed_diffs = parse_diff_per_file(diff_text)
+    # Library calls stay quiet; the diff echo is debug output for --verbose.
+    if VERBOSE:
+        print("-" * 40)
+        print("SMARTAPPLY")
+        print(diff_text)
+        print("-" * 40)
+    return parsed_diffs
+
+
+def _try_local_apply(original, patch):
+    if '+++ /dev/null' in patch:
+        return "deleted", None
+    clean = apply_patch_to_content(original, patch)
+    if clean is not None:
+        return "clean", clean
+    adapted = apply_changes_only(original, patch)
+    if adapted is not None:
+        return "adapted", adapted
+    return None
+
+
+def _record_applied_file(result, path, status, content):
+    if status == "deleted":
+        result.pop(path, None)
+    else:
+        result[path] = content
+
+
+def _apply_locally(diff_text, files):
+    result = dict(files)
+    pending = []
+    for path, patch in _smartapply_patches(diff_text):
+        original = files.get(path) or ""
+        local = _try_local_apply(original, patch)
+        if local is None:
+            pending.append((path, original, patch))
+        else:
+            _record_applied_file(result, path, *local)
+    return result, pending
+
+
+def _validated_rewrite(path, original, patch, updated):
+    cleaned = strip_bad_output(updated, original)
+    if output_collapsed(original, cleaned, patch):
+        raise SmartApplyError(
+            f"LLM output for {path} is empty or drastically shorter than the file"
+        )
+    if not llm_output_respects_diff(original, cleaned, patch):
+        raise SmartApplyError(
+            f"LLM output for {path} changed lines other than the diff's additions and deletions"
+        )
+    return cleaned
+
+
+async def asmartapply(
+    diff_text: str,
+    files: dict[str, str],
+    model: str | None = None,
+    api_key: str | None = None,
+    base_url: str | None = None,
+    max_tokens: int | None = None,
+) -> dict[str, str]:
+    """Apply a diff in memory, awaiting model calls for unresolved files."""
+    if model is None:
+        model = resolve_model(None)
+    result, pending = await asyncio.to_thread(_apply_locally, diff_text, files)
+    if not pending:
+        return result
+
+    async with AsyncOpenAI(api_key=resolve_api_key(api_key), base_url=resolve_base_url(base_url), max_retries=0) as client:
+        async def rewrite(path, original, patch):
+            request = await asyncio.to_thread(_apply_request, path, original, patch, model, None, max_tokens)
+            start_time = time.time()
+            response = await client.chat.completions.create(**request)
+            updated = _strip_apply_reasoning(_apply_response(response, path, start_time))
+            return path, _validated_rewrite(path, original, patch, updated)
+
+        # Keep the shared client open until every in-flight request has finished.
+        outcomes = await asyncio.gather(*(rewrite(*item) for item in pending), return_exceptions=True)
+    for outcome in outcomes:
+        if isinstance(outcome, BaseException):
+            raise outcome
+        path, updated = outcome
+        result[path] = updated
+    return result
 
 
 def parse_arguments():
@@ -997,11 +1121,15 @@ def colorize_warning_warning(message):
     return f"\033[91m\033[1m{message}\033[0m"
 
 def call_llm_for_apply_with_think_tool_available(file_path, original_content, file_diff, model, api_key=None, base_url=None, extra_prompt=None, max_tokens=None):
-    parser = XMLParser("think")
-    toolbox = create_think_toolbox()
     if max_tokens is None:
         max_tokens = sized_max_tokens(original_content, file_diff)
     full_response = call_llm_for_apply(file_path, original_content, file_diff, model, api_key=api_key, base_url=base_url, extra_prompt=extra_prompt, max_tokens=max_tokens)
+    return _strip_apply_reasoning(full_response)
+
+
+def _strip_apply_reasoning(full_response):
+    parser = XMLParser("think")
+    toolbox = create_think_toolbox()
     full_response, reasoning = swallow_reasoning(full_response)
     if reasoning and len(reasoning) > 0:
         print("Swallowed reasoning", reasoning)
@@ -1065,6 +1193,14 @@ def call_llm_for_apply(
         ... )
         >>> print(updated)
         def new(): pass"""
+    request = _apply_request(file_path, original_content, file_diff, model, extra_prompt, max_tokens)
+    client = OpenAI(api_key=resolve_api_key(api_key), base_url=resolve_base_url(base_url), max_retries=0)
+    start_time = time.time()
+    response = client.chat.completions.create(**request)
+    return _apply_response(response, file_path, start_time)
+
+
+def _apply_request(file_path, original_content, file_diff, model, extra_prompt, max_tokens):
     system_prompt = """Please apply the diff to this file. Return the result in a block. Write the entire file.
 
 1. Carefully apply all changes from the diff
@@ -1091,16 +1227,12 @@ Diff to apply:
         {"role": "system", "content": system_prompt},
         {"role": "user", "content": user_prompt},
     ]
-    api_key = resolve_api_key(api_key)
-    base_url = resolve_base_url(base_url)
     if max_tokens is None:
         max_tokens = sized_max_tokens(original_content, file_diff)
-    client = OpenAI(api_key=api_key, base_url=base_url, max_retries=0)
-    start_time = time.time()
-    response = client.chat.completions.create(model=model,
-        messages=messages,
-        temperature=0.0,
-        max_tokens=max_tokens)
+    return _chat_request(model, messages, max_tokens, 0.0)
+
+
+def _apply_response(response, file_path, start_time):
     full_response = response.choices[0].message.content
     if full_response is None:
         raise SmartApplyError(f"LLM returned no content while applying {file_path}")
