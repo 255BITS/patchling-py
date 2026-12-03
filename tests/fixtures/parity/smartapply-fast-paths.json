@@ -137,6 +137,36 @@
       "original": "def start():\n\tconnect()\n\tlisten()\n\trun_forever()\n",
       "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -1,4 +1,4 @@\n def start():\n-    connect()\n-    listen()\n+    connect()\n+    listen_async()\n \trun_forever()\n",
       "expected": "def start():\n\tconnect()\n\tlisten_async()\n\trun_forever()\n"
+    },
+    {
+      "id": "header-only-no-content-change",
+      "original": "unchanged",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n",
+      "expected": "unchanged"
+    },
+    {
+      "id": "fuzzy-replacement-with-eof-marker",
+      "original": "real\nold\n",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@\n stale\n-old\n+new\n\\ No newline at end of file",
+      "expected": null
+    },
+    {
+      "id": "rename-with-eof-marker",
+      "original": "bind(uid)\nremove\n",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@\n bind(user_id)\n-remove\n+use(user_id)\n\\ No newline at end of file",
+      "expected": null
+    },
+    {
+      "id": "fenced-strict-hunk",
+      "original": "old\n",
+      "diff": "```diff\n--- a/f.txt\n+++ b/f.txt\n@@\n-old\n+new\n```",
+      "expected": "new\n"
+    },
+    {
+      "id": "diff-fence-in-markdown-context",
+      "original": "```diff\nold\n```\n",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@\n ```diff\n-old\n+new\n ```",
+      "expected": "```diff\nnew\n```\n"
     }
   ]
 }

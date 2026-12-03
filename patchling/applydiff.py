@@ -80,6 +80,9 @@ def _prefer_fenced_diff_blocks(diff_text):
     already ends in a newline, so adjacent blocks stay separated by a blank
     line and remain valid unified diffs.
     """
+    # A raw patch can contain a Markdown diff fence as ordinary hunk context.
+    if re.match(r"^(?:diff --git |a/|---?\s|@@|\*\*\* Begin Patch)", diff_text.lstrip()):
+        return diff_text
     blocks = extract_diff_blocks(diff_text)
     if not blocks:
         return diff_text
@@ -701,9 +704,10 @@ def _parse_hunks_detailed(patch, strict_headers):
                 return _AMBIGUOUS
             ops.append([kind, text, False])
             i += 1
-        if ops:
+        if ops or strict_headers:
             hunks.append((hint, ops, new_count))
-    if not hunks:
+    # A parsed file header without text hunks is a clean content no-op in JS.
+    if not hunks and not (strict_headers and re.match(r"^(?:diff --git |a/|---?\s)", patch)):
         return None
     return hunks
 
@@ -764,7 +768,7 @@ def apply_patch_to_content(original_content: str | None, patch: str) -> str | No
     if edits is not None:
         return apply_edit_blocks(original_content, edits)
     parsed = _parse_hunks_detailed(patch, strict_headers=True)
-    if not parsed or parsed is _AMBIGUOUS:
+    if parsed is None or parsed is _AMBIGUOUS:
         return None
 
     lines = _split_lines(original_content)
@@ -950,6 +954,9 @@ def apply_adapted_identifiers(original_content: str | None, patch: str) -> str |
     Mirrors applyAdaptedIdentifiers in JS. Hints break ties between equally
     good anchors. All hunks must fit before any result is returned.
     """
+    # Only the strict applier tracks which emitted line an EOF marker annotates.
+    if "\\ No newline at end of file" in _split_lines(patch):
+        return None
     parsed = _parse_hunks(patch, strict_headers=False)
     if not parsed or parsed is _AMBIGUOUS:
         return None
@@ -1132,6 +1139,9 @@ def apply_changes_only(original_content: str | None, patch: str) -> str | None:
     edits = read_edit_blocks(patch, single_file=True)
     if edits is not None:
         return apply_edit_blocks(original_content, edits)
+    # Only the strict applier tracks which emitted line an EOF marker annotates.
+    if "\\ No newline at end of file" in _split_lines(patch):
+        return None
     parsed = _parse_hunks(patch, strict_headers=False)
     if not parsed or parsed is _AMBIGUOUS:
         return None
