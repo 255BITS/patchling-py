@@ -1,0 +1,84 @@
+{
+  "cases": [
+    {
+      "id": "separate-updates-in-one-envelope",
+      "diff": "*** Begin Patch\n*** Update File: a.txt\n@@\n-old\n+first\n*** Update File: b.txt\n@@\n-old\n+second\n*** End Patch",
+      "original": {
+        "a.txt": "old\n",
+        "b.txt": "old\n"
+      },
+      "expected": {
+        "a.txt": "first\n",
+        "b.txt": "second\n"
+      }
+    },
+    {
+      "id": "patch-markers-in-documentation",
+      "diff": "--- a/guide\n+++ b/guide\n@@ -1 +1,2 @@\n *** Begin Patch\n+Use a separate line.\n",
+      "original": {
+        "guide": "*** Begin Patch\n"
+      },
+      "expected": {
+        "guide": "*** Begin Patch\nUse a separate line.\n"
+      }
+    },
+    {
+      "id": "deletion-marker-in-a-sentence",
+      "diff": "--- a/guide\n+++ b/guide\n@@ -1 +1 @@\n-old\n+Write +++ /dev/null for a deletion.\n",
+      "original": {
+        "guide": "old\n"
+      },
+      "expected": {
+        "guide": "Write +++ /dev/null for a deletion.\n"
+      }
+    },
+    {
+      "id": "header-shaped-hunk-lines",
+      "diff": "diff --git a/math b/math\n--- a/math\n+++ b/math\n@@ -1 +1 @@\n--- old operand\n+++ new operand\n",
+      "original": {
+        "math": "-- old operand\n"
+      },
+      "expected": {
+        "math": "++ new operand\n"
+      }
+    },
+    {
+      "id": "header-shaped-hunk-lines-without-a-Git-header",
+      "diff": "--- a/math\n+++ b/math\n@@ -1 +1 @@\n--- old operand\n+++ new operand\n",
+      "original": {
+        "math": "-- old operand\n"
+      },
+      "expected": {
+        "math": "++ new operand\n"
+      }
+    },
+    {
+      "id": "insertion-after-the-second-original-line",
+      "diff": "--- a/list\n+++ b/list\n@@ -2,0 +3 @@\n+new\n",
+      "original": {
+        "list": "one\ntwo\nthree\n"
+      },
+      "expected": {
+        "list": "one\ntwo\nnew\nthree\n"
+      }
+    },
+    {
+      "id": "hunk-marker-in-context",
+      "diff": "--- a/guide\n+++ b/guide\n@@ -1,2 +1,2 @@\n @@\n-old\n+new\n",
+      "original": {
+        "guide": "@@\nold\n"
+      },
+      "expected": {
+        "guide": "@@\nnew\n"
+      }
+    },
+    {
+      "id": "deletion-header-with-timestamp",
+      "diff": "--- a/empty\t2026-01-01\n+++ /dev/null\t2026-01-02\n",
+      "original": {
+        "empty": ""
+      },
+      "expected": {}
+    }
+  ]
+}

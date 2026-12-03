@@ -10,7 +10,6 @@ from pathlib import Path
 import difflib
 import logging
 import re
-import hashlib
 from collections import Counter, defaultdict
 
 from ._diagnostics import diagnostic_logger
@@ -116,7 +115,14 @@ def resolve_within(root: str | Path, rel_path: str | Path) -> Path:
 
 
 def is_deletion_patch(patch: str) -> bool:
-    return "+++ /dev/null" in patch and not is_parsed_edit_block(patch)
+    if is_parsed_edit_block(patch):
+        return False
+    for line in _split_lines(patch):
+        if line.startswith("@@"):
+            break
+        if re.fullmatch(r"\+{2,3}[ \t]+/dev/null(?:\t.*| *)", line):
+            return True
+    return False
 
 
 def apply_edit_files(project_dir, file_patches) -> bool:
@@ -148,28 +154,9 @@ def apply_diff(project_dir: str | Path, diff_text: str) -> bool:
         True if at least one file was modified (or deleted/created) as a result of the patch,
         False otherwise.
     """
-    from pathlib import Path
-    import re, hashlib
-
     log = diagnostic_logger(logging.getLogger(__name__))
 
-    def file_hash(filepath):
-        h = hashlib.sha256()
-        with open(filepath, "rb") as f:
-            h.update(f.read())
-        return h.hexdigest()
-
-    def apply_patch_to_file(file_path, patch):
-        """
-        Applies a unified diff patch (for a single file) to file_path.
-
-        Returns True if the patch was applied successfully, False otherwise.
-        """
-        # Read the original file lines; if the file doesn't exist, treat it as empty.
-        if file_path.exists():
-            original_lines = file_path.read_text(encoding="utf8").splitlines(keepends=True)
-        else:
-            original_lines = []
+    def patched_content(original_lines, patch):
         new_lines = []
         current_index = 0
 
@@ -182,17 +169,16 @@ def apply_diff(project_dir: str | Path, diff_text: str) -> bool:
             if line.lstrip().startswith("@@"):
                 if line.strip() == "@@":
                     # Handle minimal hunk header without line numbers.
-                    orig_start = 1
+                    hunk_start_index = 0
                 else:
                     m = hunk_header_re.match(line.strip())
                     if not m:
                         log.info("Invalid hunk header: %s", line)
-                        return False
-                    orig_start = int(m.group(1)) if m.group(1) is not None else 1
-                hunk_start_index = orig_start - 1  # diff headers are 1-indexed
+                        return None
+                    hunk_start_index = _hunk_offset(m)
                 if hunk_start_index > len(original_lines):
                     log.info("Hunk start index beyond file length")
-                    return False
+                    return None
                 new_lines.extend(original_lines[current_index:hunk_start_index])
                 current_index = hunk_start_index
                 i += 1
@@ -204,11 +190,11 @@ def apply_diff(project_dir: str | Path, diff_text: str) -> bool:
                         expected = pline[1:]
                         if current_index >= len(original_lines):
                             log.info("Context line expected but file ended")
-                            return False
+                            return None
                         orig_line = original_lines[current_index].rstrip("\n")
                         if orig_line != expected:
                             log.info("Context line mismatch. Expected: %s Got: %s", expected, orig_line)
-                            return False
+                            return None
                         new_lines.append(original_lines[current_index])
                         current_index += 1
                     elif pline.startswith("-"):
@@ -216,11 +202,11 @@ def apply_diff(project_dir: str | Path, diff_text: str) -> bool:
                         expected = pline[1:]
                         if current_index >= len(original_lines):
                             log.info("Removal line expected but file ended")
-                            return False
+                            return None
                         orig_line = original_lines[current_index].rstrip("\n")
                         if orig_line != expected:
                             log.info("Removal line mismatch. Expected: %s Got: %s", expected, orig_line)
-                            return False
+                            return None
                         current_index += 1
                     elif pline.startswith("+"):
                         # Addition line: add to new_lines.
@@ -230,17 +216,17 @@ def apply_diff(project_dir: str | Path, diff_text: str) -> bool:
                             expected = pline
                             if current_index >= len(original_lines):
                                 log.info("We are trying a smart diff, dumb diff failed")
-                                return False
+                                return None
                             orig_line = original_lines[current_index].rstrip("\n")
                             if orig_line != expected:
                                 log.info("We are trying a smart diff, dumb diff failed")
-                                return False
+                                return None
                             new_lines.append(original_lines[current_index])
                             current_index += 1
                         except Exception as e:
                             log.info("We are trying a smart diff, dumb diff failed")
                             log.info("Exception while applying dumb diff: %s", e)
-                            return False
+                            return None
 
                     i += 1
             else:
@@ -249,15 +235,12 @@ def apply_diff(project_dir: str | Path, diff_text: str) -> bool:
 
         # Append any remaining lines from the original file.
         new_lines.extend(original_lines[current_index:])
-        # Ensure parent directories exist before writing the file.
-        file_path.parent.mkdir(parents=True, exist_ok=True)
         # Write the new content back to the file. Ensure the file ends with a newline
         # to match typical patch behavior and avoid tooling conflicts.
         content = "".join(new_lines)
         if content and not content.endswith("\n"):
             content += "\n"
-        file_path.write_text(content, encoding="utf8")
-        return True
+        return content.encode("utf-8")
 
     # Parse the diff into per-file patches.
     file_patches = parse_diff_per_file(diff_text)
@@ -280,67 +263,37 @@ def apply_diff(project_dir: str | Path, diff_text: str) -> bool:
             log.info("%s", exc)
             return False
 
-    # Record original file hashes.
-    original_hashes = {}
-    for file_path, _ in file_patches:
-        target_file = Path(project_dir) / file_path
-        if target_file.exists():
-            original_hashes[file_path] = file_hash(target_file)
-        else:
-            original_hashes[file_path] = None
-
-    any_change = False
-    # Process each file patch.
-    for file_path, patch in file_patches:
-        target_file = Path(project_dir) / file_path
+    # The CLI retries with smart apply if a hunk fails. Validate every
+    # hunk before writing so that retry sees the original project.
+    writes = []
+    for path, patch in file_patches:
+        target = Path(project_dir) / path
+        original = target.read_bytes() if target.exists() else None
         if is_deletion_patch(patch):
-            # Deletion patch: delete the file if it exists.
-            if target_file.exists():
-                target_file.unlink()
-                if not target_file.exists():
-                    any_change = True
-                else:
-                    log.info("Failed to delete file: %s", target_file)
-                    return False
+            updated = None
         else:
-            # Modification or new file creation.
-            success = apply_patch_to_file(target_file, patch)
-            if not success:
-                log.info("Failed to apply patch to file: %s", target_file)
+            text = (original or b"").decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+            updated = patched_content(text.splitlines(keepends=True), patch)
+            if updated is None:
                 return False
+        if updated != original:
+            writes.append((target, updated))
 
-    # Verify that at least one file was changed by comparing hashes.
-    for file_path, patch in file_patches:
-        target_file = Path(project_dir) / file_path
-        if is_deletion_patch(patch):
-            if not target_file.exists():
-                any_change = True
-            else:
-                log.info("Expected deletion but file still exists: %s", target_file)
-                return False
+    for target, updated in writes:
+        if updated is None:
+            target.unlink()
         else:
-            old_hash = original_hashes.get(file_path)
-            if target_file.exists():
-                new_hash = file_hash(target_file)
-                if old_hash != new_hash:
-                    any_change = True
-                else:
-                    log.info("No change detected in file: %s", target_file)
-            else:
-                log.info("Expected modification or creation but file is missing: %s", target_file)
-                return False
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(updated)
+    return bool(writes)
 
-    if not any_change:
-        log.info("Patch applied but no file modifications detected.")
-        return False
-    return True
 
 def parse_diff_per_file(diff_text: str) -> list[tuple[str, str]]:
     """Parse unified diff text into individual file patches.
 
     Splits a multi-file diff into per-file entries for processing. Handles:
-    - File creations (+++ /dev/null)
-    - File deletions (--- /dev/null)
+    - File creations (--- /dev/null)
+    - File deletions (+++ /dev/null)
     - Standard modifications
 
     Args:
@@ -371,127 +324,83 @@ def parse_diff_per_file(diff_text: str) -> list[tuple[str, str]]:
         return dedup_diffs((e.path, e.patch) for e in edits)
     diff_text = _prefer_fenced_diff_blocks(diff_text)
 
-    # Special case: handle LLM-style patch delimiters
-    if "*** Begin Patch" in diff_text:
-        lines = _split_lines(diff_text)
-        diffs = []
-        current_lines = []
-        current_file = None
-        in_patch = False
-        for line in lines:
-            stripped = line.strip()
-            if stripped == "*** Begin Patch":
-                in_patch = True
-                current_lines = []
-                current_file = None
-            elif stripped == "*** End Patch":
-                if current_file is not None:
-                    diffs.append((current_file, "\n".join(current_lines)))
-                in_patch = False
-            elif in_patch:
-                if stripped.startswith("*** Update File:"):
-                    current_file = stripped.split(":", 1)[1].strip()
-                else:
-                    current_lines.append(line)
-        return dedup_diffs(diffs)
-
-    header_re = re.compile(r'^(?:diff --git\s+)?(a/[^ ]+)\s+(b/[^ ]+)\s*$', re.MULTILINE)
     lines = _split_lines(diff_text)
+    diffs = []
+    path = None
+    section = []
 
-    # Check if any header line exists.
-    if not any(header_re.match(line) for line in lines):
-        # Fallback strategy: detect file headers from '---' / '+++' pairs.
-        # File headers tolerate 2-3 markers because LLMs emit malformed
-        # `--`/`++` headers. To avoid misreading a hunk body line that
-        # deletes/adds content starting with `-`/`+` (e.g. a markdown list
-        # item `- [ ] ...` appears as `-- [ ] ...` in the diff) as a new
-        # file header, a `---`/`--` line only counts as a from-header when
-        # the *next* line is a `+++`/`++` to-header — unified diffs always
-        # pair them. A real deletion body line is followed by an ordinary
-        # `+`/context line instead, so it stays in the patch body. (Mirrors
-        # parseDiffPerFile in the JS sibling; P2/P5.)
-        diffs = []
-        current_lines = []
-        current_file = None
-        deletion_mode = False
-        from_header = None
-        header_from_re = re.compile(r'^-{2,3}\s+(.*)$')
-        header_to_re = re.compile(r'^\+{2,3}\s+(.*)$')
-
-        def strip_prefix(p):
-            return p[2:] if (p.startswith("a/") or p.startswith("b/")) else p
-
-        i = 0
-        while i < len(lines):
-            line = lines[i]
-            from_match = header_from_re.match(line)
-            next_line = lines[i + 1] if i + 1 < len(lines) else None
-            next_to = header_to_re.match(next_line) if next_line is not None else None
-
-            if from_match and next_to:
-                if current_file is not None and current_lines:
-                    if deletion_mode and not any(l.startswith("+++ /dev/null") for l in current_lines):
-                        current_lines.append("+++ /dev/null")
-                    diffs.append((current_file, "\n".join(current_lines)))
-                # Start the new file and consume the paired to-header in
-                # one step.
-                current_lines = [line, next_line]
-                deletion_mode = False
-                current_file = None
-                from_header = from_match.group(1).strip()
-                file_to = next_to.group(1).strip()
-                if file_to == "/dev/null":
-                    deletion_mode = True
-                    if from_header and from_header != "/dev/null":
-                        current_file = strip_prefix(from_header)
-                else:
-                    current_file = strip_prefix(file_to)
-                i += 2  # skip the to-header line we just consumed
-                continue
-
-            current_lines.append(line)
-            if "deleted file mode" in line:
-                deletion_mode = True
-            i += 1
-
-        if current_file is not None and current_lines:
-            if deletion_mode and not any(l.startswith("+++ ") for l in current_lines):
-                current_lines.append("+++ /dev/null")
-            diffs.append((current_file, "\n".join(current_lines)))
-        return dedup_diffs(diffs)
-    else:
-        # Use header-based strategy.
-        diffs = []
-        current_lines = []
-        current_file = None
-        deletion_mode = False
+    if any(line.rstrip() == "*** Begin Patch" for line in lines):
+        envelope = None
         for line in lines:
-            m = header_re.match(line)
-            if m:
-                if current_file is not None and current_lines:
-                    if deletion_mode and not any(l.startswith("+++ ") for l in current_lines):
-                        current_lines.append("+++ /dev/null")
-                    diffs.append((current_file, "\n".join(current_lines)))
-                current_lines = [line]
-                deletion_mode = False
-                file_from = m.group(1)  # e.g. "a/index.html"
-                file_to = m.group(2)    # e.g. "b/index.html"
-                current_file = file_to[2:] if file_to.startswith("b/") else file_to
-            else:
-                current_lines.append(line)
-                if "deleted file mode" in line:
-                    deletion_mode = True
-                if line.startswith("+++ "):
-                    parts = line.split()
-                    if len(parts) >= 2:
-                        file_to = parts[1].strip()
-                        if file_to != "/dev/null":
-                            current_file = file_to[2:] if (file_to.startswith("a/") or file_to.startswith("b/")) else file_to
-        if current_file is not None and current_lines:
-            if deletion_mode and not any(l.startswith("+++ ") for l in current_lines):
-                current_lines.append("+++ /dev/null")
-            diffs.append((current_file, "\n".join(current_lines)))
+            marker = line.rstrip()
+            if marker == "*** Begin Patch":
+                envelope = []
+                path, section = None, []
+            elif envelope is not None:
+                if marker == "*** End Patch" or marker.startswith("*** Update File:"):
+                    if path is not None:
+                        envelope.append((path, "\n".join(section)))
+                    section = []
+                    if marker == "*** End Patch":
+                        diffs.extend(envelope)
+                        envelope, path = None, None
+                    else:
+                        path = marker[len("*** Update File:"):].strip()
+                else:
+                    section.append(line)
         return dedup_diffs(diffs)
+
+    def finish():
+        if path is not None:
+            if implicit_deletion:
+                section.insert(1, "+++ /dev/null")
+            diffs.append((path, "\n".join(section)))
+
+    git_header = re.compile(r'^(?:diff --git\s+)?a/[^ ]+\s+b/(.+?)\s*$')
+    implicit_deletion = False
+    git_preamble = in_hunk = False
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        git = git_header.match(line)
+        if git:
+            finish()
+            implicit_deletion = False
+            path, section = git[1], []
+            git_preamble, in_hunk = True, False
+        elif line.startswith("@@"):
+            git_preamble, in_hunk = False, True
+            # In a counted hunk even paired ---/+++ lines can be payload.
+            end = _counted_hunk_end(lines, i)
+            if end is not None:
+                section.extend(lines[i:end])
+                i, in_hunk = end, False
+                continue
+        else:
+            if git_preamble and re.fullmatch(r"deleted file mode [0-7]+", line):
+                implicit_deletion = True
+            src = re.match(r'^-{2,3}\s+([^\t]+)', line)
+            dest = re.match(r'^\+{2,3}\s+([^\t]+)', lines[i + 1]) if i + 1 < len(lines) else None
+            # A following hunk also identifies file boundaries in LLM diffs
+            # with a bare @@ or an inaccurate line count.
+            next_hunk = i + 2 < len(lines) and lines[i + 2].startswith("@@")
+            if src and dest and (not in_hunk or next_hunk):
+                if not git_preamble:
+                    finish()
+                    section = []
+                name = dest[1].strip()
+                if name == "/dev/null":
+                    name = src[1].strip()
+                path = re.sub("^[ab]/", "", name)
+                implicit_deletion = False
+                section.extend(lines[i:i + 2])
+                git_preamble = in_hunk = False
+                i += 2
+                continue
+        section.append(line)
+        i += 1
+    finish()
+    return dedup_diffs(diffs)
 
 
 # ---------------------------------------------------------------------------
@@ -502,6 +411,32 @@ _HUNK_HEADER_RE = re.compile(
     r"^@@(?: -(\d+)(?:,(\d+))?)?(?: \+(\d+)(?:,(\d+))?)? @@"
 )
 _AMBIGUOUS = object()
+
+
+def _hunk_offset(header):
+    # With zero old lines, the coordinate names the line before the insertion.
+    return max(0, int(header[1] or 1) - (0 if header[2] == "0" else 1))
+
+
+def _counted_hunk_end(lines, start):
+    """Skip a complete counted hunk; use the lenient parser for inaccurate ranges."""
+    header = _HUNK_HEADER_RE.match(lines[start])
+    if not header or header[1] is None or header[3] is None:
+        return None
+    old, new = int(header[2] or 1), int(header[4] or 1)
+    i = start + 1
+    while old or new:
+        if i >= len(lines) or not lines[i] or lines[i][0] not in " +-\\":
+            return None
+        prefix = lines[i][0]
+        if prefix in " -":
+            old -= 1
+        if prefix in " +":
+            new -= 1
+        if old < 0 or new < 0:
+            return None
+        i += 1
+    return i
 
 
 def _is_ellipsis(text):
@@ -684,8 +619,7 @@ def _parse_hunks_detailed(patch, strict_headers):
         else:
             match = _HUNK_HEADER_RE.match(header)
             if match:
-                orig = int(match.group(1)) if match.group(1) else 1
-                hint = max(orig - 1, 0)
+                hint = _hunk_offset(match)
                 if match.group(3) is not None:
                     new_count = int(match.group(4)) if match.group(4) else 1
             elif strict_headers:
@@ -695,7 +629,7 @@ def _parse_hunks_detailed(patch, strict_headers):
                 hint = 0
         ops = []
         i += 1
-        while i < len(lines) and not lines[i].lstrip().startswith("@@"):
+        while i < len(lines) and not lines[i].startswith("@@"):
             kind, text = _body_op(lines[i])
             if kind == "skip":
                 # The only skipped lines are "\ No newline" markers; one
@@ -1288,7 +1222,7 @@ def output_collapsed(original: str | None, updated: str | None, patch: str | Non
     Otherwise an empty rewrite is refused, as is one that keeps less than
     half of the non-whitespace text the diff itself would leave behind.
     """
-    if patch and "+++ /dev/null" in patch:
+    if patch and is_deletion_patch(patch):
         return False
     original = original or ""
     updated = "" if updated is None else updated
