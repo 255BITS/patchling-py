@@ -6,7 +6,10 @@ Existing names such as ``generate_diff`` and ``smartapply`` stay in place.
 
 from .applydiff import apply_diff, extract_diff_blocks, parse_diff_per_file
 from .core import (
+    SmartApplyDetailedResult,
+    IncompleteCompletionError,
     SmartApplyError,
+    SmartApplyFileResult,
     build_environment,
     call_llm,
     call_llm_for_diff,
@@ -17,6 +20,7 @@ from .core import (
     resolve_base_url,
     save_files,
     smartapply,
+    smartapply_detailed,
     strip_bad_output,
     strip_think_tags,
     swallow_reasoning,
@@ -64,7 +68,10 @@ __all__ = [
     "FilterRelevantResult",
     "RelevanceCache",
     "RelevanceDecision",
+    "SmartApplyDetailedResult",
+    "IncompleteCompletionError",
     "SmartApplyError",
+    "SmartApplyFileResult",
     "apply_diff",
     "build_environment",
     "call_llm",
@@ -87,6 +94,7 @@ __all__ = [
     "save_files",
     "set_env",
     "smartapply",
+    "smartapply_detailed",
     "strip_bad_output",
     "strip_think_tags",
     "swallow_reasoning",
