@@ -16,6 +16,7 @@ class _Window:
     left: int
     right: int
     ops: list
+    hunk: str
     patch: str
 
 
@@ -81,7 +82,7 @@ def _plan(raw, patch):
         section = original_header[2:].partition("@@")[2]
         header = f"@@ -{row},{end-start} +{row},{new_count} @@{section}"
         local_patch = "\n".join([header, *body])
-        windows.append(_Window(start, end, left, right, ops, local_patch))
+        windows.append(_Window(start, end, left, right, ops, hunk, local_patch))
     return windows
 
 
@@ -137,7 +138,7 @@ def repair_with_windows(original, patch, repair, unwrap, *, force_model=False):
     cursor = 0
     for win in windows:
         region = "".join(raw[win.left:win.right])
-        clean = None if force_model or len(windows) == 1 else apply_patch_to_content(region, win.patch)
+        clean = None if force_model or len(windows) == 1 else apply_patch_to_content(region, win.hunk)
         updated = clean if clean is not None else repair(region, win.patch, True)
         edit = _replacement(raw, win, updated)
         if edit is None and clean is None:
