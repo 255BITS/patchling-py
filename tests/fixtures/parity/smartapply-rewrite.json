@@ -116,6 +116,33 @@
       "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -1,2 +1,2 @@\n stale header\n-old\n+new\n",
       "modelOutput": "header\nold\nkeep this setting = true\nfooter",
       "expected": "SmartApplyError"
+    },
+    {
+      "id": "case_drift_beside_context",
+      "original": {
+        "f.txt": "keep\none"
+      },
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -1,2 +1,2 @@\n keep\n-ONE\n+two\n",
+      "modelOutput": "keep\ntwo",
+      "expected": "accept"
+    },
+    {
+      "id": "stale_literal_at_hunk_header",
+      "original": {
+        "f.txt": "export const timeout = 3000;\nexport const retryDelay = 3000;"
+      },
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -1 +1 @@\n-export const timeout = 2500;\n+export const timeout = 5000;\n",
+      "modelOutput": "export const timeout = 5000;\nexport const retryDelay = 3000;",
+      "expected": "accept"
+    },
+    {
+      "id": "stale_literal_and_unrelated_edit",
+      "original": {
+        "f.txt": "export const timeout = 3000;\nexport const retryDelay = 3000;"
+      },
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -1 +1 @@\n-export const timeout = 2500;\n+export const timeout = 5000;\n",
+      "modelOutput": "export const timeout = 5000;\nexport const retryDelay = 5000;",
+      "expected": "SmartApplyError"
     }
   ]
 }

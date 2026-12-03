@@ -1193,8 +1193,9 @@ def _model_deletions(hunks, old):
     for i, line in enumerate(old):
         key = _change_key(line)
         positions[key] = -1 if key in positions else i
-    for _hint, ops in hunks:
+    for hint, ops in hunks:
         old_side = [(kind, text) for kind, text in ops if kind != "add"]
+        has_context = any(kind == "context" for kind, _text in old_side)
         for i, (kind, text) in enumerate(old_side):
             if kind != "del":
                 continue
@@ -1215,9 +1216,16 @@ def _model_deletions(hunks, old):
                         anchor = positions.get(_change_key(context), -1)
                         if anchor >= 0:
                             candidates.add(anchor - offset)
+                # A context-free hunk can identify a close spelling at its header.
+                if not has_context:
+                    candidates.add(hint + i)
                 if len(candidates) == 1:
                     index = candidates.pop()
-                    if 0 <= index < len(old) and _context_anchor_score(text, old[index]) >= 0.8:
+                    min_score = 0.8 if has_context else 0.91
+                    if 0 <= index < len(old) and (
+                        key.lower() == _change_key(old[index]).lower()
+                        or _context_anchor_score(text, old[index]) >= min_score
+                    ):
                         deletion = old[index]
             yield deletion
 
