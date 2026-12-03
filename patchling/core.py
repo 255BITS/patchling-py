@@ -24,6 +24,7 @@ import shutil
 import base64
 import mimetypes
 import weakref
+import warnings
 
 import openai
 from openai import OpenAI
@@ -680,8 +681,9 @@ def generate_diff(
 ) -> str:
     """API: Generate a git diff from the environment and goal.
 
-If 'prepend' is provided, it should be a path to a file whose content will be
-prepended to the system prompt.
+    prepend is instruction text for the system prompt. An existing local file
+    path is accepted with a DeprecationWarning for one release. HTTP(S) URLs
+    are literal text.
     """
     if model is None:
         model = resolve_model(None)
@@ -689,18 +691,18 @@ prepended to the system prompt.
         if anthropic_budget_tokens is None:
             anthropic_budget_tokens = get_env("ANTHROPIC_BUDGET_TOKENS")
     
-    if prepend:
-        if prepend.startswith("http://") or prepend.startswith("https://"):
-            import urllib.request
-            with urllib.request.urlopen(prepend) as response:
-                prepend = response.read().decode('utf-8')
-        else:
-            prepend = load_prepend_file(prepend)+"\n"
-    else:
-        prepend = ""
-    
+    if prepend and not prepend.lower().startswith(("http://", "https://")) and os.path.isfile(prepend):
+        warnings.warn(
+            "Passing a file path to generate_diff(prepend=...) is deprecated and will be "
+            "removed after one release. Read the file and pass its instruction text instead.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        prepend = load_prepend_file(prepend)
+
+    prefix = prepend + "\n" if prepend else ""
     diff_tag = "```diff"
-    system_prompt = prepend + f"Output a full unified git diff into a \"{diff_tag}\" block."
+    system_prompt = prefix + f'Output a full unified git diff into a "{diff_tag}" block.'
     encoded_images = load_images(images)
 
     _, diff_text, _, _, _ = call_llm_for_diff(
@@ -872,7 +874,7 @@ def parse_arguments():
     parser.add_argument('--version', action='version', version=f'%(prog)s {__version__}')
     parser.add_argument('prompt', type=str, help='Prompt that runs on the codebase.')
     parser.add_argument('--apply', action='store_true', help='Attempt to apply the generated git diff. Uses smartapply if applying the patch fails.')
-    parser.add_argument('--prepend', type=str, default=None, help='Path to content prepended to system prompt')
+    parser.add_argument('--prepend', type=str, default=None, help='Prepend instructions from text, a local file, or an HTTP(S) URL')
 
     parser.add_argument('--nobeep', action='store_false', dest='beep', default=True, help='Disable completion notification beep')
     # New flag --prompt that does not call the API but instead writes the full prompt to prompt.txt
@@ -1343,12 +1345,8 @@ def main():
     if args.filter_relevant:
         project_files = _apply_relevance_filter(project_files, user_prompt, args)
 
-    if args.prepend:
-        prepend = args.prepend+"\n"
-    else:
-        prepend = ""
-
-    if prepend.startswith("http://") or prepend.startswith("https://"):
+    prepend = args.prepend or ""
+    if prepend.lower().startswith(("http://", "https://")):
         try:
             import urllib.request
             with urllib.request.urlopen(prepend) as response:
@@ -1356,13 +1354,10 @@ def main():
         except Exception as e:
             print(f"Error fetching prepend content from URL {prepend}: {e}")
             prepend = ""
-    elif os.path.exists(prepend):
+    elif os.path.isfile(prepend):
         prepend = load_prepend_file(prepend)
-    else:
-        # If the specified prepend path does not exist, treat the value as literal content.
-        prepend = prepend
 
-    if prepend != "":
+    if prepend:
         prepend += "\n"
 
     system_prompt = prepend + f"Output a full unified git diff into a ```diff block(diff --git ...)"
