@@ -19,9 +19,9 @@ def source_lines():
 def test_mixed_hunks_and_overlapping_neighborhoods(monkeypatch):
     lines = source_lines()
     lines[180:182] = ["[red]", "mode = 'old'"]
-    lines[204:206] = ["[blue]", "mode = 'old'"]
+    lines[204:206] = ["[blue]", "mode = 'blue-old'"]
     source = "\r\n".join(lines)
-    patch = HEADER + '@@ -21 +21,2 @@\n-    k20 = 0\n+added\n+extra\n' + fuzzy("red") + "\n" + fuzzy("blue")
+    patch = HEADER + '@@ -21 +21,2 @@\n-    k20 = 0\n+added\n+extra\n' + fuzzy("red") + "\n" + fuzzy("blue").replace('"old"', '"blue-old"')
     calls = []
 
     def apply(_path, region, hunk, _model, **kwargs):
@@ -31,10 +31,10 @@ def test_mixed_hunks_and_overlapping_neighborhoods(monkeypatch):
         assert hunk.count("@@ -") == 1
         calls.append(index)
         target = lines[index] + "\r\n" + lines[index+1]
-        return region.replace(target, target.replace("'old'", '"new"')).replace("\r\n", "\n")
+        return region.replace(target, target.replace("'old'", '"new"').replace("'blue-old'", '"new"')).replace("\r\n", "\n")
 
     monkeypatch.setattr(core, "call_llm_for_apply", apply)
-    expected = source.replace("    k20 = 0", "added\r\nextra").replace("'old'", '"new"')
+    expected = source.replace("    k20 = 0", "added\r\nextra").replace("'old'", '"new"').replace("'blue-old'", '"new"')
     checked = []
     check = core.llm_output_respects_diff
 
@@ -63,10 +63,11 @@ def test_unlocated_hunk_uses_original_file_and_patch_once(monkeypatch, ambiguous
 
     def apply(_path, text, diff, _model, **kwargs):
         seen.append((text, diff))
-        return text.replace("'old'", '"new"', 1)
+        raise RuntimeError('provider error')
 
     monkeypatch.setattr(core, "call_llm_for_apply", apply)
-    core.smartapply(patch, {"settings.ini": source})
+    with pytest.raises(RuntimeError, match='provider error'):
+        core.smartapply(patch, {"settings.ini": source})
     assert seen == [(source, patch)]
 
 
