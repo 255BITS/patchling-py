@@ -40,7 +40,7 @@ Labels are either a JSON list, a JSON object with a `relevant` array, or a text 
 
 [flask-routes.json](flask-routes.json) pins the public Flask tree immediately before the change to display a route's host or subdomain. The labels identify the files requiring edits for this task. We reviewed the command implementation in `src/flask/cli.py`, the command tests in `tests/test_cli.py`, and the release note in `CHANGES.rst` against [Flask PR #5063](https://github.com/pallets/flask/pull/5063). All other scanned files are negatives under this edit-based definition.
 
-From an installed patchling-py checkout, run the classifier once with a fresh cache. Keep the output outside the Flask checkout so it cannot become a candidate on a repeat run.
+For a live rerun with the measured prompt, install patchling-py from commit `7d8231a711ccdcf9fd685a5ddebb7be2be657bb5` in a separate checkout and run the commands below there. This commit includes the fixture and uses prompt version 3. Keep the output outside the Flask checkout so it cannot become a candidate on a repeat run.
 
 ```bash
 labels=bench/relevance/flask-routes.json
@@ -49,7 +49,7 @@ git clone --quiet --no-checkout https://github.com/pallets/flask.git "$flask_dir
 git -C "$flask_dir" checkout --quiet --detach "$(jq -r .revision "$labels")"
 LIVE_LLM=1 python bench/relevance/run.py --repo "$flask_dir" \
   --task "$(jq -r .task "$labels")" --labels "$labels" \
-  --filter-model xiaomi/mimo-v2.6-flash --skip-diff --output flask-report.json
+  --filter-model xiaomi/mimo-v2.6-flash --concurrency 4 --skip-diff --output flask-report.json
 ```
 
 ### Measured on 2026-12-03
@@ -70,7 +70,7 @@ The classifier alone used **1.031×** the full-tree prompt. The classifier and r
 
 The run used prompt version 3, the default preview limits and a 1,024-token classifier output cap. Four files reached the preview limit. We used four concurrent requests and a fresh cache. NanoGPT rejected `reasoning_effort=low`, so all scored requests used the filter's fallback with that field omitted. Transport retries were disabled and the NanoGPT route prices were capped at $0.15 per million input tokens and $0.30 per million output tokens.
 
-[Download the decisions and usage](flask-routes-2026-12-03.json). To reproduce the scores offline, use the same Flask checkout and labels as above.
+[Download the decisions and usage](flask-routes-2026-12-03.json). To reproduce the scores offline, run the command below from the patchling-py checkout containing the archived result, using the same Flask checkout and labels as above.
 
 ```bash
 python bench/relevance/run.py --repo "$flask_dir" \
