@@ -228,3 +228,36 @@ async def test_native_anthropic_generation_uses_shared_format(monkeypatch, fake_
     assert diff == "kept\n" and client.is_closed
     assert seen[0]["thinking"] == {"budget_tokens": 128, "type": "enabled"}
     assert seen[0]["system"] and seen[0]["messages"] == [{"role": "user", "content": "task\nFile: a"}]
+
+
+@pytest.mark.parametrize("finish_reason", ["stop", "length", None])
+async def test_stream_and_usage_require_a_complete_diff(transport, finish_reason):
+    tokens, usages = [], []
+    body = "```diff\npartial diff\n```"
+    attempts = []
+
+    def respond(request):
+        attempts.append(json.loads(request.content))
+        if len(attempts) == 1:
+            return httpx.Response(429, headers={"retry-after": "0"}, json={"error": {}})
+        events = [{"choices": [{"delta": {"content": body}, "finish_reason": None}]}]
+        if finish_reason:
+            events.append({"choices": [{"delta": {}, "finish_reason": finish_reason}]})
+        usage = {"prompt_tokens": 3, "completion_tokens": 4, "total_tokens": 7}
+        events.append({"choices": [], "usage": usage})
+        sse = "".join(f"data: {json.dumps(e)}\n\n" for e in events) + "data: [DONE]\n\n"
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, text=sse)
+
+    transport(respond)
+    opts = dict(on_token=tokens.append, on_usage=usages.append, api_key="test")
+    if finish_reason == "stop":
+        assert await patchling.agenerate_diff("files", "task", **opts) == "partial diff\n"
+        assert usages == [{"prompt_tokens": 3, "completion_tokens": 4, "total_tokens": 7}]
+    else:
+        with pytest.raises(patchling.IncompleteCompletionError):
+            await patchling.agenerate_diff("files", "task", **opts)
+        assert usages == []
+    assert tokens == [body]
+    assert len(attempts) == 2 and attempts[0] == attempts[1]
+    assert "max_tokens" not in attempts[0]
+    assert attempts[0]["stream_options"] == {"include_usage": True}
