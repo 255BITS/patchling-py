@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from functools import cache
 import asyncio
 from contextlib import asynccontextmanager
@@ -801,7 +801,7 @@ async def agenerate_diff(
     timeout: float | None = None,
     on_token: Callable[[str], None] | None = None,
     on_usage: Callable[[dict[str, int]], None] | None = None,
-    call_llm: Callable[..., Any] | None = None,
+    call_llm: Callable[..., Awaitable[Any]] | None = None,
 ) -> str:
     """Generate a unified diff with asynchronous model I/O."""
     system_prompt, model, budget, encoded_images = await asyncio.to_thread(

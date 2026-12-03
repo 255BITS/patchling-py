@@ -204,7 +204,9 @@ async def propose_update(files: dict[str, str], goal: str) -> dict[str, str]:
 
 The filter limits concurrent model requests with `concurrency` and returns
 decisions in input order. When you supply its `call_llm` or `sleep` hooks, use
-async callables. `asmartapply` applies clean hunks locally and opens a client
+async callables. `agenerate_diff` also awaits an injected `call_llm`. Its
+`on_token` and `on_usage` callbacks are ordinary functions, so you can pass
+`list.append` to collect tokens or usage. `asmartapply` applies clean hunks locally and opens a client
 only when a hunk requires a model. It returns an updated file dictionary.
 
 ### transform

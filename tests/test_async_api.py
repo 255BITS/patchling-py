@@ -52,6 +52,7 @@ async def test_generate_and_apply_match_sync(model, transport, monkeypatch, fake
     )
 
     def respond(request):
+        assert request.extensions["timeout"]["read"] == 1.25
         assert request.url == "https://mock.test/v1/chat/completions"
         assert request.headers["authorization"] == "Bearer test-key"
         requests.append(json.loads(request.content))
@@ -64,7 +65,7 @@ async def test_generate_and_apply_match_sync(model, transport, monkeypatch, fake
         monkeypatch.setenv("PATCHLING_LLM_API_KEY", "test-key")
         picture = tmp_path / "diagram.png"
         picture.write_bytes(b"image")
-        opts = dict(model=model, max_tokens=258, temperature=0.5, images=[str(picture)])
+        opts = dict(model=model, max_tokens=258, temperature=0.5, timeout=1.25, images=[str(picture)])
         files = {"a": "old\n", "obsolete": "gone\n", "keep": "as is\n"}
         environment = patchling.build_environment(files)
         diff = await patchling.agenerate_diff(environment, "update", **opts)
@@ -88,12 +89,13 @@ ORIGINAL = {"app.py": "def f():\n    print('old')\n"}
 async def test_model_rewrite_uses_same_validation(transport, answer, fake_tiktoken):
     def respond(request):
         body = json.loads(request.content)
+        assert request.extensions["timeout"]["read"] == 0.75
         assert body["max_tokens"] == 310 and body["temperature"] == 0.0
         assert "app.py" in body["messages"][1]["content"]
         return completion(answer)
 
     transport(respond)
-    opts = dict(api_key="test", max_tokens=310)
+    opts = dict(api_key="test", max_tokens=310, timeout=0.75)
     if answer:
         updated = await patchling.asmartapply(FUZZY, ORIGINAL, **opts)
         assert updated["app.py"].splitlines() == ["def f():", "    print('new')"]
@@ -117,6 +119,7 @@ async def test_filter_overlaps_requests_with_bound_and_preserves_order(transport
     async def respond(request):
         nonlocal active, peak
         active += 1
+        assert request.extensions["timeout"]["read"] == 1.0
         peak = max(peak, active)
         if active == 2:
             overlap.set()
@@ -129,7 +132,7 @@ async def test_filter_overlaps_requests_with_bound_and_preserves_order(transport
     clients = transport(respond)
     cache = patchling.RelevanceCache()
     files = {"a.py": "x", "b.py": "y", "c.py": "z", "yarn.lock": "ignored"}
-    result = await patchling.afilter_relevant(files, "task", concurrency=2, api_key="test", cache=cache)
+    result = await patchling.afilter_relevant(files, "task", concurrency=2, api_key="test", cache=cache, timeout=1.0)
     assert peak == 2 and len(clients) == 1
     assert list(result.files) == ["a.py", "c.py"]
     assert [d.path for d in result.decisions] == list(files)
@@ -261,3 +264,26 @@ async def test_stream_and_usage_require_a_complete_diff(transport, finish_reason
     assert len(attempts) == 2 and attempts[0] == attempts[1]
     assert "max_tokens" not in attempts[0]
     assert attempts[0]["stream_options"] == {"include_usage": True}
+
+
+async def test_apply_concurrency_bounds_model_rewrites(transport):
+    files = {f"{i}.py": ORIGINAL["app.py"] for i in range(5)}
+    diff = "".join(FUZZY.replace("app.py", path) for path in files)
+    overlap = asyncio.Event()
+    active = peak = 0
+
+    async def respond(request):
+        nonlocal active, peak
+        active += 1
+        peak = max(peak, active)
+        if active == 2:
+            overlap.set()
+        await asyncio.wait_for(overlap.wait(), 3)
+        await asyncio.sleep(0)
+        active -= 1
+        return completion("def f():\n    print('new')")
+
+    transport(respond)
+    updated = await patchling.asmartapply(diff, files, api_key="test", concurrency=2)
+    assert updated == dict.fromkeys(files, "def f():\n    print('new')")
+    assert peak == 2
