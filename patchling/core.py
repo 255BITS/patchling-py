@@ -41,6 +41,7 @@ from .applydiff import (
     UnsafePathError,
     parse_diff_per_file,
     apply_patch_to_content,
+    apply_adapted_identifiers,
     apply_changes_only,
     llm_output_respects_diff,
     output_collapsed,
@@ -854,7 +855,9 @@ def _run_smartapply(
         clean = apply_patch_to_content(original, patch)
         if clean is not None:
             return "clean", clean
-        adapted = apply_changes_only(original, patch)
+        adapted = apply_adapted_identifiers(original, patch)
+        if adapted is None:
+            adapted = apply_changes_only(original, patch)
         if adapted is not None:
             return "adapted", adapted
 
