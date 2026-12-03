@@ -13,6 +13,7 @@ This tool uses the same patch-application logic as gptdiff.
 import sys
 import argparse
 from pathlib import Path
+from patchling._diagnostics import cli_diagnostics
 from patchling.core import apply_diff, smart_apply_patch, color_code_diff
 
 def parse_arguments():
@@ -78,7 +79,8 @@ def main():
         print("")
 
     if args.dumb:
-        success = apply_diff(project_dir, diff_text)
+        with cli_diagnostics(args.verbose):
+            success = apply_diff(project_dir, diff_text)
         if success:
             print("\033[1;32m✅ Diff applied successfully.\033[0m")
             return 0

@@ -87,7 +87,9 @@ ORIGINAL = {"app.py": "def f():\n    print('old')\n"}
 
 
 @pytest.mark.parametrize("answer", ["<think>checking</think>\ndef f():\n    print('new')\n", ""])
-async def test_model_rewrite_uses_same_validation(transport, answer, fake_tiktoken):
+async def test_model_rewrite_uses_same_validation(transport, answer, fake_tiktoken, monkeypatch, capsys):
+    monkeypatch.setattr(core, "VERBOSE", True)
+
     def respond(request):
         body = json.loads(request.content)
         assert request.extensions["timeout"]["read"] == 0.75
@@ -103,6 +105,7 @@ async def test_model_rewrite_uses_same_validation(transport, answer, fake_tiktok
     else:
         with pytest.raises(patchling.SmartApplyError, match="empty or drastically shorter"):
             await patchling.asmartapply(FUZZY, ORIGINAL, **opts)
+    assert capsys.readouterr().out == ""
     assert ORIGINAL["app.py"] == "def f():\n    print('old')\n"
 
 
