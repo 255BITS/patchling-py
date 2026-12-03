@@ -91,7 +91,7 @@ before retrying or allowing an automation loop to continue. See
 
 ### Relevance filter
 
-For a large tree, `--filter-relevant` asks a cheap model whether each file matters to the prompt and sends only the `yes` files on to diff generation. The same base URL and API key as the rest of the tool are used (`PATCHLING_LLM_BASE_URL`, `PATCHLING_LLM_API_KEY`). The model defaults to `PATCHLING_FILTER_MODEL` or `xiaomi/mimo-v2.6-flash`. A pallets/flask pass reported recall 1.0 and about 0.8x the token overhead of the next model tried. Those figures are **UNVERIFIED**. Each check uses prompt version 3, 1024 output tokens, and `reasoning_effort=low`.
+For a large tree, `--filter-relevant` asks a cheap model whether each file matters to the prompt and sends only the `yes` files on to diff generation. The same base URL and API key as the rest of the tool are used (`PATCHLING_LLM_BASE_URL`, `PATCHLING_LLM_API_KEY`). The model defaults to `PATCHLING_FILTER_MODEL` or `xiaomi/mimo-v2.6-flash`. A pallets/flask pass reported recall 1.0 and about 0.8x the token overhead of the next model tried. Those figures are **UNVERIFIED**. Each check uses prompt version 4, 1024 output tokens, and `reasoning_effort=low`.
 
 ```bash
 patchling "Add structured logging to the request handlers" --filter-relevant --call

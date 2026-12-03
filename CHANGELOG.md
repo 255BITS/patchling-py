@@ -9,6 +9,10 @@
   `DeprecationWarning`. Read the file and pass its contents to migrate.
   The CLI's `--prepend` option continues to accept files and HTTP(S) URLs.
 
+- Diff generation and model-backed apply use the same prompt contract in Python
+  and JavaScript. Diff, apply and relevance requests repeat system instructions
+  for the listed Gemini families. The relevance cache uses prompt version 4 so
+  decisions made with the old model-name matching rule are recomputed.
 - **Environment variables are now named `PATCHLING_` instead of `GPTDIFF_`.**
   `PATCHLING_MODEL`, `PATCHLING_LLM_BASE_URL`, `PATCHLING_LLM_API_KEY`,
   `PATCHLING_FILTER_MODEL`, `PATCHLING_SMARTAPPLY_MODEL`,
