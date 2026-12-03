@@ -4,6 +4,11 @@
 
 ### Changed
 
+- `generate_diff(prepend=...)` now takes instruction text, including literal
+  HTTP(S) URLs. Existing local file paths work for one release and emit a
+  `DeprecationWarning`. Read the file and pass its contents to migrate.
+  The CLI's `--prepend` option continues to accept files and HTTP(S) URLs.
+
 - **Environment variables are now named `PATCHLING_` instead of `GPTDIFF_`.**
   `PATCHLING_MODEL`, `PATCHLING_LLM_BASE_URL`, `PATCHLING_LLM_API_KEY`,
   `PATCHLING_FILTER_MODEL`, `PATCHLING_SMARTAPPLY_MODEL`,
