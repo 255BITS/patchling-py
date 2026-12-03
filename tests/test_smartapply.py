@@ -54,15 +54,15 @@ def test_smartapply_file_modification():
 def test_smartapply_think_then_modify():
     """Test that smartapply strips think tags from an LLM rewrite.
 
-    The hunk context does not match the file, so the deterministic appliers
+    The deletion uses different quotes in the file, so the deterministic appliers
     decline and the LLM path (including think-tag stripping) still runs.
     """
     diff_text = '''diff --git a/hello.py b/hello.py
 --- a/hello.py
 +++ b/hello.py
 @@ -1,2 +1,5 @@
- def hello_mismatch():
--    print('missing')
+ def hello():
+-    print("Hello")
 +
 +def goodbye():
 +    print('Goodbye')'''
@@ -73,12 +73,12 @@ def test_smartapply_think_then_modify():
 
     # Mock LLM to return modified content
     with patch('patchling.core.call_llm_for_apply',
-               return_value="<think>Hello from thoughts</think>\ndef goodbye():\n    print('Goodbye')"):
+               return_value="<think>Hello from thoughts</think>\ndef hello():\n\ndef goodbye():\n    print('Goodbye')"):
 
         updated_files = smartapply(diff_text, original_files)
         
         assert "hello.py" in updated_files
-        assert updated_files["hello.py"] == "def goodbye():\n    print('Goodbye')"
+        assert updated_files["hello.py"] == "def hello():\n\ndef goodbye():\n    print('Goodbye')"
 
 
 def test_smartapply_new_file_creation():
