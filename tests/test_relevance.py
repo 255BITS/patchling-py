@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from patchling import build_environment, filter_relevant
+from patchling import build_environment, count_tokens, filter_relevant
 from patchling.core import main, parse_arguments
 from patchling.relevance import (
     RelevanceCache,
@@ -529,6 +529,8 @@ def test_build_environment_option_filters_and_records_decisions(monkeypatch):
     monkeypatch.setattr("patchling.core.call_llm", fake_call_llm)
     files = {"keep.py": "ALPHA_TOKEN = 1\n", "drop.py": "other = 2\n"}
     decisions = []
+    estimates = []
+    filtered_size = count_tokens("File: keep.py\nContent:\nALPHA_TOKEN = 1\n")
     env = build_environment(
         files,
         filter_relevant=True,
@@ -537,7 +539,11 @@ def test_build_environment_option_filters_and_records_decisions(monkeypatch):
         cache=False,
         api_key="test-key",
         decisions=decisions,
+        token_budget=filtered_size,
+        on_over_budget="error",
+        on_token_estimate=estimates.append,
     )
+    assert estimates == [filtered_size]
     assert "File: keep.py" in env
     assert "ALPHA_TOKEN" in env
     assert "drop.py" not in env
