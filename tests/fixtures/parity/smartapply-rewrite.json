@@ -1,0 +1,121 @@
+{
+  "cases": [
+    {
+      "id": "replayable_stale_context",
+      "original": {
+        "f.txt": "header\nold\nkeep this setting = true\nfooter"
+      },
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -1,2 +1,2 @@\n stale header\n-old\n+new\n",
+      "modelOutput": "stale header\nnew\nkeep this setting = true\nfooter",
+      "expected": "SmartApplyError"
+    },
+    {
+      "id": "matching_context_dropped_footer",
+      "original": {
+        "f.txt": "header\nold\nkeep this setting = true\nfooter"
+      },
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -1,2 +1,2 @@\n header\n-old\n+new\n",
+      "modelOutput": "header\nnew\nkeep this setting = true",
+      "expected": "SmartApplyError"
+    },
+    {
+      "id": "near_identical_unrelated_line",
+      "original": {
+        "f.txt": "header\nold\nkeep this setting = true\nfooter"
+      },
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -1,2 +1,2 @@\n header\n-old\n+new\n",
+      "modelOutput": "header\nnew\nkeep this setting = false\nfooter",
+      "expected": "SmartApplyError"
+    },
+    {
+      "id": "unrequested_addition",
+      "original": {
+        "f.txt": "header\nold\nkeep this setting = true\nfooter"
+      },
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -1,2 +1,2 @@\n header\n-old\n+new\n",
+      "modelOutput": "header\nnew\nextra\nkeep this setting = true\nfooter",
+      "expected": "SmartApplyError"
+    },
+    {
+      "id": "untouched_lines_reordered",
+      "original": {
+        "f.txt": "header\nold\nkeep this setting = true\nfooter"
+      },
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -1,2 +1,2 @@\n header\n-old\n+new\n",
+      "modelOutput": "header\nnew\nfooter\nkeep this setting = true",
+      "expected": "SmartApplyError"
+    },
+    {
+      "id": "unanchored_stale_context",
+      "original": {
+        "f.txt": "header\nold\nkeep this setting = true\nfooter"
+      },
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -1,2 +1,2 @@\n stale header\n-absent\n+new\n",
+      "modelOutput": "stale header\nnew\nkeep this setting = true\nfooter",
+      "expected": "SmartApplyError"
+    },
+    {
+      "id": "empty_rewrite",
+      "original": {
+        "f.txt": "header\nold\nkeep this setting = true\nfooter"
+      },
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -1,2 +1,2 @@\n header\n-old\n+new\n",
+      "modelOutput": "",
+      "expected": "SmartApplyError"
+    },
+    {
+      "id": "drastically_shorter_unparseable_hunk",
+      "original": {
+        "f.txt": "header\nold\nkeep this setting = true\nfooter"
+      },
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -1,2 +1,2 @@\n header\n-old\n++new\n",
+      "modelOutput": "new",
+      "expected": "SmartApplyError"
+    },
+    {
+      "id": "only_requested_change",
+      "original": {
+        "f.txt": "header\nold\nkeep this setting = true\nfooter"
+      },
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -1,2 +1,2 @@\n stale header\n-old\n+new\n",
+      "modelOutput": "header\nnew\nkeep this setting = true\nfooter",
+      "expected": "accept"
+    },
+    {
+      "id": "fuzzy_change_with_unrelated_edit",
+      "original": {
+        "f.txt": "header\nprint('before')\nkeep this setting = true\nfooter"
+      },
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -1,2 +1,2 @@\n header\n-print(\"before\")\n+print(\"after\")\n",
+      "modelOutput": "header\nprint('after')\nkeep this setting = false\nfooter",
+      "expected": "SmartApplyError"
+    },
+    {
+      "id": "valid_fuzzy_change",
+      "original": {
+        "f.txt": "header\nprint('before')\nkeep this setting = true\nfooter"
+      },
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -1,2 +1,2 @@\n header\n-print(\"before\")\n+print(\"after\")\n",
+      "modelOutput": "header\nprint('after')\nkeep this setting = true\nfooter",
+      "expected": "accept"
+    },
+    {
+      "id": "edit_wrong_duplicate",
+      "original": {
+        "f.txt": "first\nold\nsecond\nold\nfooter"
+      },
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -1,2 +1,2 @@\n first\n-old\n+new\n",
+      "modelOutput": "first\nold\nsecond\nnew\nfooter",
+      "expected": "SmartApplyError"
+    },
+    {
+      "id": "unchanged_replayable_edit",
+      "original": {
+        "f.txt": "header\nold\nkeep this setting = true\nfooter"
+      },
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -1,2 +1,2 @@\n stale header\n-old\n+new\n",
+      "modelOutput": "header\nold\nkeep this setting = true\nfooter",
+      "expected": "SmartApplyError"
+    }
+  ]
+}

@@ -4,6 +4,10 @@
 
 ### Changed
 
+- Model-backed `smartapply` checks that surviving lines keep their text and
+  order, including on fuzzy deletions. Changing a line outside a parseable
+  diff raises `SmartApplyError`, matching JavaScript.
+
 - `generate_diff(prepend=...)` now takes instruction text, including literal
   HTTP(S) URLs. Existing local file paths work for one release and emit a
   `DeprecationWarning`. Read the file and pass its contents to migrate.
