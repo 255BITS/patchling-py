@@ -44,6 +44,10 @@ Building for the browser? Start with [patchling for JS](https://github.com/255BI
 
 ---
 
+## MCP server
+
+Use Patchling from Claude Code, Cursor, or Codex over stdio. The [MCP server README](mcp-server/README.md) covers installation, workspace scoping, and all three tools.
+
 ## Quick Start
 
 ### 1. Install

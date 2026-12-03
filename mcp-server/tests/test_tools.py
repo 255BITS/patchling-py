@@ -1,0 +1,232 @@
+import asyncio
+import os
+import subprocess
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from mcp.server.fastmcp.exceptions import ToolError
+from patchling_mcp import patches, server, workspace
+
+DIFF = "--- a/note.txt\n+++ b/note.txt\n@@ -1 +1 @@\n-old\n+new\n"
+
+
+@pytest.fixture
+def work(tmp_path, monkeypatch):
+    root = tmp_path / "project"
+    root.mkdir()
+    (root / "note.txt").write_bytes(b"old\n")
+    for name in list(os.environ):
+        if name.startswith(("PATCHLING_", "GPTDIFF_")):
+            monkeypatch.delenv(name)
+    fd = workspace.open_root(root)
+    mcp = server.create_server(fd)
+
+    def call(name, **arguments):
+        _, value = asyncio.run(mcp.call_tool(name, arguments))
+        return value
+
+    try:
+        yield root, call
+    finally:
+        os.close(fd)
+
+
+def test_disk_and_memory_are_distinct(work):
+    root, call = work
+    note = root / "note.txt"
+    note.chmod(0o750)
+    assert call("apply_patch", diff=DIFF, files={"note.txt": "old\n"}) == {
+        "changed": ["note.txt"],
+        "files": {"note.txt": "new\n"},
+    }
+    assert note.read_text() == "old\n"
+    assert call("apply_patch", diff=DIFF, paths=["note.txt"]) == {"changed": ["note.txt"]}
+    assert note.read_bytes() == b"new\n"
+    assert note.stat().st_mode & 0o777 == 0o750
+
+
+def test_new_and_deleted_nested_paths(work):
+    root, call = work
+    (root / "src").mkdir()
+    diff = (
+        "diff --git a/src/new file b/src/new file\nnew file mode 100644\n"
+        "--- /dev/null\n+++ b/src/new file\n@@ -0,0 +1 @@\n+value\n"
+        "--- a/note.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n-old\n"
+    )
+    call("apply_patch", diff=diff, paths=["src/new file", "note.txt"])
+    assert (root / "src/new file").read_bytes() == b"value\n"
+    assert not (root / "note.txt").exists()
+    assert call("apply_patch", diff=diff, files={"src/new file": None, "note.txt": "old\n"})[
+        "files"
+    ] == {"src/new file": "value\n"}
+
+
+def test_standard_git_semantics(work):
+    _, call = work
+    diff = "--- a/note.txt\n+++ b/note.txt\n@@ -1,0 +2 @@\n+inserted\n"
+    result = call("apply_patch", diff=diff, files={"note.txt": "first\r\nlast\r\n"})
+    assert result["files"] == {"note.txt": "first\r\ninserted\r\nlast\r\n"}
+    diff = DIFF.replace("-old\n", "-old\n\\ No newline at end of file\n")
+    assert call("apply_patch", diff=diff, files={"note.txt": "old"})["files"]["note.txt"] == "new\n"
+
+
+def test_literal_deletion_marker_is_text(work):
+    _, call = work
+    diff = DIFF.replace("+new", "++++ /dev/null")
+    result = call("apply_patch", diff=diff, files={"note.txt": "old\n"})
+    assert result["files"]["note.txt"] == "+++ /dev/null\n"
+
+
+@pytest.mark.parametrize(
+    "bad", ["../outside", "/tmp/outside", "..\\outside", "C:/outside", ".git/config"]
+)
+def test_path_scope(work, bad):
+    root, call = work
+    with pytest.raises(ToolError):
+        call("apply_patch", diff=DIFF, paths=["note.txt", bad])
+    assert (root / "note.txt").read_text() == "old\n"
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "--- a/../outside\n+++ b/note.txt",
+        "--- a/note.txt\n+++ b/other.txt",
+        "diff --git a/other b/note.txt\n--- a/note.txt\n+++ b/note.txt",
+        "diff --git a/note.txt b/note.txt\nnew file mode 120000\n--- /dev/null\n+++ b/note.txt",
+    ],
+)
+def test_conflicting_diff_headers(work, bad):
+    root, call = work
+    with pytest.raises(ToolError):
+        call("apply_patch", diff=bad + "\n@@ -1 +1 @@\n-old\n+new\n", paths=["note.txt"])
+    assert (root / "note.txt").read_text() == "old\n"
+
+
+def test_symlinks_and_hardlinks(work, tmp_path):
+    root, call = work
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "value").write_text("old\n")
+    (root / "dir").symlink_to(outside, target_is_directory=True)
+    (root / "link").symlink_to(outside / "value")
+    (root / "missing").symlink_to(outside / "absent")
+    os.link(outside / "value", root / "hardlink")
+    for target in ["dir/value", "dir/absent", "link", "missing", "hardlink"]:
+        with pytest.raises(ToolError):
+            call("apply_patch", diff=DIFF, paths=["note.txt", target])
+    assert (root / "note.txt").read_text() == "old\n"
+    assert (outside / "value").read_text() == "old\n"
+
+
+@pytest.mark.parametrize("extra", [{}, {"files": {}, "paths": []}, {"paths": []}])
+def test_requires_one_explicit_scope(work, extra):
+    _, call = work
+    with pytest.raises(ToolError):
+        call("apply_patch", diff=DIFF, **extra)
+
+
+def test_deterministic_fuzzy_and_model_gate(work, monkeypatch):
+    _, call = work
+    diff = DIFF.replace("@@ -1 +1 @@", "@@ -1,2 +1,2 @@\n stale context")
+    assert call("apply_patch", diff=diff, files={"note.txt": "real context\nold\n"})["files"] == {
+        "note.txt": "real context\nnew\n"
+    }
+    monkeypatch.setattr(patches, "apply_patch_to_content", lambda *a: None)
+    monkeypatch.setattr(patches, "apply_changes_only", lambda *a: None)
+    with pytest.raises(ToolError, match="PATCHLING_LLM_API_KEY"):
+        call("apply_patch", diff=diff, files={"note.txt": "real context\nold\n"})
+    monkeypatch.setenv("PATCHLING_LLM_API_KEY", "fixture")
+    monkeypatch.setattr(
+        patches.core,
+        "call_llm_for_apply_with_think_tool_available",
+        lambda *a, **kw: "real context\nnew\n",
+    )
+    assert (
+        call("apply_patch", diff=diff, files={"note.txt": "real context\nold\n"})["files"][
+            "note.txt"
+        ]
+        == "real context\nnew\n"
+    )
+
+
+def test_generated_patch_has_same_scope_and_stale_write_guard(work, monkeypatch):
+    root, call = work
+    other = root / "other"
+    other.write_text("private\n")
+    monkeypatch.setenv("PATCHLING_LLM_API_KEY", "fixture")
+
+    def generate(env, goal, **options):
+        assert "private" not in env
+        return DIFF + DIFF.replace("note.txt", "other")
+
+    monkeypatch.setattr(server.patchling, "generate_diff", generate)
+    with pytest.raises(ToolError, match="Unselected"):
+        call("generate_and_apply", goal="rename old", paths=["note.txt"])
+    assert (root / "note.txt").read_text() == "old\n"
+
+    def concurrent_edit(*args, **options):
+        (root / "note.txt").write_text("editor change\n")
+        return DIFF
+
+    monkeypatch.setattr(server.patchling, "generate_diff", concurrent_edit)
+    with pytest.raises(ToolError, match="changed"):
+        call("generate_and_apply", goal="rename old", paths=["note.txt"])
+    assert (root / "note.txt").read_text() == "editor change\n"
+    assert other.read_text() == "private\n"
+
+
+def test_relevance_provider_errors_fail_closed(work, monkeypatch):
+    _, call = work
+    monkeypatch.setenv("PATCHLING_LLM_API_KEY", "fixture")
+    monkeypatch.setattr(
+        server.patchling,
+        "filter_relevant",
+        lambda *a, **k: SimpleNamespace(errors=["bad classification"]),
+    )
+    with pytest.raises(ToolError, match="classification failed"):
+        call("filter_relevant", goal="a goal", paths=["note.txt"])
+
+
+def test_restore_after_write_failure(work, monkeypatch):
+    root, call = work
+    (root / "other").write_text("old\n")
+    install = workspace.install
+
+    def fail_second(fd, name, tmp, **kwargs):
+        if name == "other":
+            raise OSError("simulated commit failure")
+        install(fd, name, tmp, **kwargs)
+
+    monkeypatch.setattr(workspace, "install", fail_second)
+    with pytest.raises(ToolError, match="simulated commit failure"):
+        call(
+            "apply_patch",
+            diff=DIFF + DIFF.replace("note.txt", "other"),
+            paths=["note.txt", "other"],
+        )
+    assert {p.name: p.read_text() for p in root.iterdir()} == {
+        "other": "old\n",
+        "note.txt": "old\n",
+    }
+
+
+def test_root_required_and_absolute():
+    import shutil
+
+    command = shutil.which("patchling-mcp") or str(
+        Path(os.sys.executable).with_name("patchling-mcp")
+    )
+    for args in ([], ["--root", "."]):
+        p = subprocess.run([command, *args], check=False, input="", capture_output=True, text=True)
+        assert p.returncode != 0 and "--root" in p.stderr
+
+
+def test_refuses_symlinked_root(tmp_path):
+    real = tmp_path / "real"
+    real.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(real, target_is_directory=True)
+    with pytest.raises(OSError):
+        workspace.open_root(link)
