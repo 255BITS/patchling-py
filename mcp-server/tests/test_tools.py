@@ -230,3 +230,17 @@ def test_refuses_symlinked_root(tmp_path):
     link.symlink_to(real, target_is_directory=True)
     with pytest.raises(OSError):
         workspace.open_root(link)
+
+
+def test_model_cannot_empty_file_containing_literal_marker(work, monkeypatch):
+    root, call = work
+    monkeypatch.setenv("PATCHLING_LLM_API_KEY", "fixture")
+    monkeypatch.setattr(patches, "apply_patch_to_content", lambda *args: None)
+    monkeypatch.setattr(patches, "apply_changes_only", lambda *args: None)
+    monkeypatch.setattr(
+        patches.core, "call_llm_for_apply_with_think_tool_available", lambda *a, **kw: ""
+    )
+    diff = DIFF.replace("-old\n+new", "-missing\n++++ /dev/null")
+    with pytest.raises(ToolError, match="did not preserve"):
+        call("apply_patch", diff=diff, paths=["note.txt"])
+    assert (root / "note.txt").read_bytes() == b"old\n"

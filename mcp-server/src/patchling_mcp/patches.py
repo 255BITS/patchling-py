@@ -184,7 +184,10 @@ def apply_one(patch, original):
                 **options,
             )
             updated = core.strip_bad_output(raw, text)
-            if output_collapsed(text, updated, patch.body) or not llm_output_respects_diff(
+            # Only modifications reach the provider. A literal deletion marker
+            # in a hunk must not disable the library's collapse check.
+            size_check_patch = None if "+++ /dev/null" in patch.body else patch.body
+            if output_collapsed(text, updated, size_check_patch) or not llm_output_respects_diff(
                 text, updated, patch.body
             ):
                 raise SmartApplyError(f"Model output did not preserve the diff for {patch.path!r}")
