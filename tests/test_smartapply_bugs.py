@@ -182,7 +182,7 @@ def test_max_tokens_sized_to_input(monkeypatch):
     """Bug: default max_tokens=30000 reserved too much balance and 402'd."""
     seen = {}
 
-    def record(file_path, original_content, file_diff, model, api_key=None, base_url=None, extra_prompt=None, max_tokens=None):
+    def record(file_path, original_content, file_diff, model, api_key=None, base_url=None, extra_prompt=None, max_tokens=None, **kwargs):
         seen["max_tokens"] = max_tokens
         seen["file_diff"] = file_diff
         seen["original"] = original_content
@@ -197,7 +197,9 @@ def test_max_tokens_sized_to_input(monkeypatch):
 
     bigger = "def func1():\n    print('Old func1')\n" + ("# pad\n" * 400)
     smartapply(_FUZZY, {"file1.py": bigger})
-    assert seen["max_tokens"] > sized_max_tokens(_FUZZY_FILES["file1.py"], _FUZZY)
+    assert len(seen["original"].splitlines()) == 62
+    assert seen["max_tokens"] == sized_max_tokens(seen["original"], seen["file_diff"])
+    assert seen["max_tokens"] < sized_max_tokens(bigger, _FUZZY)
     assert seen["max_tokens"] < 30000
 
 

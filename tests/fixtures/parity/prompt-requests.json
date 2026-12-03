@@ -1,5 +1,5 @@
 {
-  "contractSha256": "890c4d78bd69cdd63f292ec6138a5359aa87cbd417f1eefcd91114fa3020eb71",
+  "contractSha256": "ce28b4f534cca75d654aadbaced91c33a877243d26e9b7f7bf1ada75943f7ce2",
   "models": [
     { "id": "gemini", "repeat": true },
     { "id": "gemini-2.5-flash-lite", "repeat": true },

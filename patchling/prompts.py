@@ -8,6 +8,7 @@ _CONTRACT = json.loads(
 )
 DIFF_TOOL_PROMPT = _CONTRACT["diffToolPrompt"]
 APPLY_SYSTEM_PROMPT = _CONTRACT["applySystemPrompt"]
+APPLY_REGION_PROMPT = _CONTRACT["applyRegionPrompt"]
 APPLY_REMINDER = _CONTRACT["applyReminder"]
 
 
