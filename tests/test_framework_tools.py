@@ -6,6 +6,7 @@ import runpy
 from pathlib import Path
 
 import pytest
+from pytest_socket import disable_socket, enable_socket
 
 from patchling.integrations._edits import FileEdits
 
@@ -24,6 +25,15 @@ diff --git a/new.txt b/new.txt
 +hi
 """
 EXPECTED = {"diff": DIFF, "changes": {"old.txt": None, "new.txt": "hi\n"}}
+
+
+@pytest.fixture(autouse=True)
+def offline_tools():
+    disable_socket(allow_unix_socket=True)
+    try:
+        yield
+    finally:
+        enable_socket()
 
 
 def test_tools_use_a_snapshot_and_report_only_changes(monkeypatch):
@@ -53,20 +63,14 @@ def test_invalid_inputs_fail():
         edits.patchling_apply_diff("no patch here")
 
 
-@pytest.mark.parametrize(("script", "module"), [
-    ("openai_tools.py", "agents.testing"),
-    ("claude_tools.py", "claude_agent_sdk"),
-    ("langchain_tools.py", "langchain_core"),
-])
-def test_offline_example(script, module, monkeypatch, capsys):
-    pytest.importorskip(module)
+@pytest.mark.parametrize("script", ["openai_tools.py", "claude_tools.py", "langchain_tools.py"])
+def test_offline_example(script, monkeypatch, capsys):
     monkeypatch.syspath_prepend(str(EXAMPLES))
     runpy.run_path(str(EXAMPLES / script), run_name="__main__")
     assert capsys.readouterr().out == "Hello\n"
 
 
 def test_openai_registered_apply_tool():
-    pytest.importorskip("agents.testing")
     from agents import Agent, RunConfig, Runner
     from agents.testing import ScriptedModel, function_call
     from patchling.integrations.openai_agents import create_tools
@@ -83,7 +87,6 @@ def test_openai_registered_apply_tool():
 
 
 def test_claude_registered_apply_tool(monkeypatch):
-    pytest.importorskip("claude_agent_sdk")
     monkeypatch.syspath_prepend(str(EXAMPLES))
     from claude_tools import connect
     from patchling.integrations.claude_agent_sdk import create_server
@@ -99,7 +102,6 @@ def test_claude_registered_apply_tool(monkeypatch):
 
 
 def test_langchain_registered_goal_tool(monkeypatch):
-    pytest.importorskip("langchain_core")
     from patchling.integrations.langchain import create_tools
 
     monkeypatch.setattr("patchling.core.call_llm_for_diff", lambda *args, **kwargs: ("", DIFF, 0, 0, 0))

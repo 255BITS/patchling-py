@@ -27,15 +27,3 @@ jobs:
 
     env:
       GPTDIFF_LLM_API_KEY: "dummy-key"  # Required but unused in mocked tests
-
-  framework-tools:
-    runs-on: ubuntu-latest
-    steps:
-    - uses: actions/checkout@v4
-    - uses: actions/setup-python@v4
-      with:
-        python-version: '3.10'
-    - name: Install optional agent frameworks
-      run: python -m pip install '.[test,openai-agents,claude-agent-sdk,langchain]' pytest-socket
-    - name: Run framework tools and examples offline
-      run: python -m pytest -q tests/test_framework_tools.py --disable-socket --allow-unix-socket
