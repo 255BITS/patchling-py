@@ -148,7 +148,7 @@ def test_deletion_io_error_fails_the_aggregate(tmp_path, monkeypatch):
 def test_failed_read_does_not_become_a_new_file_model_call(tmp_path, monkeypatch):
     target = tmp_path / "file.txt"
     target.write_text("old\n")
-    original_read = Path.read_text
+    original_read = Path.open
 
     def read(path, *args, **kwargs):
         if path == target:
@@ -156,7 +156,7 @@ def test_failed_read_does_not_become_a_new_file_model_call(tmp_path, monkeypatch
         return original_read(path, *args, **kwargs)
 
     with monkeypatch.context() as patch:
-        patch.setattr(Path, "read_text", read)
+        patch.setattr(Path, "open", read)
         result = core.smart_apply_patch(tmp_path, change("file.txt"), "", options())
     assert not result.ok
     assert result.failures == {"file.txt": "read denied"}
