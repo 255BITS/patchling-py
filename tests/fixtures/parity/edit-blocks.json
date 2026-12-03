@@ -1,0 +1,323 @@
+{
+  "cases": [
+    {
+      "id": "exact",
+      "original": {
+        "a.txt": "untouched\nold\nend"
+      },
+      "diff": "a.txt\n```text\n<<<<<<< SEARCH\nold\n=======\nnew\n>>>>>>> REPLACE\n```",
+      "paths": [
+        "a.txt"
+      ],
+      "expected": {
+        "a.txt": "untouched\nnew\nend"
+      }
+    },
+    {
+      "id": "unique-exact-before-indented",
+      "original": {
+        "a.txt": "  x\nx\n"
+      },
+      "diff": "a.txt\n<<<<<<< SEARCH\nx\n=======\ny\n>>>>>>> REPLACE",
+      "paths": [
+        "a.txt"
+      ],
+      "expected": {
+        "a.txt": "  x\ny\n"
+      }
+    },
+    {
+      "id": "uniform-indent-and-trailing-space",
+      "original": {
+        "app.py": "keep  \r\n    if on:  \r\n        wait()\r\nlast"
+      },
+      "diff": "app.py\n```python\n<<<<<<< SEARCH\nif on:\n    wait()\n=======\nif on:\n    run()\n    log()\n>>>>>>> REPLACE\n```",
+      "paths": [
+        "app.py"
+      ],
+      "expected": {
+        "app.py": "keep  \r\n    if on:\r\n        run()\r\n        log()\r\nlast"
+      }
+    },
+    {
+      "id": "remove-excess-indent",
+      "original": {
+        "a": "start\nif x:\n  old\n"
+      },
+      "diff": "a\n<<<<<<< SEARCH\n    if x:\n      old\n=======\n    if y:\n      new\n>>>>>>> REPLACE",
+      "paths": [
+        "a"
+      ],
+      "expected": {
+        "a": "start\nif y:\n  new\n"
+      }
+    },
+    {
+      "id": "ordered-interleaved-files",
+      "original": {
+        "a": "first\nlast\n",
+        "b": "old\n"
+      },
+      "diff": "a\n<<<<<<< SEARCH\nlast\n=======\nmiddle\n>>>>>>> REPLACE\nb\n<<<<<<< SEARCH\nold\n=======\nnew\n>>>>>>> REPLACE\na\n<<<<<<< SEARCH\nmiddle\n=======\nend\n>>>>>>> REPLACE\n<<<<<<< SEARCH\nfirst\n=======\nbegin\n>>>>>>> REPLACE",
+      "paths": [
+        "a",
+        "b"
+      ],
+      "expected": {
+        "a": "begin\nend\n",
+        "b": "new\n"
+      }
+    },
+    {
+      "id": "two-blocks-in-one-fence",
+      "original": {
+        "x": "1\n2\n"
+      },
+      "diff": "x\n```\n<<<<<<< SEARCH\n2\n=======\n3\n>>>>>>> REPLACE\n\n<<<<<<< SEARCH\n1\n=======\n0\n>>>>>>> REPLACE\n```",
+      "paths": [
+        "x"
+      ],
+      "expected": {
+        "x": "0\n3\n"
+      }
+    },
+    {
+      "id": "diff-fenced-path-inside",
+      "original": {
+        "sub/file.js": "one"
+      },
+      "diff": "```javascript\n`sub/file.js`\n<<<<<<< SEARCH\none\n=======\ntwo\n>>>>>>> REPLACE\n```",
+      "paths": [
+        "sub/file.js"
+      ],
+      "expected": {
+        "sub/file.js": "two"
+      }
+    },
+    {
+      "id": "create-empty-search",
+      "original": {},
+      "diff": "dir/new.js\n```\n<<<<<<< SEARCH\n=======\nstart\n\nend  \n>>>>>>> REPLACE\n```",
+      "paths": [
+        "dir/new.js"
+      ],
+      "expected": {
+        "dir/new.js": "start\n\nend  \n"
+      }
+    },
+    {
+      "id": "empty-file",
+      "original": {},
+      "diff": "dir/empty\n```\n```",
+      "paths": [
+        "dir/empty"
+      ],
+      "expected": {
+        "dir/empty": ""
+      }
+    },
+    {
+      "id": "whole-file-preserves-body",
+      "original": {
+        "about.md": "old"
+      },
+      "diff": "Update the following file.\n`about.md`\n````markdown\r\n# Title\r\n\r\n```diff\r\n+++ /dev/null\r\n*** Begin Patch\r\n```\r\n\r\n````\n",
+      "paths": [
+        "about.md"
+      ],
+      "expected": {
+        "about.md": "# Title\r\n\r\n```diff\r\n+++ /dev/null\r\n*** Begin Patch\r\n```\r\n\r\n"
+      }
+    },
+    {
+      "id": "whole-file-path-in-info",
+      "original": {},
+      "diff": "```python lib/module.py\nprint('ok')\n```\n\n```src/data.txt\nx\n```",
+      "paths": [
+        "lib/module.py",
+        "src/data.txt"
+      ],
+      "expected": {
+        "lib/module.py": "print('ok')\n",
+        "src/data.txt": "x\n"
+      }
+    },
+    {
+      "id": "quoted-path-with-space",
+      "original": {},
+      "diff": "`dir/file name.txt`\n```\ndata\n```",
+      "paths": [
+        "dir/file name.txt"
+      ],
+      "expected": {
+        "dir/file name.txt": "data\n"
+      }
+    },
+    {
+      "id": "delete-matched-lines",
+      "original": {
+        "a": "before\nobsolete\n"
+      },
+      "diff": "a\n<<<<<<< SEARCH\nobsolete\n=======\n>>>>>>> REPLACE",
+      "paths": [
+        "a"
+      ],
+      "expected": {
+        "a": "before\n"
+      }
+    },
+    {
+      "id": "replacement-contains-diff-markers",
+      "original": {
+        "a": "old\n"
+      },
+      "diff": "a\n<<<<<<< SEARCH\nold\n=======\n+++ /dev/null\n@@\n--- example\n>>>>>>> REPLACE",
+      "paths": [
+        "a"
+      ],
+      "expected": {
+        "a": "+++ /dev/null\n@@\n--- example\n"
+      }
+    },
+    {
+      "id": "ambiguous-exact",
+      "original": {
+        "a": "x\nx\n"
+      },
+      "diff": "a\n<<<<<<< SEARCH\nx\n=======\ny\n>>>>>>> REPLACE",
+      "paths": [
+        "a"
+      ],
+      "refused": true
+    },
+    {
+      "id": "ambiguous-indentation",
+      "original": {
+        "a": "  x\n    x\n"
+      },
+      "diff": "a\n<<<<<<< SEARCH\nx\n=======\ny\n>>>>>>> REPLACE",
+      "paths": [
+        "a"
+      ],
+      "refused": true
+    },
+    {
+      "id": "nonuniform-indent",
+      "original": {
+        "a": "  x\n      y\n"
+      },
+      "diff": "a\n<<<<<<< SEARCH\nx\n  y\n=======\nz\n>>>>>>> REPLACE",
+      "paths": [
+        "a"
+      ],
+      "refused": true
+    },
+    {
+      "id": "significant-internal-space",
+      "original": {
+        "a": "v = 'x  y'\n"
+      },
+      "diff": "a\n<<<<<<< SEARCH\nv = 'x y'\n=======\nv = 'z'\n>>>>>>> REPLACE",
+      "paths": [
+        "a"
+      ],
+      "refused": true
+    },
+    {
+      "id": "missing-later-block",
+      "original": {
+        "a": "old\n"
+      },
+      "diff": "a\n<<<<<<< SEARCH\nold\n=======\nnew\n>>>>>>> REPLACE\na\n<<<<<<< SEARCH\nmissing\n=======\nbad\n>>>>>>> REPLACE",
+      "paths": [
+        "a"
+      ],
+      "refused": true
+    },
+    {
+      "id": "empty-search-populated-file",
+      "original": {
+        "a": "known\n"
+      },
+      "diff": "a\n<<<<<<< SEARCH\n=======\nnew\n>>>>>>> REPLACE",
+      "paths": [
+        "a"
+      ],
+      "refused": true
+    },
+    {
+      "id": "truncated-after-valid",
+      "original": {
+        "a": "old\n"
+      },
+      "diff": "a\n<<<<<<< SEARCH\nold\n=======\nnew\n>>>>>>> REPLACE\na\n<<<<<<< SEARCH\nold\n=======\n",
+      "paths": [],
+      "refused": true
+    },
+    {
+      "id": "unclosed-whole-fence",
+      "original": {
+        "a": "old\n"
+      },
+      "diff": "a\n```js\nincomplete\n",
+      "paths": [],
+      "refused": true
+    },
+    {
+      "id": "missing-path",
+      "original": {},
+      "diff": "<<<<<<< SEARCH\n=======\ntext\n>>>>>>> REPLACE",
+      "paths": [],
+      "refused": true
+    },
+    {
+      "id": "pathless-fence",
+      "original": {},
+      "diff": "A code example follows.\n```python\nprint(1)\n```",
+      "paths": [],
+      "expected": {}
+    },
+    {
+      "id": "prototype-key",
+      "original": {},
+      "diff": "__proto__\n```\ntext\n```",
+      "paths": [
+        "__proto__"
+      ],
+      "expected": {
+        "__proto__": "text\n"
+      }
+    },
+    {
+      "id": "fenced-search-after-blank",
+      "original": {
+        "a": "head\nx\ntail\n"
+      },
+      "diff": "a\n```text\n\n<<<<<<< SEARCH\nx\n=======\ny\n>>>>>>> REPLACE\n```",
+      "paths": [
+        "a"
+      ],
+      "expected": {
+        "a": "head\ny\ntail\n"
+      }
+    },
+    {
+      "id": "whole-file-leading-blank",
+      "original": {},
+      "diff": "blank.txt\n```\n\nline\n```",
+      "paths": [
+        "blank.txt"
+      ],
+      "expected": {
+        "blank.txt": "\nline\n"
+      }
+    },
+    {
+      "id": "outside-root",
+      "original": {},
+      "diff": "../other.txt\n```\nstray file\n```",
+      "paths": [],
+      "refused": true
+    }
+  ]
+}

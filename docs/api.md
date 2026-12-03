@@ -18,6 +18,7 @@ def generate_diff(
     anthropic_budget_tokens: int | None = None,
     images: list[str] | None = None,  # List of image file paths encoded and sent with the prompt
     *,
+    timeout: float | None = None,  # Provider request timeout in seconds
     on_token: Callable[[str], None] | None = None,
     on_usage: Callable[[dict[str, int]], None] | None = None,
     call_llm: Callable[..., Any] | None = None,
@@ -75,6 +76,9 @@ def smartapply(  # AI-powered patch resolver
     api_key: str | None = None,
     base_url: str | None = None,
     max_tokens: int | None = None,  # sized from the file when omitted
+    *,
+    timeout: float | None = None,  # Per provider request, in seconds
+    concurrency: int = 8,  # Maximum files processed at once
 ) -> dict[str, str]
 ```
 **Applies diffs with AI-powered conflict resolution**
@@ -184,6 +188,33 @@ and an `llm` patch used the accepted model rewrite. A `deleted` path is omitted 
 `files`. A `failed` path keeps its original content or stays absent if it was new.
 The `error` field holds the failure message on failure and `None` on success.
 
+### transform
+
+Generate a diff, apply it to an in-memory file map, and check the candidate with a synchronous verifier.
+
+```python
+import json
+from patchling import transform
+
+def check_port(files):
+    config = json.loads(files["config.json"])
+    if config.get("port") != 8080:
+        return "Expected port 8080"
+
+result = transform({"config.json": "{}"}, "Set the port to 8080",
+                   verify=check_port, max_rounds=3)
+if result.verified:
+    print(result.files["config.json"])
+else:
+    print(result.log[-1].error)
+```
+
+The verifier receives a copy of the latest file map. Return `True` or `None` to pass. Return `False` or a diagnostic string, or raise an exception, to request another round. The next generation receives the original goal, latest failure, and current files. A refused apply (`SmartApplyError`) retries from the last applied files. Provider errors propagate.
+
+`max_rounds` defaults to 3 and must be a positive integer. `TransformResult.files` holds the last applied candidate, including on exhaustion. `verified` reports whether the check passed. Each entry in `log` contains `round` (starting at 1), `diff`, and `error` (`None` on success). The optional `generate` and `apply` dictionaries pass keyword arguments to `generate_diff` and `smartapply` respectively.
+
+From the patchling-py repository root, `python agents/fix-test-agent.py` runs pytest and asks for a fix only if tests fail. Each prompt for review shows the edits that will be written to the checkout and tested. Approved edits stay in the checkout, including when the round limit is reached.
+
 ## Building blocks
 
 These match the JavaScript package (`255BITS/patchling`) in snake_case. Existing names such as `generate_diff` and `smartapply` are unchanged.
@@ -238,6 +269,7 @@ def filter_relevant(
     on_oversize: str = "truncate",  # include, exclude, or truncate
     on_binary: str = "exclude",     # include, exclude, or truncate
     skip_patterns=None,         # lockfile/generated globs; () disables
+    timeout: float | None = None,  # Per provider attempt, in seconds
 ) -> FilterRelevantResult
 ```
 
@@ -249,7 +281,7 @@ Opt-in relevance filter for large directories, and the Python counterpart of the
 
 Python and the JS library use the same rules:
 
-- Prompt version `3`. The system prompt is the relevance-filter paragraph in `patchling/relevance.py` (`_SYSTEM_PROMPT`). The user message is the task (intent), one file path, an optional truncation note, and the file contents.
+- Prompt version `4`. The system prompt is the relevance-filter paragraph in `patchling/relevance.py` (`_SYSTEM_PROMPT`). The user message is the task (intent), one file path, an optional truncation note, and the file contents.
 - Every call requests `max_tokens=1024` and `reasoning_effort="low"`. A 4xx that names `reasoning_effort` is retried once without the parameter. The decision is cached under the effort that was actually sent (`low`, or empty when the retry omitted it). A later lookup tries the `low` key first, then the empty-effort key.
 - Timeouts, HTTP 5xx, and billing-reservation errors are retried with backoff, then the file fails open.
 - The cache key is the SHA-256 of length-prefixed UTF-8 fields. Each field is `<utf-8 byte length>:<bytes>` followed by a newline, in order: prompt version, model, output-token limit, effort sent, task, **file path**, mode (`full`, `truncated`, or `binary`), the preview note (empty when there is none), and the **exact body sent**. A full file whose text is `abc` does not share a key with a truncated preview that is also `abc`. Decisions are per path. Identical contents at two paths are two calls, even when the cache is off.
@@ -313,6 +345,21 @@ updated = smartapply(diff, result.files)
 ```
 
 `build_environment(..., filter_relevant=True, task=...)` runs the same filter before serializing. Pass a `decisions` list to collect the records. The CLI flag is `--filter-relevant`.
+
+### Environment token budget
+
+`build_environment` counts the serialized string after filtering, including filenames, headers and separators. It estimates one token per four Unicode code points, rounded up. Allow room in your model's context window for instructions, the task and the response.
+
+```python
+environment = build_environment(
+    files,
+    token_budget=32_000,
+    on_token_estimate=lambda tokens: print(f"Environment: {tokens} estimated tokens"),
+    on_over_budget="error",
+)
+```
+
+The default budget is 128,000 tokens. Exceeding it emits a `UserWarning` and returns the full environment. Set `on_over_budget="error"` to raise `ValueError`, or `token_budget=None` to disable the limit. The optional callback receives the estimate before any warning or error. To reduce the size, pass `filter_relevant=True` and `task=...`, or build from `filter_relevant(...).files`.
 
 ## Authentication & Configuration
 ```python

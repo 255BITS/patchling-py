@@ -93,15 +93,30 @@ See [examples/usage_example.py](examples/usage_example.py) for a runnable versio
 
 ---
 
+Use Patchling as an agent tool with the **OpenAI Agents SDK**, **Claude Agent SDK**, or **LangChain**. Each adapter can propose an edit from a goal or apply a supplied diff to an in-memory snapshot. [Setup and runnable offline examples](examples/integrations/README.md)
+
 ## Core API
 
 - `generate_diff(environment: str, goal: str, model: str = ...) -> str` — generates a unified diff implementing the goal. `model` defaults to the `PATCHLING_MODEL` env var.
 - `smartapply(diff_text: str, files: dict[str, str], model: str = ...) -> dict[str, str]` — applies a diff with AI-powered conflict resolution. Handles new files, deletions, and hunks that standard patching rejects. Returns a new dict; input is not mutated.
-- `build_environment(files: dict[str, str]) -> str` — serializes a files dict into the environment string `generate_diff` expects. Pass `filter_relevant=True` and `task=` to drop files a cheap model marks irrelevant first.
+- `build_environment(files: dict[str, str]) -> str` — serializes a files dict into the environment string `generate_diff` expects. Pass `filter_relevant=True` and `task=` to drop files a cheap model marks irrelevant first. Use `on_token_estimate` to receive the estimated size. The builder warns above `token_budget` (default 128,000 tokens), or raises with `on_over_budget="error"`.
 - `filter_relevant(files, task, model=..., concurrency=..., cache=...) -> FilterRelevantResult` — opt-in relevance filter for large directories. Each file is sent, with the task, to a cheap OpenAI-compatible model that answers yes/no. Only the `yes` files are returned for `generate_diff` and `smartapply`. The default model is `xiaomi/mimo-v2.6-flash` (Flask recall 1.0 and ~0.8x overhead figures are UNVERIFIED). The JS counterpart is `filterRelevant`.
 - `load_project_files(path, cwd) -> dict` / `save_files(files, base_dir)` — optional filesystem helpers for when you *do* want to read/write a real project (respects `.gitignore` and `.gptignore`).
 
 Full signatures, error handling, and edge cases: [API Reference](https://gptdiff.255labs.xyz/api/).
+
+**Aider edit blocks.** Pass a relative path on its own line, followed by a fenced SEARCH/REPLACE block or the complete file in a code fence. Wrap paths containing spaces in backticks.
+
+    src/config.py
+    ```python
+    <<<<<<< SEARCH
+    timeout = 10
+    =======
+    timeout = 30
+    >>>>>>> REPLACE
+    ```
+
+Blocks for a file run in order. SEARCH matches whole lines exactly first, then allows a uniform indentation shift and trailing spaces or tabs. A missing or ambiguous match raises `SmartApplyError`. An empty SEARCH creates a missing or empty file. A whole-file block replaces the named file with the exact text between its fences, including its final line ending.
 
 **Pipeline example** — sequential transformations over an in-memory codebase:
 
