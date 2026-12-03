@@ -18,12 +18,13 @@ jobs:
     - name: Install dependencies
       run: |
         python -m pip install --upgrade pip
-        pip install -e .[test]
+        pip install -e ".[test]" ./shim
         pip install pytest
 
     - name: Run tests
       run: |
         pytest -v tests/
+        python -I shim/tests/installed.py
 
     env:
       GPTDIFF_LLM_API_KEY: "dummy-key"  # Required but unused in mocked tests
