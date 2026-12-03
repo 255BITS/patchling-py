@@ -346,6 +346,21 @@ updated = smartapply(diff, result.files)
 
 `build_environment(..., filter_relevant=True, task=...)` runs the same filter before serializing. Pass a `decisions` list to collect the records. The CLI flag is `--filter-relevant`.
 
+### Environment token budget
+
+`build_environment` counts the serialized string after filtering, including filenames, headers and separators. It estimates one token per four Unicode code points, rounded up. Allow room in your model's context window for instructions, the task and the response.
+
+```python
+environment = build_environment(
+    files,
+    token_budget=32_000,
+    on_token_estimate=lambda tokens: print(f"Environment: {tokens} estimated tokens"),
+    on_over_budget="error",
+)
+```
+
+The default budget is 128,000 tokens. Exceeding it emits a `UserWarning` and returns the full environment. Set `on_over_budget="error"` to raise `ValueError`, or `token_budget=None` to disable the limit. The optional callback receives the estimate before any warning or error. To reduce the size, pass `filter_relevant=True` and `task=...`, or build from `filter_relevant(...).files`.
+
 ## Authentication & Configuration
 ```python
 # Option 1: process environment

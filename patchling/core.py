@@ -581,6 +581,9 @@ def build_environment(
     on_oversize: str = "truncate",
     on_binary: str = "exclude",
     skip_patterns=None,
+    token_budget: int | None = 128_000,
+    on_over_budget: Literal["warn", "error"] = "warn",
+    on_token_estimate: Callable[[int], None] | None = None,
 ) -> str:
     """Rebuild environment string from file dictionary.
 
@@ -593,7 +596,19 @@ def build_environment(
     ``max_bytes=None`` / ``max_tokens=None`` disable that limit. Omit them to
     use the filter's defaults. ``skip_patterns=()`` sends lockfiles and
     generated files; omit it to skip those by default.
+
+    ``on_token_estimate`` receives the estimated tokens in the serialized
+    string. Above ``token_budget`` (default 128,000, None disables), warn or
+    raise ValueError when ``on_over_budget="error"``.
     """
+    if token_budget is not None and (
+        isinstance(token_budget, bool) or not isinstance(token_budget, int) or token_budget < 0
+    ):
+        raise ValueError("token_budget must be a non-negative integer or None")
+    if on_over_budget not in ("warn", "error"):
+        raise ValueError('on_over_budget must be "warn" or "error"')
+    if on_token_estimate is not None and not callable(on_token_estimate):
+        raise TypeError("on_token_estimate must be callable")
     if filter_relevant:
         if not task:
             raise ValueError("task is required when filter_relevant=True")
@@ -624,7 +639,20 @@ def build_environment(
         env.append(f"File: {path}")
         env.append("Content:")
         env.append(content)
-    return '\n'.join(env)
+    environment = '\n'.join(env)
+    if token_budget is not None or on_token_estimate is not None:
+        estimated_tokens = count_tokens(environment)
+        if on_token_estimate is not None:
+            on_token_estimate(estimated_tokens)
+        if token_budget is not None and estimated_tokens > token_budget:
+            message = (
+                f"Environment is estimated at {estimated_tokens} tokens, exceeding the budget "
+                f"of {token_budget}. Use filter_relevant to select files for the task."
+            )
+            if on_over_budget == "error":
+                raise ValueError(message)
+            warnings.warn(message, UserWarning, stacklevel=2)
+    return environment
 
 def load_images(image_paths):
     images = []
