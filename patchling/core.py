@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+from functools import cache
 from pathlib import Path
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlparse
 import subprocess
 import hashlib
@@ -27,7 +28,6 @@ import warnings
 
 import openai
 from openai import OpenAI
-import tiktoken
 import requests
 from ai_agent_toolbox import Toolbox, XMLParser
 from .applydiff import (
@@ -42,6 +42,7 @@ from .applydiff import (
     output_collapsed,
 )
 from .env import DEFAULT_BASE_URL, DEFAULT_MODEL, get_env
+from .relevance import count_tokens
 
 VERBOSE = False
 _DEFAULT_APPLY_CONCURRENCY = 8
@@ -459,6 +460,25 @@ def _provider_rejected_reasoning_effort(exc: BaseException) -> bool:
         )
     )
 
+
+@cache
+def _get_token_encoding():
+    """Cache the encoding or the offline fallback for this process."""
+    try:
+        import tiktoken
+
+        return tiktoken.get_encoding("o200k_base")
+    except (ImportError, OSError, ValueError):
+        return None
+
+
+def _count_prompt_tokens(text: str) -> int:
+    encoding = _get_token_encoding()
+    if encoding is None:
+        return count_tokens(text)
+    return len(encoding.encode_ordinary(text))
+
+
 def call_llm_for_diff(
     system_prompt: str,
     user_prompt: str,
@@ -472,8 +492,6 @@ def call_llm_for_diff(
     images: list[dict[str, str]] | None = None,
     timeout: float | None = None,
 ) -> tuple[str, str, int, int, int]:
-    enc = tiktoken.get_encoding("o200k_base")
-    
     # Use colors in print statements
     red = "\033[91m"
     green = "\033[92m"
@@ -499,7 +517,7 @@ You must include the '--- file' and/or '+++ file' part of the diff. File modific
         user_prompt = system_prompt + "\n" + user_prompt
 
     input_content = system_prompt + "\n" + user_prompt + "\n" + files_content
-    token_count = len(enc.encode(input_content))
+    token_count = _count_prompt_tokens(input_content)
     user_content = user_prompt + "\n" + files_content
     if images:
         content_blocks = [{"type": "text", "text": user_content}]
@@ -518,7 +536,7 @@ You must include the '--- file' and/or '+++ file' part of the diff. File modific
         print(f"{green}SYSTEM PROMPT{reset}")
         print(system_prompt)
         print(f"{green}USER PROMPT{reset}")
-        print(user_prompt, "+", len(enc.encode(files_content)), "tokens of file content")
+        print(user_prompt, "+", _count_prompt_tokens(files_content), "tokens of file content")
     else:
         print(f"Generating diff using model '{green}{model}{reset}' from '{blue}{domain_for_url(base_url)}{reset}' with {token_count} input tokens...")
 
@@ -727,14 +745,26 @@ def sized_max_tokens(original_content, file_diff):
     small. The completion is a rewrite of that file, so the budget tracks the
     file plus the diff, with a small cushion for a fence or a short preamble.
     """
-    try:
-        enc = tiktoken.get_encoding("o200k_base")
-        file_tokens = len(enc.encode(original_content or ""))
-        diff_tokens = len(enc.encode(file_diff or ""))
-    except Exception:
-        file_tokens = len(original_content or "") // 4
-        diff_tokens = len(file_diff or "") // 4
+    file_tokens = _count_prompt_tokens(original_content or "")
+    diff_tokens = _count_prompt_tokens(file_diff or "")
     return max(256, file_tokens + diff_tokens + 128)
+
+
+@dataclass
+class SmartApplyFileResult:
+    """Outcome for one parsed path, with an error message on failure."""
+
+    path: str
+    status: Literal["clean", "adapted", "llm", "deleted", "failed"]
+    error: str | None = None
+
+
+@dataclass
+class SmartApplyDetailedResult:
+    """Updated file contents and per-file outcomes in diff order."""
+
+    files: dict[str, str]
+    results: list[SmartApplyFileResult]
 
 
 def smartapply(
@@ -792,6 +822,45 @@ def smartapply(
         def new():
             pass
     """
+    return _run_smartapply(
+        diff_text, files, model, api_key, base_url, max_tokens,
+        concurrency=concurrency, timeout=timeout, raise_errors=True
+    ).files
+
+
+def smartapply_detailed(
+    diff_text: str,
+    files: dict[str, str],
+    model: str | None = None,
+    api_key: str | None = None,
+    base_url: str | None = None,
+    max_tokens: int | None = None,
+    *,
+    timeout: float | None = None,
+    concurrency: int = _DEFAULT_APPLY_CONCURRENCY,
+) -> SmartApplyDetailedResult:
+    """Apply every parsed file and return its outcome in diff order.
+
+    Failed files retain their original contents. A failed creation stays absent.
+    """
+    return _run_smartapply(
+        diff_text, files, model, api_key, base_url, max_tokens,
+        concurrency=concurrency, timeout=timeout, raise_errors=False
+    )
+
+
+def _run_smartapply(
+    diff_text: str,
+    files: dict[str, str],
+    model: str | None = None,
+    api_key: str | None = None,
+    base_url: str | None = None,
+    max_tokens: int | None = None,
+    *,
+    concurrency: int,
+    timeout: float | None,
+    raise_errors: bool,
+) -> SmartApplyDetailedResult:
     if isinstance(concurrency, bool) or not isinstance(concurrency, int) or concurrency < 1:
         raise ValueError("concurrency must be a positive integer")
     if model is None:
@@ -807,25 +876,22 @@ def smartapply(
     # Copy so a failure cannot hand back a half-mutated caller dict, and so
     # the input is left alone as the docstring promises.
     result = dict(files)
-    originals = {path: result.get(path, "") for path, _ in parsed_diffs}
+    originals = {path: result.get(path) or "" for path, _patch in parsed_diffs}
+    outcomes: dict[str, SmartApplyFileResult] = {}
+    errors = []
+    lock = Lock()
 
-    def process_file(file_patch):
-        path, patch = file_patch
+    def apply_file(path, patch):
         original = originals[path]
-        if original is None:
-            original = ""
-        # Handle file deletions
         if '+++ /dev/null' in patch:
-            return path, None
-        # Deterministic fast path: a clean hunk never needs the model, so
-        # a model that drops each file's first line cannot corrupt it.
-        deterministic = apply_patch_to_content(original, patch)
-        if deterministic is None:
-            # Wrong context / ellipsis: change only +/- lines, and do not
-            # copy the diff's mismatched context into the file.
-            deterministic = apply_changes_only(original, patch)
-        if deterministic is not None:
-            return path, deterministic
+            return "deleted", None
+        clean = apply_patch_to_content(original, patch)
+        if clean is not None:
+            return "clean", clean
+        adapted = apply_changes_only(original, patch)
+        if adapted is not None:
+            return "adapted", adapted
+
         updated = call_llm_for_apply_with_think_tool_available(
             path, original, patch, model,
             api_key=api_key, base_url=base_url, max_tokens=max_tokens, timeout=timeout,
@@ -840,16 +906,32 @@ def smartapply(
                 f"LLM output for {path} changed lines other than the diff's "
                 "additions and deletions"
             )
-        return path, cleaned
+        return "llm", cleaned
+
+    def process_file(file_patch):
+        path, patch = file_patch
+        try:
+            status, content = apply_file(path, patch)
+            with lock:
+                if status == "deleted":
+                    result.pop(path, None)
+                else:
+                    result[path] = content
+                outcomes[path] = SmartApplyFileResult(path, status)
+        except Exception as exc:
+            with lock:
+                if raise_errors:
+                    errors.append(exc)
+                else:
+                    outcomes[path] = SmartApplyFileResult(path, "failed", str(exc))
 
     with ThreadPoolExecutor(max_workers=concurrency) as pool:
-        for path, updated in pool.map(process_file, parsed_diffs):
-            if updated is None:
-                result.pop(path, None)
-            else:
-                result[path] = updated
+        list(pool.map(process_file, parsed_diffs))
 
-    return result
+    if errors:
+        raise errors[0]
+    return SmartApplyDetailedResult(result, [outcomes[path] for path, _ in parsed_diffs])
+
 
 def parse_arguments():
     from . import __version__
@@ -1311,7 +1393,6 @@ def main():
 
     user_prompt = sys.argv[1]
     project_dir = os.getcwd()
-    enc = tiktoken.get_encoding("o200k_base")
 
     try:
         encoded_images = load_images(args.image)
@@ -1357,11 +1438,11 @@ def main():
     files_content = ""
     for file, content in project_files:
         if VERBOSE:
-            print(f"Including {len(enc.encode(content)):5d} tokens", absolute_to_relative(file))
+            print(f"Including {_count_prompt_tokens(content):5d} tokens", absolute_to_relative(file))
         files_content += f"File: {absolute_to_relative(file)}\nContent:\n{content}\n"
 
     full_prompt = f"{system_prompt}\n\n{user_prompt}\n\n{files_content}"
-    token_count = len(enc.encode(full_prompt))
+    token_count = _count_prompt_tokens(full_prompt)
     if args.model is None:
         args.model = resolve_model(None)
 
