@@ -18,6 +18,7 @@ def generate_diff(
     anthropic_budget_tokens: int | None = None,
     images: list[str] | None = None,  # List of image file paths encoded and sent with the prompt
     *,
+    timeout: float | None = None,  # Provider request timeout in seconds
     on_token: Callable[[str], None] | None = None,
     on_usage: Callable[[dict[str, int]], None] | None = None,
     call_llm: Callable[..., Any] | None = None,
@@ -75,6 +76,9 @@ def smartapply(  # AI-powered patch resolver
     api_key: str | None = None,
     base_url: str | None = None,
     max_tokens: int | None = None,  # sized from the file when omitted
+    *,
+    timeout: float | None = None,  # Per provider request, in seconds
+    concurrency: int = 8,  # Maximum files processed at once
 ) -> dict[str, str]
 ```
 **Applies diffs with AI-powered conflict resolution**
@@ -284,6 +288,7 @@ def filter_relevant(
     on_oversize: str = "truncate",  # include, exclude, or truncate
     on_binary: str = "exclude",     # include, exclude, or truncate
     skip_patterns=None,         # lockfile/generated globs; () disables
+    timeout: float | None = None,  # Per provider attempt, in seconds
 ) -> FilterRelevantResult
 ```
 
@@ -359,6 +364,21 @@ updated = smartapply(diff, result.files)
 ```
 
 `build_environment(..., filter_relevant=True, task=...)` runs the same filter before serializing. Pass a `decisions` list to collect the records. The CLI flag is `--filter-relevant`.
+
+### Environment token budget
+
+`build_environment` counts the serialized string after filtering, including filenames, headers and separators. It estimates one token per four Unicode code points, rounded up. Allow room in your model's context window for instructions, the task and the response.
+
+```python
+environment = build_environment(
+    files,
+    token_budget=32_000,
+    on_token_estimate=lambda tokens: print(f"Environment: {tokens} estimated tokens"),
+    on_over_budget="error",
+)
+```
+
+The default budget is 128,000 tokens. Exceeding it emits a `UserWarning` and returns the full environment. Set `on_over_budget="error"` to raise `ValueError`, or `token_budget=None` to disable the limit. The optional callback receives the estimate before any warning or error. To reduce the size, pass `filter_relevant=True` and `task=...`, or build from `filter_relevant(...).files`.
 
 ## Authentication & Configuration
 ```python

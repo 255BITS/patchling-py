@@ -1110,9 +1110,12 @@ def filter_relevant(
     retry_backoff: float = DEFAULT_RETRY_BACKOFF,
     sleep: Optional[Callable[[float], None]] = None,
     call_llm: Optional[Callable] = None,
+    timeout: Optional[float] = None,
     **kwargs,
 ):
     """Ask a cheap model which files are relevant to ``task``.
+
+    ``timeout`` is the provider request timeout in seconds for each attempt.
 
     Parallel to JS ``filterRelevant(files, task, { model, concurrency, cache })``.
     ``files`` is a ``{path: content}`` map (str or bytes). Returns a
@@ -1162,7 +1165,7 @@ def filter_relevant(
     _reject_unknown_options(kwargs)
     batch = _prepare_filter(
         files, task, model, concurrency, cache, api_key, base_url, max_bytes, max_tokens,
-        on_oversize, on_binary, max_output_tokens, skip_patterns, max_attempts, retry_backoff,
+        on_oversize, on_binary, max_output_tokens, skip_patterns, max_attempts, retry_backoff, timeout,
     )
     if call_llm is None:
         from .core import call_llm as default_call_llm
@@ -1212,49 +1215,41 @@ async def afilter_relevant(
     retry_backoff: float = DEFAULT_RETRY_BACKOFF,
     sleep: Optional[Callable[[float], Awaitable[None]]] = None,
     call_llm: Optional[Callable] = None,
+    timeout: Optional[float] = None,
     **kwargs,
 ) -> FilterRelevantResult:
     """Filter files concurrently. Injected call_llm and sleep hooks are awaitable."""
+    from ._completion import run_concurrently
     from .core import _async_completion
 
     _reject_unknown_options(kwargs)
     batch = await asyncio.to_thread(
         _prepare_filter, files, task, model, concurrency, cache, api_key, base_url, max_bytes,
-        max_tokens, on_oversize, on_binary, max_output_tokens, skip_patterns, max_attempts, retry_backoff,
+        max_tokens, on_oversize, on_binary, max_output_tokens, skip_patterns, max_attempts, retry_backoff, timeout,
     )
     if sleep is None:
         sleep = asyncio.sleep
 
-    # Each worker takes the next query before awaiting. This bounds both
-    # the number of tasks and the number of in-flight model calls.
-    queries = iter(batch.queries)
-
-    async def worker(complete):
-        for query in queries:
-            while True:
-                try:
-                    response = await _call_compatible(complete, **query.request)
-                except Exception as exc:
-                    if not query.retry(exc):
-                        batch.record(query.failure(exc))
-                        break
-                    if query.delay is not None:
-                        await sleep(query.delay)
-                else:
-                    batch.record(query.decisions(response))
-                    break
+    async def run(query):
+        while True:
+            try:
+                response = await _call_compatible(complete, **query.request)
+            except Exception as exc:
+                if not query.retry(exc):
+                    batch.record(query.failure(exc))
+                    return
+                if query.delay is not None:
+                    await sleep(query.delay)
+            else:
+                batch.record(query.decisions(response))
+                return
 
     try:
         if batch.queries:
             transport = (_async_completion(batch.api_key, batch.base_url)
                          if call_llm is None else nullcontext(call_llm))
             async with transport as complete:
-                outcomes = await asyncio.gather(
-                    *(worker(complete) for _ in range(batch.workers)), return_exceptions=True,
-                )
-                for outcome in outcomes:
-                    if isinstance(outcome, BaseException):
-                        raise outcome
+                await run_concurrently(batch.queries, run, batch.workers)
     finally:
         await asyncio.to_thread(batch.flush)
     return batch.result()
@@ -1290,7 +1285,7 @@ class _FilterBatch:
 
 def _prepare_filter(
     files, task, model, concurrency, cache, api_key, base_url, max_bytes, max_tokens,
-    on_oversize, on_binary, max_output_tokens, skip_patterns, max_attempts, retry_backoff,
+    on_oversize, on_binary, max_output_tokens, skip_patterns, max_attempts, retry_backoff, timeout,
 ):
     if not isinstance(files, dict):
         raise TypeError("files must be a dict of path -> content")
@@ -1429,6 +1424,8 @@ def _prepare_filter(
             api_key=api_key, base_url=base_url, model=model, messages=messages,
             max_tokens=output_budget, temperature=0.0, budget_tokens=None, reasoning_effort=effort,
         )
+        if timeout is not None:
+            request["timeout"] = timeout
         queries.append(_RelevanceQuery(items, request, cache_obj, effort, max_attempts, retry_backoff))
     if queries and not api_key:
         raise RuntimeError(

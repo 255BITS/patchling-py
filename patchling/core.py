@@ -23,7 +23,7 @@ import argparse
 import pkgutil
 import contextvars
 from pkgutil import get_data
-import threading
+from concurrent.futures import ThreadPoolExecutor
 from threading import Lock
 import shutil
 import base64
@@ -54,6 +54,7 @@ from .relevance import count_tokens
 
 logger = logging.getLogger(__name__)
 VERBOSE = False
+_DEFAULT_APPLY_CONCURRENCY = 8
 diff_context = contextvars.ContextVar('diffcontent', default=[])
 
 def create_diff_toolbox():
@@ -271,7 +272,7 @@ def resolve_model(model: str | None = None) -> str:
     return model or get_env("PATCHLING_MODEL", DEFAULT_MODEL) or DEFAULT_MODEL
 
 
-def _anthropic_request(api_key, model, messages, max_tokens, temperature, budget_tokens):
+def _anthropic_request(api_key, model, messages, max_tokens, temperature, budget_tokens, timeout):
     headers = {
         "x-api-key": api_key,
         "Content-Type": "application/json",
@@ -304,7 +305,10 @@ def _anthropic_request(api_key, model, messages, max_tokens, temperature, budget
     if budget_tokens:
         data["temperature"] = 1
         data["thinking"] = {"budget_tokens": budget_tokens, "type": "enabled"}
-    return dict(headers=headers, json=data)
+    request = dict(headers=headers, json=data)
+    if timeout is not None:
+        request["timeout"] = timeout
+    return request
 
 
 def _anthropic_response(response_data):
@@ -335,8 +339,10 @@ def _anthropic_response(response_data):
     return _completion.completion(message_content, usage, stop_reason)
 
 
-def _chat_request(model, messages, max_tokens, temperature, reasoning_effort=None, on_token=None):
+def _chat_request(model, messages, max_tokens, temperature, reasoning_effort=None, on_token=None, timeout=None):
     request = {"model": model, "messages": messages, "temperature": temperature}
+    if timeout is not None:
+        request["timeout"] = timeout
     if max_tokens is not None:
         request["max_tokens"] = max_tokens
     if on_token is not None:
@@ -368,11 +374,12 @@ def call_llm(
     budget_tokens: int | None = None,
     reasoning_effort: str | None = None,
     *,
+    timeout: float | None = None,
     on_token: Callable[[str], None] | None = None,
     max_retries: int = 3,
 ) -> Any:
     if "api.anthropic.com" in base_url:
-        request = _anthropic_request(api_key, model, messages, max_tokens, temperature, budget_tokens)
+        request = _anthropic_request(api_key, model, messages, max_tokens, temperature, budget_tokens, timeout)
 
         def send():
             response = requests.post("https://api.anthropic.com/v1/messages", **request)
@@ -383,7 +390,7 @@ def call_llm(
         return _anthropic_response(response.json())
 
     client = OpenAI(api_key=api_key, base_url=base_url, max_retries=0)
-    request = _chat_request(model, messages, max_tokens, temperature, reasoning_effort, on_token)
+    request = _chat_request(model, messages, max_tokens, temperature, reasoning_effort, on_token, timeout)
 
     def send():
         return client.chat.completions.create(**request)
@@ -407,8 +414,8 @@ async def _async_completion(api_key, base_url, max_retries=0):
     if "api.anthropic.com" in base_url:
         async with httpx.AsyncClient(timeout=None) as client:
             async def complete(model, messages, max_tokens, temperature, budget_tokens=None,
-                               reasoning_effort=None, on_token=None):
-                request = _anthropic_request(api_key, model, messages, max_tokens, temperature, budget_tokens)
+                               reasoning_effort=None, on_token=None, timeout=None):
+                request = _anthropic_request(api_key, model, messages, max_tokens, temperature, budget_tokens, timeout)
 
                 async def send():
                     response = await client.post("https://api.anthropic.com/v1/messages", **request)
@@ -421,8 +428,8 @@ async def _async_completion(api_key, base_url, max_retries=0):
     else:
         async with AsyncOpenAI(api_key=api_key, base_url=base_url, max_retries=0) as client:
             async def complete(model, messages, max_tokens, temperature, budget_tokens=None,
-                               reasoning_effort=None, on_token=None):
-                request = _chat_request(model, messages, max_tokens, temperature, reasoning_effort, on_token)
+                               reasoning_effort=None, on_token=None, timeout=None):
+                request = _chat_request(model, messages, max_tokens, temperature, reasoning_effort, on_token, timeout)
 
                 async def send():
                     return await client.chat.completions.create(**request)
@@ -524,6 +531,7 @@ def call_llm_for_diff(
     budget_tokens: int | None = None,
     images: list[dict[str, str]] | None = None,
     *,
+    timeout: float | None = None,
     on_token: Callable[[str], None] | None = None,
     on_usage: Callable[[dict[str, int]], None] | None = None,
     call_llm: Callable[..., Any] | None = None,
@@ -535,13 +543,13 @@ def call_llm_for_diff(
     start_time = time.monotonic()
     base_url = resolve_base_url(base_url)
     request = _diff_request(system_prompt, user_prompt, files_content, model, base_url, images,
-                            temperature, max_tokens, budget_tokens, on_token, _cli_logger)
+                            temperature, max_tokens, budget_tokens, on_token, timeout, _cli_logger)
     response = call_llm(api_key=resolve_api_key(api_key), base_url=base_url, **request)
     return _parse_diff_response(response, start_time, on_usage, _cli_logger)
 
 
 def _diff_request(system_prompt, user_prompt, files_content, model, base_url, images,
-                  temperature, max_tokens, budget_tokens, on_token, _cli_logger=None):
+                  temperature, max_tokens, budget_tokens, on_token, timeout, _cli_logger=None):
     log = _cli_logger or logger
     green, blue, reset = ("\033[92m", "\033[94m", "\033[0m") if _cli_logger else ("", "", "")
 
@@ -573,6 +581,8 @@ def _diff_request(system_prompt, user_prompt, files_content, model, base_url, im
 
     request = dict(model=model, messages=messages, max_tokens=max_tokens,
                    budget_tokens=budget_tokens, temperature=temperature)
+    if timeout is not None:
+        request["timeout"] = timeout
     if on_token is not None:
         request["on_token"] = on_token
     return request
@@ -633,6 +643,9 @@ def build_environment(
     on_oversize: str = "truncate",
     on_binary: str = "exclude",
     skip_patterns=None,
+    token_budget: int | None = 128_000,
+    on_over_budget: Literal["warn", "error"] = "warn",
+    on_token_estimate: Callable[[int], None] | None = None,
 ) -> str:
     """Rebuild environment string from file dictionary.
 
@@ -645,7 +658,19 @@ def build_environment(
     ``max_bytes=None`` / ``max_tokens=None`` disable that limit. Omit them to
     use the filter's defaults. ``skip_patterns=()`` sends lockfiles and
     generated files; omit it to skip those by default.
+
+    ``on_token_estimate`` receives the estimated tokens in the serialized
+    string. Above ``token_budget`` (default 128,000, None disables), warn or
+    raise ValueError when ``on_over_budget="error"``.
     """
+    if token_budget is not None and (
+        isinstance(token_budget, bool) or not isinstance(token_budget, int) or token_budget < 0
+    ):
+        raise ValueError("token_budget must be a non-negative integer or None")
+    if on_over_budget not in ("warn", "error"):
+        raise ValueError('on_over_budget must be "warn" or "error"')
+    if on_token_estimate is not None and not callable(on_token_estimate):
+        raise TypeError("on_token_estimate must be callable")
     if filter_relevant:
         if not task:
             raise ValueError("task is required when filter_relevant=True")
@@ -676,7 +701,20 @@ def build_environment(
         env.append(f"File: {path}")
         env.append("Content:")
         env.append(content)
-    return '\n'.join(env)
+    environment = '\n'.join(env)
+    if token_budget is not None or on_token_estimate is not None:
+        estimated_tokens = count_tokens(environment)
+        if on_token_estimate is not None:
+            on_token_estimate(estimated_tokens)
+        if token_budget is not None and estimated_tokens > token_budget:
+            message = (
+                f"Environment is estimated at {estimated_tokens} tokens, exceeding the budget "
+                f"of {token_budget}. Use filter_relevant to select files for the task."
+            )
+            if on_over_budget == "error":
+                raise ValueError(message)
+            warnings.warn(message, UserWarning, stacklevel=2)
+    return environment
 
 def load_images(image_paths):
     images = []
@@ -700,11 +738,12 @@ def generate_diff(
     anthropic_budget_tokens: int | str | None = None,
     images: list[str] | None = None,
     *,
+    timeout: float | None = None,
     on_token: Callable[[str], None] | None = None,
     on_usage: Callable[[dict[str, int]], None] | None = None,
     call_llm: Callable[..., Any] | None = None,
 ) -> str:
-    """API: Generate a git diff from the environment and goal.
+    """Generate a git diff, with an optional provider request timeout in seconds.
 
     prepend is instruction text for the system prompt. An existing local file
     path is accepted with a DeprecationWarning for one release. HTTP(S) URLs
@@ -714,7 +753,7 @@ def generate_diff(
     _, diff_text, _, _, _ = call_llm_for_diff(
         system_prompt, goal, environment, model, temperature=temperature, max_tokens=max_tokens,
         api_key=api_key, base_url=base_url, budget_tokens=budget, images=encoded_images,
-        on_usage=on_usage, on_token=on_token, call_llm=call_llm,
+        timeout=timeout, on_usage=on_usage, on_token=on_token, call_llm=call_llm,
     )
     return diff_text
 
@@ -756,6 +795,7 @@ async def agenerate_diff(
     anthropic_budget_tokens: int | str | None = None,
     images: list[str] | None = None,
     *,
+    timeout: float | None = None,
     on_token: Callable[[str], None] | None = None,
     on_usage: Callable[[dict[str, int]], None] | None = None,
     call_llm: Callable[..., Any] | None = None,
@@ -769,7 +809,7 @@ async def agenerate_diff(
     base_url = resolve_base_url(base_url)
     request = await asyncio.to_thread(
         _diff_request, system_prompt, goal, environment, model, base_url,
-        encoded_images, temperature, max_tokens, budget, on_token,
+        encoded_images, temperature, max_tokens, budget, on_token, timeout,
     )
     if call_llm is None:
         async with _async_completion(api_key, base_url, max_retries=3) as complete:
@@ -825,6 +865,9 @@ def smartapply(
     api_key: str | None = None,
     base_url: str | None = None,
     max_tokens: int | None = None,
+    *,
+    timeout: float | None = None,
+    concurrency: int = _DEFAULT_APPLY_CONCURRENCY,
 ) -> dict[str, str]:
     """Applies unified diffs to file contents with AI-powered conflict resolution.
     
@@ -840,6 +883,8 @@ def smartapply(
         files: Dictionary of {file_path: content} to modify
         model: LLM to use for conflict resolution (default: DEFAULT_MODEL, deepseek/deepseek-v4.1-flash-1017)
         api_key: Optional API key override
+        timeout: Provider request timeout in seconds for each file
+        concurrency: Maximum files processed at once (default 8)
         base_url: Optional API base URL override
 
     Returns:
@@ -869,7 +914,8 @@ def smartapply(
             pass
     """
     return _run_smartapply(
-        diff_text, files, model, api_key, base_url, max_tokens, raise_errors=True
+        diff_text, files, model, api_key, base_url, max_tokens,
+        concurrency=concurrency, timeout=timeout, raise_errors=True
     ).files
 
 
@@ -880,13 +926,17 @@ def smartapply_detailed(
     api_key: str | None = None,
     base_url: str | None = None,
     max_tokens: int | None = None,
+    *,
+    timeout: float | None = None,
+    concurrency: int = _DEFAULT_APPLY_CONCURRENCY,
 ) -> SmartApplyDetailedResult:
     """Apply every parsed file and return its outcome in diff order.
 
     Failed files retain their original contents. A failed creation stays absent.
     """
     return _run_smartapply(
-        diff_text, files, model, api_key, base_url, max_tokens, raise_errors=False
+        diff_text, files, model, api_key, base_url, max_tokens,
+        concurrency=concurrency, timeout=timeout, raise_errors=False
     )
 
 
@@ -898,8 +948,11 @@ def _run_smartapply(
     base_url: str | None = None,
     max_tokens: int | None = None,
     *,
+    concurrency: int,
+    timeout: float | None,
     raise_errors: bool,
 ) -> SmartApplyDetailedResult:
+    _validate_apply_concurrency(concurrency)
     if model is None:
         model = resolve_model(None)
     parsed_diffs = _smartapply_patches(diff_text)
@@ -919,11 +972,12 @@ def _run_smartapply(
             return local
         updated = call_llm_for_apply_with_think_tool_available(
             path, original, patch, model,
-            api_key=api_key, base_url=base_url, max_tokens=max_tokens,
+            api_key=api_key, base_url=base_url, max_tokens=max_tokens, timeout=timeout,
         )
         return "llm", _validated_rewrite(path, original, patch, updated)
 
-    def process_file(path, patch):
+    def process_file(file_patch):
+        path, patch = file_patch
         try:
             status, content = apply_file(path, patch)
             with lock:
@@ -936,21 +990,17 @@ def _run_smartapply(
                 else:
                     outcomes[path] = SmartApplyFileResult(path, "failed", str(exc))
 
-    threads = []
-
-    for path, patch in parsed_diffs:
-        thread = threading.Thread(target=process_file, args=(path, patch))
-        thread.start()
-        threads.append(thread)
-
-    # Wait for all threads to complete
-    for thread in threads:
-        thread.join()
+    with ThreadPoolExecutor(max_workers=concurrency) as pool:
+        list(pool.map(process_file, parsed_diffs))
 
     if errors:
         raise errors[0]
-
     return SmartApplyDetailedResult(result, [outcomes[path] for path, _ in parsed_diffs])
+
+
+def _validate_apply_concurrency(concurrency):
+    if isinstance(concurrency, bool) or not isinstance(concurrency, int) or concurrency < 1:
+        raise ValueError("concurrency must be a positive integer")
 
 
 def _smartapply_patches(diff_text):
@@ -1016,29 +1066,32 @@ async def asmartapply(
     api_key: str | None = None,
     base_url: str | None = None,
     max_tokens: int | None = None,
+    *,
+    timeout: float | None = None,
+    concurrency: int = _DEFAULT_APPLY_CONCURRENCY,
 ) -> dict[str, str]:
     """Apply a diff in memory, awaiting model calls for unresolved files."""
+    _validate_apply_concurrency(concurrency)
     if model is None:
         model = resolve_model(None)
     result, pending = await asyncio.to_thread(_apply_locally, diff_text, files)
     if not pending:
         return result
 
-    async with AsyncOpenAI(api_key=resolve_api_key(api_key), base_url=resolve_base_url(base_url), max_retries=0) as client:
-        async def rewrite(path, original, patch):
-            request = await asyncio.to_thread(_apply_request, path, original, patch, model, None, max_tokens)
+    async with AsyncOpenAI(
+        api_key=resolve_api_key(api_key), base_url=resolve_base_url(base_url), max_retries=0,
+    ) as client:
+        async def rewrite(item):
+            path, original, patch = item
+            request = await asyncio.to_thread(
+                _apply_request, path, original, patch, model, None, max_tokens, timeout,
+            )
             start_time = time.time()
             response = await client.chat.completions.create(**request)
             updated = _strip_apply_reasoning(_apply_response(response, path, start_time))
-            return path, _validated_rewrite(path, original, patch, updated)
+            result[path] = _validated_rewrite(path, original, patch, updated)
 
-        # Keep the shared client open until every in-flight request has finished.
-        outcomes = await asyncio.gather(*(rewrite(*item) for item in pending), return_exceptions=True)
-    for outcome in outcomes:
-        if isinstance(outcome, BaseException):
-            raise outcome
-        path, updated = outcome
-        result[path] = updated
+        await _completion.run_concurrently(pending, rewrite, concurrency)
     return result
 
 
@@ -1120,10 +1173,17 @@ def absolute_to_relative(absolute_path):
 def colorize_warning_warning(message):
     return f"\033[91m\033[1m{message}\033[0m"
 
-def call_llm_for_apply_with_think_tool_available(file_path, original_content, file_diff, model, api_key=None, base_url=None, extra_prompt=None, max_tokens=None):
+def call_llm_for_apply_with_think_tool_available(
+    file_path, original_content, file_diff, model,
+    api_key=None, base_url=None, extra_prompt=None, max_tokens=None, timeout=None,
+):
     if max_tokens is None:
         max_tokens = sized_max_tokens(original_content, file_diff)
-    full_response = call_llm_for_apply(file_path, original_content, file_diff, model, api_key=api_key, base_url=base_url, extra_prompt=extra_prompt, max_tokens=max_tokens)
+    full_response = call_llm_for_apply(
+        file_path, original_content, file_diff, model, api_key=api_key,
+        base_url=base_url, extra_prompt=extra_prompt, max_tokens=max_tokens,
+        **({"timeout": timeout} if timeout is not None else {}),
+    )
     return _strip_apply_reasoning(full_response)
 
 
@@ -1162,6 +1222,7 @@ def call_llm_for_apply(
     base_url: str | None = None,
     extra_prompt: str | None = None,
     max_tokens: int | None = None,
+    timeout: float | None = None,
 ) -> str:
     """AI-powered diff application with conflict resolution.
     
@@ -1193,14 +1254,14 @@ def call_llm_for_apply(
         ... )
         >>> print(updated)
         def new(): pass"""
-    request = _apply_request(file_path, original_content, file_diff, model, extra_prompt, max_tokens)
+    request = _apply_request(file_path, original_content, file_diff, model, extra_prompt, max_tokens, timeout)
     client = OpenAI(api_key=resolve_api_key(api_key), base_url=resolve_base_url(base_url), max_retries=0)
     start_time = time.time()
     response = client.chat.completions.create(**request)
     return _apply_response(response, file_path, start_time)
 
 
-def _apply_request(file_path, original_content, file_diff, model, extra_prompt, max_tokens):
+def _apply_request(file_path, original_content, file_diff, model, extra_prompt, max_tokens, timeout):
     user_prompt = f"""File: {file_path}
 File contents:
 ```
@@ -1221,7 +1282,7 @@ Diff to apply:
     ]
     if max_tokens is None:
         max_tokens = sized_max_tokens(original_content, file_diff)
-    return _chat_request(model, messages, max_tokens, 0.0)
+    return _chat_request(model, messages, max_tokens, 0.0, timeout=timeout)
 
 
 def _apply_response(response, file_path, start_time):
@@ -1293,13 +1354,13 @@ def smart_apply_patch(project_dir, diff_text, user_prompt, args, original_files=
         if args.beep:
             print("\a")
         return SmartApplyResult(error=message)
-    threads = []
     success_files = []
     skipped_files = []
     failures = {}
     success_lock = Lock()
 
-    def process_file(file_path, file_diff):
+    def process_file(file_patch):
+        file_path, file_diff = file_patch
         try:
             full_path = resolve_within(project_dir, file_path)
             if VERBOSE:
@@ -1372,12 +1433,8 @@ def smart_apply_patch(project_dir, diff_text, user_prompt, args, original_files=
             with success_lock:
                 failures[file_path] = str(e)
 
-    for file_path, file_diff in parsed_diffs:
-        thread = threading.Thread(target=process_file, args=(file_path, file_diff))
-        thread.start()
-        threads.append(thread)
-    for thread in threads:
-        thread.join()
+    with ThreadPoolExecutor(max_workers=_DEFAULT_APPLY_CONCURRENCY) as pool:
+        list(pool.map(process_file, parsed_diffs))
     elapsed = time.time() - start_time
     minutes, seconds = divmod(int(elapsed), 60)
     time_str = f"{minutes}m {seconds}s" if minutes else f"{seconds}s"

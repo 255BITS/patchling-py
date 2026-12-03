@@ -117,3 +117,21 @@ async def arequest_with_backoff(send, max_retries):
                 raise
             await asyncio.sleep(delay)
             attempt += 1
+
+
+
+async def run_concurrently(items, work, limit):
+    """Await bounded workers and drain them before their shared client closes."""
+    pending = iter(items)
+
+    async def worker():
+        for item in pending:
+            await work(item)
+
+    tasks = [asyncio.create_task(worker()) for _ in range(min(len(items), limit))]
+    try:
+        await asyncio.gather(*tasks)
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
