@@ -752,7 +752,8 @@ def generate_diff(
     path is accepted with a DeprecationWarning for one release. HTTP(S) URLs
     are literal text.
     """
-    system_prompt, model, budget, encoded_images = _generation_inputs(model, prepend, anthropic_budget_tokens, images)
+    prepend, encoded_images, legacy_file = _generation_files(prepend, images)
+    system_prompt, model, budget = _generation_inputs(model, prepend, anthropic_budget_tokens, legacy_file)
     _, diff_text, _, _, _ = call_llm_for_diff(
         system_prompt, goal, environment, model, temperature=temperature, max_tokens=max_tokens,
         api_key=api_key, base_url=base_url, budget_tokens=budget, images=encoded_images,
@@ -761,29 +762,34 @@ def generate_diff(
     return diff_text
 
 
-def _generation_inputs(model, prepend, anthropic_budget_tokens, images):
+def _generation_files(prepend, images):
+    legacy_file = bool(prepend and not prepend.lower().startswith(("http://", "https://")) and os.path.isfile(prepend))
+    if legacy_file:
+        prepend = load_prepend_file(prepend)
+    return prepend, load_images(images), legacy_file
+
+
+def _generation_inputs(model, prepend, anthropic_budget_tokens, legacy_file):
     if model is None:
         model = resolve_model(None)
         # Use ANTHROPIC_BUDGET_TOKENS env var if set and no cli override provided
         if anthropic_budget_tokens is None:
             anthropic_budget_tokens = get_env("ANTHROPIC_BUDGET_TOKENS")
-    
-    if prepend and not prepend.lower().startswith(("http://", "https://")) and os.path.isfile(prepend):
+
+    if legacy_file:
         warnings.warn(
             "Passing a file path to generate_diff(prepend=...) is deprecated and will be "
             "removed after one release. Read the file and pass its instruction text instead.",
             DeprecationWarning,
             stacklevel=3,
         )
-        prepend = load_prepend_file(prepend)
 
     prefix = prepend + "\n" if prepend else ""
     diff_tag = "```diff"
     system_prompt = prefix + f'Output a full unified git diff into a "{diff_tag}" block.'
-    encoded_images = load_images(images)
 
     budget = int(anthropic_budget_tokens) if anthropic_budget_tokens is not None else None
-    return system_prompt, model, budget, encoded_images
+    return system_prompt, model, budget
 
 
 async def agenerate_diff(
@@ -804,9 +810,8 @@ async def agenerate_diff(
     call_llm: Callable[..., Awaitable[Any]] | None = None,
 ) -> str:
     """Generate a unified diff with asynchronous model I/O."""
-    system_prompt, model, budget, encoded_images = await asyncio.to_thread(
-        _generation_inputs, model, prepend, anthropic_budget_tokens, images,
-    )
+    prepend, encoded_images, legacy_file = await asyncio.to_thread(_generation_files, prepend, images)
+    system_prompt, model, budget = _generation_inputs(model, prepend, anthropic_budget_tokens, legacy_file)
     start_time = time.monotonic()
     api_key = resolve_api_key(api_key)
     base_url = resolve_base_url(base_url)
@@ -1044,7 +1049,7 @@ def _apply_locally(diff_text, files):
     result = dict(files)
     pending = []
     for path, patch in _smartapply_patches(diff_text):
-        original = files.get(path) or ""
+        original = result.get(path) or ""
         local = _try_local_apply(path, original, patch)
         if local is None:
             pending.append((path, original, patch))

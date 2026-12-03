@@ -1176,13 +1176,12 @@ def filter_relevant(
         while True:
             try:
                 response = _call_compatible(call_llm, **query.request)
+                return query.decisions(response)
             except Exception as exc:
                 if not query.retry(exc):
                     return query.failure(exc)
                 if query.delay is not None:
                     sleep(query.delay)
-            else:
-                return query.decisions(response)
 
     try:
         if batch.queries:
@@ -1232,6 +1231,7 @@ async def afilter_relevant(
         while True:
             try:
                 response = await _call_compatible(complete, **query.request)
+                decisions = query.decisions(response)
             except Exception as exc:
                 if not query.retry(exc):
                     batch.record(query.failure(exc))
@@ -1239,7 +1239,7 @@ async def afilter_relevant(
                 if query.delay is not None:
                     await sleep(query.delay)
             else:
-                batch.record(query.decisions(response))
+                batch.record(decisions)
                 return
 
     try:
@@ -1255,7 +1255,7 @@ async def afilter_relevant(
 
 @dataclass
 class _FilterBatch:
-    files: dict
+    paths: list
     normalized: dict
     by_path: dict
     queries: list
@@ -1269,7 +1269,7 @@ class _FilterBatch:
         self.by_path.update((decision.path, decision) for decision in decisions)
 
     def result(self):
-        decisions = [self.by_path[path] for path in self.files]
+        decisions = [self.by_path[path] for path in self.paths]
         included = {d.path: self.normalized[d.path] for d in decisions if d.decision == "yes"}
         return FilterRelevantResult(files=included, decisions=decisions, model=self.model)
 
@@ -1431,7 +1431,7 @@ def _prepare_filter(
             "Set it in the environment or pass api_key=."
         )
 
-    return _FilterBatch(files, normalized, by_path, queries, model, min(concurrency, len(queries)),
+    return _FilterBatch(list(files), normalized, by_path, queries, model, min(concurrency, len(queries)),
                         cache_obj, api_key, base_url)
 
 

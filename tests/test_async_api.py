@@ -287,3 +287,18 @@ async def test_apply_concurrency_bounds_model_rewrites(transport):
     updated = await patchling.asmartapply(diff, files, api_key="test", concurrency=2)
     assert updated == dict.fromkeys(files, "def f():\n    print('new')")
     assert peak == 2
+
+
+async def test_injected_async_generation_and_legacy_prepend(tmp_path):
+    instructions = tmp_path / "style"
+    instructions.write_text("Keep comments.", encoding="utf-8")
+
+    async def custom_model(**kwargs):
+        assert kwargs["api_key"] == "test"
+        assert kwargs["messages"][0]["content"].startswith("Keep comments.\n")
+        return {"choices": [{"message": {"content": "```diff\nx\n```"}}]}
+
+    with pytest.warns(DeprecationWarning, match="instruction text") as warning:
+        diff = await patchling.agenerate_diff("files", "goal", api_key="test", prepend=str(instructions),
+                                               call_llm=custom_model)
+    assert diff == "x\n" and warning[0].filename == __file__
