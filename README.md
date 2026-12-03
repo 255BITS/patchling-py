@@ -96,7 +96,7 @@ Use Patchling as an agent tool with the **OpenAI Agents SDK**, **Claude Agent SD
 - `generate_diff(environment: str, goal: str, model: str = ...) -> str` — generates a unified diff implementing the goal. `model` defaults to the `PATCHLING_MODEL` env var.
 - `smartapply(diff_text: str, files: dict[str, str], model: str = ...) -> dict[str, str]` — applies a diff with AI-powered conflict resolution. Handles new files, deletions, and hunks that standard patching rejects. Returns a new dict; input is not mutated.
 - `build_environment(files: dict[str, str]) -> str` — serializes a files dict into the environment string `generate_diff` expects. Pass `filter_relevant=True` and `task=` to drop files a cheap model marks irrelevant first. Use `on_token_estimate` to receive the estimated size. The builder warns above `token_budget` (default 128,000 tokens), or raises with `on_over_budget="error"`.
-- `filter_relevant(files, task, model=..., concurrency=..., cache=...) -> FilterRelevantResult` — opt-in relevance filter for large directories. Each file is sent, with the task, to a cheap OpenAI-compatible model that answers yes/no. Only the `yes` files are returned for `generate_diff` and `smartapply`. The default model is `xiaomi/mimo-v2.6-flash` (Flask recall 1.0 and ~0.8x overhead figures are UNVERIFIED). The JS counterpart is `filterRelevant`.
+- `filter_relevant(files, task, model=..., concurrency=..., cache=...) -> FilterRelevantResult` — opt-in relevance filter for large directories. Each file is sent, with the task, to a cheap OpenAI-compatible model that answers yes/no. Only the `yes` files are returned for `generate_diff` and `smartapply`. The default model is `xiaomi/mimo-v2.6-flash`. The JS counterpart is `filterRelevant`. On one Flask CLI task (2026-12-03, Flask `182ce3d`), prompt version 3 at patchling-py `7d8231a` kept 19 of 224 files, including all 3 edit targets (100% recall and 15.8% precision). The filter used 341,519 tokens, 1.031× the 331,234-token full-tree prompt. [Labels, decisions, and method](bench/relevance/#flask-routes-fixture).
 - `load_project_files(path, cwd) -> dict` / `save_files(files, base_dir)` — optional filesystem helpers for when you *do* want to read/write a real project (respects `.gitignore` and `.gptignore`).
 
 Full signatures, error handling, and edge cases: [API Reference](https://gptdiff.255labs.xyz/api/).
@@ -135,16 +135,26 @@ This is the pattern [nanoodle.com](https://nanoodle.com) runs in the browser (vi
 
 ## Choosing a Model
 
-**Reasoning models** produce more accurate diffs for complex changes; **fast models** win for applying diffs and simple edits.
+The following run used the JavaScript implementation of Patchling. Each model received the same 30 small code, JSON, SVG and Markdown edits. A pass required the complete file map to match the expected result after generation and any repair.
 
-| Model | Best for | Notes |
-|-------|----------|-------|
-| `deepseek/deepseek-v4.1-flash-1017` | Generating diffs | **Default** (`DEFAULT_MODEL`); $0.10 / $0.60 per 1M tokens |
-| `xiaomi/mimo-v2.6-pro` / `anthropic/claude-sonnet-4.6` | Complex or context-sensitive changes | $0.435 / $0.87 and $3 / $15 per 1M tokens |
-| `openai/gpt-5-mini` | Applying diffs (`smartapply`) | A cheap choice for the CLI's `PATCHLING_SMARTAPPLY_MODEL` (or `model=` in the library); $0.25 / $2 per 1M tokens |
-| `gemini-2.5-flash-lite` | Simple text changes | $0.10 / $0.40 per 1M tokens |
+Patchling JS · NanoGPT transformations · 2026-12-03 UTC
 
-Ids and prices are from NanoGPT's public model list (`https://nano-gpt.com/api/v1/models?detailed=true`) as of 2026-10-21. Use `--model` to select a compatible text-generation model.
+| NanoGPT model | Applied and correct | Repair calls | Billed USD | List-price USD¹ | Median time² |
+| --- | --- | --- | --- | --- | --- |
+| google/gemini-3.1-flash-lite | 30/30 (100.0%) | 0 | $0.00490 | $0.00516 | 1.95 s |
+| minimax/minimax-m3.1-flash | 30/30 (100.0%) | 0 | $0.00000 | $0.00648 | 2.21 s |
+| openai/gpt-5.4-nano | 30/30 (100.0%) | 0 | $0.00580 | $0.00611 | 3.20 s |
+| xiaomi/mimo-v2.6-flash | 30/30 (100.0%) | 0 | $0.00000 | $0.00157 | 2.52 s |
+| deepseek/deepseek-v4.1-flash-1017 | 29/30 (96.7%) | 1 | $0.00000 | $0.00166 | 1.76 s |
+| z-ai/glm-5.3-flash | 27/30 (90.0%) | 0 | $0.00000 | $0.00599 | 8.29 s |
+| qwen/qwen3-coder-next | 25/30 (83.3%) | 2 | $0.00000 | $0.00244 | 2.15 s |
+| meta-llama/llama-3.3-70b-instruct | 18/30 (60.0%) | 7 | $0.00000 | $0.00092 | 3.59 s |
+
+¹ Costs cover all 30 tasks and repairs. Billed amounts reflect this account’s coverage. List price uses reported tokens at catalog rates. ² Median elapsed time includes failures.
+
+[Method and rerun instructions](https://github.com/255BITS/patchling/tree/main/benchmark/models) · [Per-task measurements](https://github.com/255BITS/patchling/blob/main/benchmark/models/results/2026-12-03.jsonl)
+
+Use `--model` to select a compatible generation model in the Python CLI.
 
 ```bash
 export PATCHLING_MODEL='deepseek/deepseek-v4.1-flash-1017'
@@ -159,7 +169,7 @@ export PATCHLING_SMARTAPPLY_MODEL='openai/gpt-5-mini'
 | `PATCHLING_MODEL` | Model for diff generation | `deepseek/deepseek-v4.1-flash-1017` (`DEFAULT_MODEL`) |
 | `PATCHLING_SMARTAPPLY_MODEL` | CLI apply model: `patchling --applymodel` or `patchling-apply --model` overrides it | `openai/gpt-4.1-mini`. Never falls back to `PATCHLING_MODEL` |
 | `PATCHLING_LLM_BASE_URL` | OpenAI-compatible endpoint | `https://nano-gpt.com/api/v1/` |
-| `PATCHLING_FILTER_MODEL` | Cheap model for `filter_relevant` | `xiaomi/mimo-v2.6-flash` (Flask recall 1.0 / ~0.8x overhead: UNVERIFIED) |
+| `PATCHLING_FILTER_MODEL` | Cheap model for `filter_relevant` | `xiaomi/mimo-v2.6-flash` |
 
 > Legacy `GPTDIFF_` spellings of these variables (from the project's gptdiff
 > days) still work as aliases: each is consulted when its `PATCHLING_` name is
