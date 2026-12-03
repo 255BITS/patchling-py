@@ -41,6 +41,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
+from functools import partial
 from typing import Awaitable, Callable, Optional
 
 # Default filter model. A pallets/flask pass reported recall 1.0 and about
@@ -661,7 +662,7 @@ def is_transient_error(exc: BaseException) -> bool:
         status_code = int(status) if status is not None else None
     except (TypeError, ValueError):
         status_code = None
-    if status_code is not None and status_code >= 500:
+    if status_code == 429 or (status_code is not None and status_code >= 500):
         return True
     text = str(exc).lower()
     if "timed out" in text or "timeout" in text:
@@ -1164,7 +1165,9 @@ def filter_relevant(
         on_oversize, on_binary, max_output_tokens, skip_patterns, max_attempts, retry_backoff,
     )
     if call_llm is None:
-        from .core import call_llm
+        from .core import call_llm as default_call_llm
+        # The relevance query owns the entire retry budget.
+        call_llm = partial(_call_compatible, default_call_llm, max_retries=0)
     if sleep is None:
         sleep = time.sleep
 
