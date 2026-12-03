@@ -1,0 +1,131 @@
+from types import SimpleNamespace
+
+import pytest
+
+from patchling import core
+
+
+HEADER = "--- a/settings.ini\n+++ b/settings.ini\n"
+
+
+def fuzzy(section):
+    return f'@@ -3,2 +3,2 @@\n [{section}]\n-mode = "old"\n+mode = "new"'
+
+
+def source_lines():
+    return [f"    k{i} = 0" for i in range(420)]
+
+
+def test_mixed_hunks_and_overlapping_neighborhoods(monkeypatch):
+    lines = source_lines()
+    lines[180:182] = ["[red]", "mode = 'old'"]
+    lines[204:206] = ["[blue]", "mode = 'old'"]
+    source = "\r\n".join(lines)
+    patch = HEADER + '@@ -21 +21,2 @@\n-    k20 = 0\n+added\n+extra\n' + fuzzy("red") + "\n" + fuzzy("blue")
+    calls = []
+
+    def apply(_path, region, hunk, _model, **kwargs):
+        index = 180 if "[red]" in hunk else 204
+        assert region == "\r\n".join(lines[index-60:index+62]) + "\r\n"
+        assert hunk.startswith("@@ -61,2 +61,2 @@")
+        assert hunk.count("@@ -") == 1
+        calls.append(index)
+        target = lines[index] + "\r\n" + lines[index+1]
+        return region.replace(target, target.replace("'old'", '"new"')).replace("\r\n", "\n")
+
+    monkeypatch.setattr(core, "call_llm_for_apply", apply)
+    expected = source.replace("    k20 = 0", "added\r\nextra").replace("'old'", '"new"')
+    checked = []
+    check = core.llm_output_respects_diff
+
+    def validate(old, new, diff):
+        checked.append((old, new, diff))
+        return check(old, new, diff)
+
+    monkeypatch.setattr(core, "llm_output_respects_diff", validate)
+    result = core.smartapply(patch, {"settings.ini": source})
+    assert result["settings.ini"] == expected
+    assert calls == [180, 204]
+    assert checked == [(source, expected, patch)]
+
+
+@pytest.mark.parametrize("ambiguous", [True, False])
+def test_unlocated_hunk_uses_original_file_and_patch_once(monkeypatch, ambiguous):
+    lines = source_lines()
+    lines[180:182] = ["[red]", "mode = 'old'"]
+    if ambiguous:
+        lines[300:302] = ["[red]", "mode = 'old'"]
+    else:
+        lines[181] = "unrelated = true"
+    source = "\n".join(lines)
+    patch = HEADER + fuzzy("red")
+    seen = []
+
+    def apply(_path, text, diff, _model, **kwargs):
+        seen.append((text, diff))
+        return text.replace("'old'", '"new"', 1)
+
+    monkeypatch.setattr(core, "call_llm_for_apply", apply)
+    core.smartapply(patch, {"settings.ini": source})
+    assert seen == [(source, patch)]
+
+
+@pytest.mark.parametrize("response", [lambda _: "", lambda s: s[15:], lambda s: s.replace("k155", "oops")])
+def test_invalid_region_is_refused_without_wider_retry(monkeypatch, response):
+    lines = source_lines()
+    lines[180:182] = ["[red]", "mode = 'old'"]
+    source = "\n".join(lines)
+    calls = []
+
+    def apply(_path, region, *args, **kwargs):
+        calls.append(region)
+        return response(region.replace("'old'", '"new"'))
+
+    monkeypatch.setattr(core, "call_llm_for_apply", apply)
+    with pytest.raises(core.SmartApplyError, match="neighborhood"):
+        core.smartapply(HEADER + fuzzy("red"), {"settings.ini": source})
+    assert len(calls) == 1 and len(calls[0]) < len(source)
+
+
+@pytest.mark.parametrize("ending", ["", "\r\n"])
+def test_cli_preserves_eof_and_fences_with_crlf_source(tmp_path, monkeypatch, ending):
+    lines = source_lines()
+    lines[380:383] = ["```ini", "literal example", "```"]
+    lines[-2:] = ["[red]", "mode = 'old'"]
+    source = "\r\n".join(lines) + ending
+    target = tmp_path / "settings.ini"
+    target.write_bytes(source.encode())
+
+    def apply(_path, region, *args, **kwargs):
+        assert region == "\r\n".join(lines[-62:]) + ending
+        return region.replace("'old'", '"new"')
+
+    monkeypatch.setattr(core, "call_llm_for_apply", apply)
+    options = SimpleNamespace(applymodel="unit-model", max_tokens=1000, beep=False)
+    result = core.smart_apply_patch(tmp_path, HEADER + fuzzy("red"), "", options)
+    assert result.ok
+    assert target.read_bytes() == source.replace("'old'", '"new"').encode()
+
+
+def test_cli_verifies_spliced_file_before_writing(tmp_path, monkeypatch):
+    lines = source_lines()
+    lines[180:182] = ["[red]", "mode = 'old'"]
+    source = "\n".join(lines) + "\n"
+    patch = HEADER + fuzzy("red")
+    target = tmp_path / "settings.ini"
+    target.write_text(source)
+
+    def apply(_path, region, *args, **kwargs):
+        assert len(region.splitlines()) == 122
+        return region.replace("'old'", '"new"')
+
+    def refuse(old, new, diff):
+        assert (old, new, diff) == (source, source.replace("'old'", '"new"'), patch)
+        return False
+
+    monkeypatch.setattr(core, "call_llm_for_apply", apply)
+    monkeypatch.setattr(core, "llm_output_respects_diff", refuse)
+    options = SimpleNamespace(applymodel="unit-model", max_tokens=1000, beep=False)
+    result = core.smart_apply_patch(tmp_path, patch, "", options)
+    assert not result.ok and "additions and deletions" in result.failures["settings.ini"]
+    assert target.read_text() == source
