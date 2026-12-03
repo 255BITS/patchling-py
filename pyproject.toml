@@ -29,11 +29,12 @@ classifiers = [
 ]
 dependencies = [
     "openai>=1.0.0",
-    "tiktoken>=0.5.0",
+    "requests>=2",
     "ai-agent-toolbox>=0.2.0",
 ]
 
 [project.optional-dependencies]
+tokens = ["tiktoken>=0.7.0"]
 test = ["pytest", "pytest-mock"]
 docs = ["mkdocs", "mkdocs-material"]
 

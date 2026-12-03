@@ -29,6 +29,21 @@ python -m pip install -e '.[test]'
 Package metadata lives in `pyproject.toml`. The version is read from
 `patchling.__version__`. `setup.py` supports older install commands.
 
+## Optional token counting
+
+By default, diff generation, the CLI preview, and smartapply estimate one token
+per four Unicode characters, rounded up. The `tokens` extra enables exact
+`o200k_base` counts in these paths.
+
+```bash
+python -m pip install 'patchling[tokens]'
+```
+
+tiktoken downloads the encoding on first use. To use exact counts offline,
+warm its cache before disconnecting. If the encoding is unavailable, Patchling
+uses the estimate for the rest of the process. The relevance filter always uses
+the estimate to keep its decisions consistent across Python and JavaScript.
+
 ## Configuration
 
 ### API Key and Base URL
