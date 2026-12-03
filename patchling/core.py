@@ -805,9 +805,8 @@ def smartapply(
             original file is not returned in its place.
         SmartApplyError: If the model returns an empty or drastically
             shorter file (unless the diff deletes that file), or rewrites
-            lines other than the diff's additions and deletions. Whitespace,
-            trailing semicolons, and trivially drifted context still count
-            as the original line.
+            lines outside the diff's additions and deletions. Validation
+            failure ends the call immediately, even for a replayable diff.
 
     Example:
         >>> original = {"file.py": "def old():\n    pass"}

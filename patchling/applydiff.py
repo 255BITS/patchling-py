@@ -10,7 +10,7 @@ from pathlib import Path
 import difflib
 import re
 import hashlib
-from collections import defaultdict
+from collections import Counter, defaultdict
 
 from .editblocks import apply_edit_blocks, is_parsed_edit_block, read_edit_blocks
 
@@ -1057,95 +1057,91 @@ def _change_spec(patch):
     return dels, adds, contexts
 
 
-def _context_is_known(context, old, adds):
-    """True when a diff context line is already a file line or a trivial drift of one."""
-    if any(_lines_match(context, line) for line in old):
-        return True
-    return any(_same_trivial(context, line) for line in adds)
+def _change_key(line):
+    """Allow formatting and quote drift on named edits."""
+    return _trivial_key(line).replace('"', "'")
 
 
-def _consume_dels_trivial(lines, dels):
-    """Drop deletion lines, allowing whitespace and semicolon drift.
-
-    Returns (remaining, unmatched). `unmatched` is every '-' line that is
-    not in the file even after that normalization.
-    """
-    need = list(dels)
-    remaining = []
-    for line in lines:
-        hit = None
-        for i, text in enumerate(need):
-            if _same_trivial(line, text):
-                hit = i
-                break
-        if hit is None:
-            remaining.append(line)
-        else:
-            need.pop(hit)
-    return remaining, need
-
-
-def _addition_matches(line, additions, mapped):
-    for i, add in enumerate(additions):
-        if _same_trivial(line, add) or _same_trivial(line, mapped[i]) or _lines_match(add, line):
-            return i
-    return None
+def _model_deletions(hunks, old):
+    present = set(old)
+    positions = {}
+    for i, line in enumerate(old):
+        key = _change_key(line)
+        positions[key] = -1 if key in positions else i
+    for _hint, ops in hunks:
+        old_side = [(kind, text) for kind, text in ops if kind != "add"]
+        for i, (kind, text) in enumerate(old_side):
+            if kind != "del":
+                continue
+            deletion = text
+            key = _change_key(text)
+            if text not in present and positions.get(key, -1) >= 0:
+                deletion = old[positions[key]]
+            elif key not in positions:
+                # A missing '-' can still name a file line beside unique
+                # hunk context. Conflicting anchors leave it unresolved.
+                candidates = set()
+                for offset in (-1, 1):
+                    j = i + offset
+                    if not 0 <= j < len(old_side):
+                        continue
+                    neighbor, context = old_side[j]
+                    if neighbor == "context" and context.strip():
+                        anchor = positions.get(_change_key(context), -1)
+                        if anchor >= 0:
+                            candidates.add(anchor - offset)
+                if len(candidates) == 1:
+                    index = candidates.pop()
+                    if 0 <= index < len(old) and _context_anchor_score(text, old[index]) >= 0.8:
+                        deletion = old[index]
+            yield deletion
 
 
 def llm_output_respects_diff(original: str | None, updated: str | None, patch: str) -> bool:
-    """True when an LLM rewrite did not leak context or drop unrelated lines.
+    """Check a model rewrite against a parseable diff's +/- line allowances.
 
-    Malformed patches (`++` lines, unparseable hunks) return True so the LLM
-    can still repair them. When every '-' line is present in the file, the
-    rewrite may only remove those lines and add the '+' lines: every other
-    original line must survive, in order. Whitespace, trailing semicolons,
-    and trivially drifted context (a changed path or a missing `await` on a
-    line the diff already named) count as that context line. A line the diff
-    never mentions must still be present. Context text that is not a drift of
-    a file line must not show up unless it is itself a '+' line.
+    Surviving lines keep their text and relative order. Fuzzy matching only
+    applies to lines the diff adds or deletes. Malformed hunks still use the
+    separate collapse guard.
     """
-    if original is None:
-        original = ""
     if updated is None:
         return False
-    spec = _change_spec(patch)
-    if spec is None or spec is _AMBIGUOUS:
+    hunks = _parse_hunks(patch, strict_headers=False)
+    if not hunks or hunks is _AMBIGUOUS:
         return True
-    dels, adds, contexts = spec
-    old = original.splitlines()
+    old = (original or "").splitlines()
     new = updated.splitlines()
-    ident_map = _ident_map_for_lines(old, contexts)
-    mapped_adds = [_apply_ident_map(add, ident_map) for add in adds]
-    for context in contexts:
-        if _context_is_known(context, old, adds):
-            continue
-        mapped = _apply_ident_map(context, ident_map)
-        if mapped != context and any(_same_trivial(mapped, line) for line in old):
-            continue
-        if any(_same_trivial(context, line) for line in new):
-            return False
-    remaining, unmatched = _consume_dels_trivial(old, dels)
-    if unmatched:
-        # The removed text is not in the file even after whitespace and
-        # semicolon normalization. The model is doing a fuzzy edit (for
-        # example a quote change). Don't reject that here; empty and
-        # drastically shrunken rewrites are refused separately.
-        return True
+    clean = apply_patch_to_content(original, patch)
+    if clean is not None:
+        return clean.splitlines() == new
 
-    add_left = list(adds)
-    mapped_left = list(mapped_adds)
-    ri = 0
-    for line in new:
-        if ri < len(remaining) and _lines_match(remaining[ri], line):
-            ri += 1
-            continue
-        hit = _addition_matches(line, add_left, mapped_left)
-        if hit is not None:
-            add_left.pop(hit)
-            mapped_left.pop(hit)
-            continue
-        return False
-    return ri == len(remaining)
+    deletions = Counter(_model_deletions(hunks, old))
+    present = set(old)
+    required = {text for _hint, ops in hunks for kind, text in ops
+                if kind == "del" and text in present}
+    additions = Counter()
+    for _hint, ops in hunks:
+        contexts = [text for kind, text in ops if kind == "context"]
+        ident_map = _ident_map_for_lines(old, contexts)
+        additions.update(_change_key(_apply_ident_map(text, ident_map))
+                         for kind, text in ops if kind == "add")
+
+    i = j = 0
+    while i < len(old) or j < len(new):
+        if i < len(old) and j < len(new) and old[i] == new[j]:
+            i += 1
+            j += 1
+        elif j < len(new) and additions[key := _change_key(new[j])] > 0:
+            additions[key] -= 1
+            j += 1
+        elif i < len(old) and deletions[old[i]] > 0:
+            deletions[old[i]] -= 1
+            i += 1
+        else:
+            return False
+    # An unchanged copy of a named deletion is only allowed when the
+    # patch also adds that line back.
+    return all(deletions[line] <= additions[_change_key(line)] for line in required)
 
 
 def output_collapsed(original: str | None, updated: str | None, patch: str | None) -> bool:
