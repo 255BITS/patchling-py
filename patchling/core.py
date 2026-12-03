@@ -34,7 +34,10 @@ import requests
 from ai_agent_toolbox import Toolbox, XMLParser
 from . import _completion
 from ._completion import IncompleteCompletionError
+from .editblocks import is_parsed_edit_block, read_edit_blocks
 from .applydiff import (
+    apply_edit_files,
+    is_deletion_patch,
     apply_diff,
     extract_diff_blocks,
     resolve_within,
@@ -775,7 +778,7 @@ def smartapply(
     timeout: float | None = None,
     concurrency: int = _DEFAULT_APPLY_CONCURRENCY,
 ) -> dict[str, str]:
-    """Applies unified diffs to file contents with AI-powered conflict resolution.
+    """Apply unified diffs or path-labelled Aider edit blocks to file contents.
     
     Key features:
     - Handles file creations, modifications, and deletions
@@ -863,6 +866,8 @@ def _run_smartapply(
     if model is None:
         model = resolve_model(None)
     parsed_diffs = parse_diff_per_file(diff_text)
+    if not parsed_diffs and read_edit_blocks(diff_text) is not None:
+        raise SmartApplyError("incomplete or unlabelled edit block")
     # Library calls stay quiet; the diff echo is debug output for --verbose.
     if VERBOSE:
         print("-" * 40)
@@ -880,11 +885,13 @@ def _run_smartapply(
 
     def apply_file(path, patch):
         original = originals[path]
-        if '+++ /dev/null' in patch:
+        if is_deletion_patch(patch):
             return "deleted", None
         clean = apply_patch_to_content(original, patch)
         if clean is not None:
             return "clean", clean
+        if is_parsed_edit_block(patch):
+            raise SmartApplyError(f"SEARCH did not identify a unique target in {path}")
         adapted = apply_changes_only(original, patch)
         if adapted is not None:
             return "adapted", adapted
@@ -1195,7 +1202,12 @@ def smart_apply_patch(project_dir, diff_text, user_prompt, args, original_files=
             full_path = resolve_within(project_dir, file_path)
             if VERBOSE:
                 print(f"Processing file: {file_path}")
-            if '+++ /dev/null' in file_diff:
+            if is_parsed_edit_block(file_diff):
+                apply_edit_files(project_dir, [(file_path, file_diff)])
+                with success_lock:
+                    success_files.append(file_path)
+                return
+            if is_deletion_patch(file_diff):
                 if full_path.exists():
                     full_path.unlink()
                     print(f"\033[1;32mDeleted file {file_path}.\033[0m")

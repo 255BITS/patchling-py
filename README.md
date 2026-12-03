@@ -101,6 +101,19 @@ Use Patchling as an agent tool with the **OpenAI Agents SDK**, **Claude Agent SD
 
 Full signatures, error handling, and edge cases: [API Reference](https://gptdiff.255labs.xyz/api/).
 
+**Aider edit blocks.** Pass a relative path on its own line, followed by a fenced SEARCH/REPLACE block or the complete file in a code fence. Wrap paths containing spaces in backticks.
+
+    src/config.py
+    ```python
+    <<<<<<< SEARCH
+    timeout = 10
+    =======
+    timeout = 30
+    >>>>>>> REPLACE
+    ```
+
+Blocks for a file run in order. SEARCH matches whole lines exactly first, then allows a uniform indentation shift and trailing spaces or tabs. A missing or ambiguous match raises `SmartApplyError`. An empty SEARCH creates a missing or empty file. A whole-file block replaces the named file with the exact text between its fences, including its final line ending.
+
 **Pipeline example** — sequential transformations over an in-memory codebase:
 
 ```python
