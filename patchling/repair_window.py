@@ -180,8 +180,7 @@ async def arepair_with_windows(original, patch, repair, unwrap):
     steps = _repair_steps(original, patch, unwrap, False)
     reply = None
     while True:
-        # Anchor lookup and splicing may scan a large file. Only model I/O
-        # belongs on the caller's event loop.
+        # Anchor lookup and splicing may scan a large file.
         request, result = await asyncio.to_thread(_next_repair, steps, reply)
         if request is None:
             return result

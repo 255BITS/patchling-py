@@ -1098,7 +1098,7 @@ async def asmartapply(
                 return _clean_repair_reply(text, source, windowed)
 
             updated = await arepair_with_windows(original, patch, repair, strip_bad_output)
-            result[path] = _validated_rewrite(path, original, patch, updated)
+            result[path] = await asyncio.to_thread(_validated_rewrite, path, original, patch, updated)
 
         await _completion.run_concurrently(pending, rewrite, concurrency)
     return result
