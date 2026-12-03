@@ -11,12 +11,16 @@ def generate_diff(
     goal: str,
     model: str | None = None,  # PATCHLING_MODEL, else patchling.DEFAULT_MODEL ("deepseek/deepseek-v4.1-flash-1017")
     temperature: float = 1.0,
-    max_tokens: int = 32000,
+    max_tokens: int | None = None,
     api_key: str | None = None,  # Can also set via PATCHLING_LLM_API_KEY or set_env
     base_url: str | None = None,  # PATCHLING_LLM_BASE_URL, else DEFAULT_BASE_URL
     prepend: str | None = None,  # Instruction text prepended to the system prompt
     anthropic_budget_tokens: int | None = None,
     images: list[str] | None = None,  # List of image file paths encoded and sent with the prompt
+    *,
+    on_token: Callable[[str], None] | None = None,
+    on_usage: Callable[[dict[str, int]], None] | None = None,
+    call_llm: Callable[..., Any] | None = None,
 ) -> str
 ```
 **Note:** Built with the [AI Agent Toolbox](https://github.com/255BITS/ai-agent-toolbox) for reliable tool parsing across models and frameworks
@@ -28,6 +32,17 @@ def generate_diff(
 - `prepend` adds instruction text to the start of the system prompt. HTTP(S) URLs are passed through as text. For one release, a string naming an existing local file still loads its contents and emits a `DeprecationWarning`. To migrate, read the file yourself and pass its contents, for example `prepend=Path("guide.txt").read_text(encoding="utf-8")` using `pathlib.Path`.
 - `images`: Optional list of image file paths to provide additional visual context (each image is base64-encoded and included in the request)
 - Returns unified diff string sometimes compatible with smartapply
+
+Diff generation writes progress to the `patchling.core` logger at INFO level.
+OpenAI-compatible requests omit the output limit unless you set `max_tokens`.
+Anthropic requires a limit and defaults to 32,000. The built-in client retries
+HTTP 429 and 5xx up to three times, with exponential backoff starting at 1.5
+seconds. A numeric `Retry-After` header overrides the delay, up to 30 seconds.
+
+- Pass `on_token` to receive each raw text delta from an OpenAI-compatible stream. The return value is still the extracted diff. Anthropic uses a single non-streaming request.
+- `on_usage` runs once after successful generation with a dictionary containing `prompt_tokens`, `completion_tokens`, and `total_tokens`. Missing usage counts default to zero.
+- Supply `call_llm` to use your own transport. It receives the resolved `api_key`, `base_url`, `model`, `messages`, `max_tokens`, `temperature`, `budget_tokens` and, when supplied, `on_token` as keyword arguments. Return an OpenAI-compatible completion object or dictionary with `choices[0].message.content` and optional `usage`.
+- Catch `patchling.IncompleteCompletionError` when the provider reports `length` or `content_filter`, or a stream ends before a terminal choice. Previously delivered tokens may contain a partial diff. The same exception covers Anthropic's `max_tokens` and `refusal` stop reasons.
 
 **Example:**
 ```python
@@ -168,6 +183,33 @@ A `clean` patch applied directly, an `adapted` patch used deterministic recovery
 and an `llm` patch used the accepted model rewrite. A `deleted` path is omitted from
 `files`. A `failed` path keeps its original content or stays absent if it was new.
 The `error` field holds the failure message on failure and `None` on success.
+
+### transform
+
+Generate a diff, apply it to an in-memory file map, and check the candidate with a synchronous verifier.
+
+```python
+import json
+from patchling import transform
+
+def check_port(files):
+    config = json.loads(files["config.json"])
+    if config.get("port") != 8080:
+        return "Expected port 8080"
+
+result = transform({"config.json": "{}"}, "Set the port to 8080",
+                   verify=check_port, max_rounds=3)
+if result.verified:
+    print(result.files["config.json"])
+else:
+    print(result.log[-1].error)
+```
+
+The verifier receives a copy of the latest file map. Return `True` or `None` to pass. Return `False` or a diagnostic string, or raise an exception, to request another round. The next generation receives the original goal, latest failure, and current files. A refused apply (`SmartApplyError`) retries from the last applied files. Provider errors propagate.
+
+`max_rounds` defaults to 3 and must be a positive integer. `TransformResult.files` holds the last applied candidate, including on exhaustion. `verified` reports whether the check passed. Each entry in `log` contains `round` (starting at 1), `diff`, and `error` (`None` on success). The optional `generate` and `apply` dictionaries pass keyword arguments to `generate_diff` and `smartapply` respectively.
+
+From the patchling-py repository root, `python agents/fix-test-agent.py` runs pytest and asks for a fix only if tests fail. Each prompt for review shows the edits that will be written to the checkout and tested. Approved edits stay in the checkout, including when the round limit is reached.
 
 ## Building blocks
 

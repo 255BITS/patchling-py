@@ -7,6 +7,7 @@ Existing names such as ``generate_diff`` and ``smartapply`` stay in place.
 from .applydiff import apply_diff, extract_diff_blocks, parse_diff_per_file
 from .core import (
     SmartApplyDetailedResult,
+    IncompleteCompletionError,
     SmartApplyError,
     SmartApplyFileResult,
     build_environment,
@@ -25,6 +26,7 @@ from .core import (
     swallow_reasoning,
 )
 from .env import DEFAULT_BASE_URL, DEFAULT_MODEL, get_env, set_env
+from .transforms import TransformResult, TransformRound, transform
 from .relevance import (
     DEFAULT_CONCURRENCY as DEFAULT_FILTER_CONCURRENCY,
     DEFAULT_FILTER_MODEL,
@@ -68,8 +70,11 @@ __all__ = [
     "RelevanceCache",
     "RelevanceDecision",
     "SmartApplyDetailedResult",
+    "IncompleteCompletionError",
     "SmartApplyError",
     "SmartApplyFileResult",
+    "TransformResult",
+    "TransformRound",
     "apply_diff",
     "build_environment",
     "call_llm",
@@ -96,4 +101,5 @@ __all__ = [
     "strip_bad_output",
     "strip_think_tags",
     "swallow_reasoning",
+    "transform",
 ]
