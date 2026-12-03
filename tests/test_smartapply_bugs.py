@@ -284,12 +284,8 @@ def test_drifted_js_whitespace_and_semicolons_count_as_context(monkeypatch):
     assert not why, why
 
 
-def test_drifted_js_context_echo_keeps_unrelated_lines(monkeypatch):
-    """Echoing the diff's drifted route counts as context, not a foreign leak.
-
-    JS accepts this shape. Unrelated lines (the health check and listen)
-    still have to survive.
-    """
+def test_drifted_js_context_echo_is_refused(monkeypatch):
+    """Copying the diff's stale route rewrites a surviving file line."""
     case = next(c for c in CASES if c["id"] == "hard_drifted_js")
     echoed = """const express = require('express');
 const app = express();
@@ -317,11 +313,8 @@ app.listen(PORT, () => console.log(`listening on ${PORT}`));
         return echoed
 
     _force_llm(monkeypatch, respond)
-    updated = smartapply(case["diff"], dict(case["files"]))
-    text = updated["server.js"]
-    assert "uptime: process.uptime()" in text
-    assert "app.listen(PORT" in text
-    assert "404" in text
+    with pytest.raises(SmartApplyError, match="additions and deletions"):
+        smartapply(case["diff"], dict(case["files"]))
 
 
 def test_drifted_js_dropped_unrelated_lines_are_rejected(monkeypatch):
@@ -366,3 +359,28 @@ def test_sized_max_tokens_grows_with_input_and_stays_under_flat_default():
     assert large > small
     assert small < 30000
     assert large != 30000
+
+
+REWRITE_CASES = json.loads(
+    (CASES_PATH.parent / "parity" / "smartapply-rewrite.json").read_text()
+)["cases"]
+
+
+@pytest.mark.parametrize("case", REWRITE_CASES, ids=[c["id"] for c in REWRITE_CASES])
+def test_model_rewrite_parity(monkeypatch, case):
+    files = dict(case["original"])
+    calls = []
+
+    def respond(path, *args, **kwargs):
+        calls.append(path)
+        return case["modelOutput"]
+
+    _force_llm(monkeypatch, respond)
+    if case["expected"] == "SmartApplyError":
+        with pytest.raises(SmartApplyError):
+            smartapply(case["diff"], files)
+    else:
+        assert case["expected"] == "accept"
+        assert smartapply(case["diff"], files) == {"f.txt": case["modelOutput"]}
+    assert calls == ["f.txt"]
+    assert files == case["original"]
