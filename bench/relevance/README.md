@@ -52,4 +52,30 @@ LIVE_LLM=1 python bench/relevance/run.py --repo "$flask_dir" \
   --filter-model xiaomi/mimo-v2.6-flash --skip-diff --output flask-report.json
 ```
 
-On 2026-12-03 the scanner at patchling-py `037cdba` found 224 candidates, including all three labels. For a model result, record the date and both repository commits, verify one decision per candidate and an empty `score.missing_labels`, and report the failed-open count alongside precision and recall. The filter's token overhead in tokens is `tokens.filter.prompt_tokens + tokens.filter.completion_tokens`. Dividing this by `tokens.full_context_estimate` compares filter usage to an **estimated** full-tree read. A filter-only run does not measure downstream diff or apply usage.
+### Measured on 2026-12-03
+
+On Flask `182ce3dd15dfa3537391c3efaf9c3ff407d134d4` and [patchling-py `7d8231a`](https://github.com/255BITS/patchling-py/commit/7d8231a711ccdcf9fd685a5ddebb7be2be657bb5), NanoGPT returned a classification and token usage for each of the 224 scanned files. All three labels were present. The filter kept 19 files, including all three edit targets. The other 16 were false positives under the edit-based label rule. No file failed open.
+
+| Metric on this task | Result |
+| --- | ---: |
+| Recall | 3 / 3 (100%) |
+| Precision | 3 / 19 (15.8%) |
+| Classifier prompt tokens | 326,147 |
+| Classifier completion tokens, including reasoning | 15,372 |
+| Total classifier overhead | 341,519 tokens |
+| Full-tree diff prompt | 331,234 tokens |
+| Retained-files diff prompt | 36,509 tokens |
+
+The classifier alone used **1.031×** the full-tree prompt. The classifier and retained-files prompt together used 378,028 tokens, **14.1% more** than the full-tree prompt. These comparisons use provider-reported counts for the same model. We measured the two diff prompts by sending the benchmark's usual messages with a one-token output cap. The ratios exclude those two completion tokens. We did not generate or apply a patch.
+
+The run used prompt version 3, the default preview limits and a 1,024-token classifier output cap. Four files reached the preview limit. We used four concurrent requests and a fresh cache. NanoGPT rejected `reasoning_effort=low`, so all scored requests used the filter's fallback with that field omitted. Transport retries were disabled and the NanoGPT route prices were capped at $0.15 per million input tokens and $0.30 per million output tokens.
+
+[Download the decisions and usage](flask-routes-2026-12-03.json). To reproduce the scores offline, use the same Flask checkout and labels as above.
+
+```bash
+python bench/relevance/run.py --repo "$flask_dir" \
+  --task "$(jq -r .task "$labels")" --labels "$labels" \
+  --decisions bench/relevance/flask-routes-2026-12-03.json --skip-diff
+```
+
+The offline report's context sizes use the benchmark's characters-per-token estimate. The measured prompt counts are in `diff_prompt_probes` in the archived result.
