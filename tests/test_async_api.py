@@ -1,0 +1,375 @@
+"""Exercise the public coroutines with real SDK clients and in-memory HTTP."""
+import asyncio
+import json
+from pathlib import Path
+
+import httpx
+import openai
+import pytest
+
+import patchling
+from patchling import core
+
+
+pytestmark = pytest.mark.anyio
+
+
+@pytest.fixture
+def anyio_backend():
+    return "asyncio"
+
+
+def completion(content):
+    return httpx.Response(200, json={
+        "id": "mock", "model": "test", "object": "chat.completion", "created": 1,
+        "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": content}}],
+        "usage": {"prompt_tokens": 5, "completion_tokens": 1, "total_tokens": 6},
+    })
+
+
+@pytest.fixture
+def transport(monkeypatch):
+    """Inject only the HTTP transport, leaving SDK serialization and errors intact."""
+    clients = []
+
+    def install(handler):
+        def client(**opts):
+            http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+            clients.append(http)
+            return openai.AsyncOpenAI(http_client=http, **opts)
+        monkeypatch.setattr(core, "AsyncOpenAI", client)
+        return clients
+
+    yield install
+    assert all(client.is_closed for client in clients)
+
+
+@pytest.mark.parametrize("model", ["test-model", "gemini-test"])
+async def test_generate_and_apply_match_sync(model, transport, monkeypatch, fake_tiktoken, tmp_path):
+    requests = []
+    patch = (
+        "First edit:\n```diff\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-old\n+new\n```\n"
+        "Delete obsolete file:\n```diff\n--- a/obsolete\n+++ /dev/null\n@@ -1 +0,0 @@\n-gone\n```"
+    )
+
+    def respond(request):
+        assert request.extensions["timeout"]["read"] == 1.25
+        assert request.url == "https://mock.test/v1/chat/completions"
+        assert request.headers["authorization"] == "Bearer test-key"
+        requests.append(json.loads(request.content))
+        return completion(patch)
+
+    clients = transport(respond)
+    with httpx.Client(transport=httpx.MockTransport(respond)) as sync_http:
+        monkeypatch.setattr(core, "OpenAI", lambda **opts: openai.OpenAI(http_client=sync_http, **opts))
+        monkeypatch.setenv("PATCHLING_LLM_BASE_URL", "https://mock.test/v1")
+        monkeypatch.setenv("PATCHLING_LLM_API_KEY", "test-key")
+        picture = tmp_path / "diagram.png"
+        picture.write_bytes(b"image")
+        opts = dict(model=model, max_tokens=258, temperature=0.5, timeout=1.25, images=[str(picture)])
+        files = {"a": "old\n", "obsolete": "gone\n", "keep": "as is\n"}
+        environment = patchling.build_environment(files)
+        diff = await patchling.agenerate_diff(environment, "update", **opts)
+        assert diff == patchling.generate_diff(environment, "update", **opts)
+    assert len(requests) == 2
+    assert requests[0] == requests[1]
+    assert requests[0]["messages"][1]["content"][1]["image_url"]["url"].startswith("data:image/png;base64,")
+    updated = await patchling.asmartapply(diff, files)
+    assert updated == patchling.smartapply(diff, files) == {"a": "new\n", "keep": "as is\n"}
+    assert len(clients) == 1
+    assert files["a"] == "old\n" and "obsolete" in files
+
+
+# The deletion uses double quotes while the original uses single quotes.
+# The deterministic appliers hand this hunk to the model.
+FUZZY = '--- a/app.py\n+++ b/app.py\n@@ -1,2 +1,2 @@\n def f():\n-    print("old")\n+    print("new")\n'
+ORIGINAL = {"app.py": "def f():\n    print('old')\n"}
+
+
+@pytest.mark.parametrize("answer", ["<think>checking</think>\ndef f():\n    print('new')\n", ""])
+async def test_model_rewrite_uses_same_validation(transport, answer, fake_tiktoken, monkeypatch, capsys):
+    monkeypatch.setattr(core, "VERBOSE", True)
+
+    def respond(request):
+        body = json.loads(request.content)
+        assert request.extensions["timeout"]["read"] == 0.75
+        assert body["max_tokens"] == 310 and body["temperature"] == 0.0
+        assert "app.py" in body["messages"][1]["content"]
+        return completion(answer)
+
+    transport(respond)
+    opts = dict(api_key="test", max_tokens=310, timeout=0.75)
+    if answer:
+        updated = await patchling.asmartapply(FUZZY, ORIGINAL, **opts)
+        assert updated["app.py"].splitlines() == ["def f():", "    print('new')"]
+    else:
+        with pytest.raises(patchling.SmartApplyError, match="empty or drastically shorter"):
+            await patchling.asmartapply(FUZZY, ORIGINAL, **opts)
+    assert capsys.readouterr().out == ""
+    assert ORIGINAL["app.py"] == "def f():\n    print('old')\n"
+
+
+async def test_model_error_propagates(transport, fake_tiktoken):
+    transport(lambda request: httpx.Response(402, json={"error": {"message": "balance"}}))
+    with pytest.raises(openai.APIStatusError) as err:
+        await patchling.asmartapply(FUZZY, ORIGINAL, api_key="test")
+    assert err.value.status_code == 402
+
+
+async def test_filter_overlaps_requests_with_bound_and_preserves_order(transport):
+    active = peak = 0
+    overlap = asyncio.Event()
+
+    async def respond(request):
+        nonlocal active, peak
+        active += 1
+        assert request.extensions["timeout"]["read"] == 1.0
+        peak = max(peak, active)
+        if active == 2:
+            overlap.set()
+        await asyncio.wait_for(overlap.wait(), 3)
+        await asyncio.sleep(0)
+        active -= 1
+        user = json.loads(request.content)["messages"][1]["content"]
+        return completion("**no** unrelated" if "b.py" in user else "yes")
+
+    clients = transport(respond)
+    cache = patchling.RelevanceCache()
+    files = {"a.py": "x", "b.py": "y", "c.py": "z", "yarn.lock": "ignored"}
+    result = await patchling.afilter_relevant(files, "task", concurrency=2, api_key="test", cache=cache, timeout=1.0)
+    assert peak == 2 and len(clients) == 1
+    assert list(result.files) == ["a.py", "c.py"]
+    assert [d.path for d in result.decisions] == list(files)
+    assert result.billed_tokens == 18
+    # Both entry points can reuse these decisions offline without credentials.
+    for cached in (await patchling.afilter_relevant(files, "task", cache=cache),
+                   patchling.filter_relevant(files, "task", cache=cache)):
+        assert cached.files == result.files
+        assert [d.cached for d in cached.decisions] == [True, True, True, False]
+        assert cached.billed_tokens == 0
+    assert len(clients) == 1
+
+
+async def test_filter_retries_and_caches_the_effective_effort(transport):
+    attempts = []
+    sleeps = []
+    cache = patchling.RelevanceCache()
+
+    async def sleep(delay):
+        sleeps.append(delay)
+
+    def respond(request):
+        attempts.append(json.loads(request.content).get("reasoning_effort"))
+        if len(attempts) == 1:
+            return httpx.Response(503, json={"error": {"message": "unavailable"}})
+        if len(attempts) == 2:
+            return httpx.Response(400, json={"error": {"message": "unsupported reasoning_effort"}})
+        return completion("no")
+
+    transport(respond)
+    files = {"a": "body"}
+    result = await patchling.afilter_relevant(files, "task", api_key="test", cache=cache, sleep=sleep)
+    assert attempts == ["low", "low", None] and sleeps == [0.5]
+    assert result.files == {}
+    empty_effort_key = cache.make_key(result.model, "task", "body", "a", effort="")
+    assert result.decisions[0].cache_key == empty_effort_key
+    assert patchling.filter_relevant(files, "task", cache=cache).decisions[0].cached
+
+
+async def test_malformed_filter_result_fails_open_and_is_retried(transport):
+    answers = iter(["maybe", "no"])
+    transport(lambda request: completion(next(answers)))
+    opts = dict(api_key="test", cache=patchling.RelevanceCache())
+    first = await patchling.afilter_relevant({"a": "body"}, "task", **opts)
+    assert first.files == {"a": "body"} and first.decisions[0].failed_open
+    second = await patchling.afilter_relevant({"a": "body"}, "task", **opts)
+    assert not second.files and not second.decisions[0].cached
+
+
+async def test_filter_cancellation_reaches_active_requests(transport):
+    started = asyncio.Event()
+    active = 0
+    cancelled = 0
+
+    async def respond(request):
+        nonlocal active, cancelled
+        active += 1
+        if active == 2:
+            started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled += 1
+            raise
+
+    transport(respond)
+    task = asyncio.create_task(patchling.afilter_relevant(
+        {"a": "a", "b": "b", "c": "c"}, "task", api_key="test", concurrency=2,
+    ))
+    try:
+        await asyncio.wait_for(started.wait(), 3)
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert active == cancelled == 2
+
+
+async def test_native_anthropic_generation_uses_shared_format(monkeypatch, fake_tiktoken):
+    seen = []
+    async def respond(request):
+        assert str(request.url) == "https://api.anthropic.com/v1/messages"
+        assert request.headers["x-api-key"] == "test"
+        seen.append(json.loads(request.content))
+        return httpx.Response(200, json={
+            "content": [{"type": "text", "text": "```diff\nkept\n```"}],
+            "usage": {"input_tokens": 4, "output_tokens": 2},
+        })
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+    monkeypatch.setattr(core.httpx, "AsyncClient", lambda **opts: client)
+    diff = await patchling.agenerate_diff(
+        "File: a", "task", model="claude", api_key="test", base_url="https://api.anthropic.com",
+        anthropic_budget_tokens=128, max_tokens=256,
+    )
+    assert diff == "kept\n" and client.is_closed
+    assert seen[0]["thinking"] == {"budget_tokens": 128, "type": "enabled"}
+    assert seen[0]["system"] and seen[0]["messages"] == [{"role": "user", "content": "task\nFile: a"}]
+
+
+@pytest.mark.parametrize("finish_reason", ["stop", "length", None])
+async def test_stream_and_usage_require_a_complete_diff(transport, finish_reason):
+    tokens, usages = [], []
+    body = "```diff\npartial diff\n```"
+    attempts = []
+
+    def respond(request):
+        attempts.append(json.loads(request.content))
+        if len(attempts) == 1:
+            return httpx.Response(429, headers={"retry-after": "0"}, json={"error": {}})
+        events = [{"choices": [{"delta": {"content": body}, "finish_reason": None}]}]
+        if finish_reason:
+            events.append({"choices": [{"delta": {}, "finish_reason": finish_reason}]})
+        usage = {"prompt_tokens": 3, "completion_tokens": 4, "total_tokens": 7}
+        events.append({"choices": [], "usage": usage})
+        sse = "".join(f"data: {json.dumps(e)}\n\n" for e in events) + "data: [DONE]\n\n"
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, text=sse)
+
+    transport(respond)
+    opts = dict(on_token=tokens.append, on_usage=usages.append, api_key="test")
+    if finish_reason == "stop":
+        assert await patchling.agenerate_diff("files", "task", **opts) == "partial diff\n"
+        assert usages == [{"prompt_tokens": 3, "completion_tokens": 4, "total_tokens": 7}]
+    else:
+        with pytest.raises(patchling.IncompleteCompletionError):
+            await patchling.agenerate_diff("files", "task", **opts)
+        assert usages == []
+    assert tokens == [body]
+    assert len(attempts) == 2 and attempts[0] == attempts[1]
+    assert "max_tokens" not in attempts[0]
+    assert attempts[0]["stream_options"] == {"include_usage": True}
+
+
+async def test_apply_concurrency_bounds_model_rewrites(transport):
+    files = {f"{i}.py": ORIGINAL["app.py"] for i in range(5)}
+    diff = "".join(FUZZY.replace("app.py", path) for path in files)
+    overlap = asyncio.Event()
+    active = peak = 0
+
+    async def respond(request):
+        nonlocal active, peak
+        active += 1
+        peak = max(peak, active)
+        if active == 2:
+            overlap.set()
+        await asyncio.wait_for(overlap.wait(), 3)
+        await asyncio.sleep(0)
+        active -= 1
+        return completion("def f():\n    print('new')")
+
+    transport(respond)
+    updated = await patchling.asmartapply(diff, files, api_key="test", concurrency=2)
+    assert updated == dict.fromkeys(files, "def f():\n    print('new')")
+    assert peak == 2
+
+
+async def test_injected_async_generation_and_legacy_prepend(tmp_path):
+    instructions = tmp_path / "style"
+    instructions.write_text("Keep comments.", encoding="utf-8")
+
+    async def custom_model(**kwargs):
+        assert kwargs["api_key"] == "test"
+        assert kwargs["messages"][0]["content"].startswith("Keep comments.\n")
+        return {"choices": [{"message": {"content": "```diff\nx\n```"}}]}
+
+    with pytest.warns(DeprecationWarning, match="instruction text") as warning:
+        diff = await patchling.agenerate_diff("files", "goal", api_key="test", prepend=str(instructions),
+                                               call_llm=custom_model)
+    assert diff == "x\n" and warning[0].filename == __file__
+
+
+REWRITE_CASES = json.loads(
+    (Path(__file__).parent / "fixtures" / "parity" / "smartapply-rewrite.json").read_text()
+)["cases"]
+
+
+@pytest.mark.parametrize("case", REWRITE_CASES, ids=lambda case: case["id"])
+async def test_async_model_rewrites_use_the_parity_contract(case, transport, monkeypatch):
+    monkeypatch.setattr(core, "_try_local_apply", lambda *args: None)
+    calls = []
+
+    def respond(request):
+        calls.append(request)
+        return completion(case["modelOutput"])
+
+    transport(respond)
+    files = dict(case["original"])
+    if case["expected"] == "SmartApplyError":
+        with pytest.raises(patchling.SmartApplyError):
+            await patchling.asmartapply(case["diff"], files, api_key="test")
+    else:
+        updated = await patchling.asmartapply(case["diff"], files, api_key="test")
+        assert updated == {"f.txt": case["modelOutput"]}
+    assert len(calls) == 1
+    assert files == case["original"]
+
+
+@pytest.mark.parametrize("damage_padding", [False, True])
+async def test_windowed_repair_preserves_context(transport, monkeypatch, damage_padding):
+    lines = [f"property{i} = 0" for i in range(350)]
+    lines[180:182] = ["[red]", "mode = 'old'"]
+    original = "\r\n".join(lines) + "\r\n"
+    patch = '--- a/settings.ini\n+++ b/settings.ini\n@@ -3,2 +3,2 @@\n [red]\n-mode = "old"\n+mode = "new"'
+    region = "\r\n".join(lines[120:242]) + "\r\n"
+    requests = []
+    validations = []
+    validate = core.llm_output_respects_diff
+
+    def checked(old, new, diff):
+        validations.append((old, new))
+        return validate(old, new, diff)
+
+    def respond(request):
+        body = json.loads(request.content)
+        requests.append(body)
+        prompt = body["messages"][1]["content"]
+        assert f"Excerpt:\n```\n{region}\n```" in prompt
+        assert lines[0] not in prompt and lines[-1] not in prompt
+        reply = region.replace("'old'", '"new"')
+        if damage_padding:
+            reply = reply.replace("property140", "other")
+        return completion(reply.replace("\r\n", "\n"))
+
+    transport(respond)
+    monkeypatch.setattr(core, "llm_output_respects_diff", checked)
+    files = {"settings.ini": original}
+    if damage_padding:
+        with pytest.raises(patchling.SmartApplyError, match="neighborhood"):
+            await patchling.asmartapply(patch, files, api_key="test")
+    else:
+        result = await patchling.asmartapply(patch, files, api_key="test")
+        expected = original.replace("'old'", '"new"')
+        assert result == {"settings.ini": expected}
+        assert validations == [(original, expected)]
+    assert len(requests) == 1
+    assert files == {"settings.ini": original}

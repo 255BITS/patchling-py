@@ -1,5 +1,6 @@
 """Plan hunk neighborhoods against an immutable source, then assemble checked edits."""
 
+import asyncio
 import re
 from collections import defaultdict
 from dataclasses import dataclass
@@ -131,18 +132,18 @@ def _replacement(raw, win, response):
     return "".join(result)
 
 
-def repair_with_windows(original, patch, repair, unwrap, *, force_model=False):
-    """Return None for an invalid regional reply. Only unresolved locations widen."""
+def _repair_steps(original, patch, unwrap, force_model):
+    """Yield model requests, receive each reply, and return the validated splice."""
     raw = original.splitlines(keepends=True)
     windows = _plan(raw, patch)
     if not windows or (len(windows) == 1 and windows[0].left == 0 and windows[0].right == len(raw)):
-        return repair(original, patch, False)
+        return (yield original, patch, False)
     pieces = []
     cursor = 0
     for win in windows:
         region = "".join(raw[win.left:win.right])
         clean = None if force_model or len(windows) == 1 else apply_patch_to_content(region, win.hunk)
-        updated = clean if clean is not None else repair(region, win.patch, True)
+        updated = clean if clean is not None else (yield region, win.patch, True)
         edit = _replacement(raw, win, updated)
         if edit is None and clean is None:
             unwrapped = unwrap(updated, region)
@@ -155,3 +156,32 @@ def repair_with_windows(original, patch, repair, unwrap, *, force_model=False):
         cursor = win.end
     pieces.extend(raw[cursor:])
     return "".join(pieces)
+
+
+def _next_repair(steps, reply):
+    """Advance the plan to its next model request or its final file contents."""
+    try:
+        return steps.send(reply), None
+    except StopIteration as finished:
+        return None, finished.value
+
+
+def repair_with_windows(original, patch, repair, unwrap, *, force_model=False):
+    steps = _repair_steps(original, patch, unwrap, force_model)
+    reply = None
+    while True:
+        request, result = _next_repair(steps, reply)
+        if request is None:
+            return result
+        reply = repair(*request)
+
+
+async def arepair_with_windows(original, patch, repair, unwrap):
+    steps = _repair_steps(original, patch, unwrap, False)
+    reply = None
+    while True:
+        # Anchor lookup and splicing may scan a large file.
+        request, result = await asyncio.to_thread(_next_repair, steps, reply)
+        if request is None:
+            return result
+        reply = await repair(*request)

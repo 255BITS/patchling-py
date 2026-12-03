@@ -188,6 +188,27 @@ A `clean` patch applied directly, an `adapted` patch used deterministic recovery
 and an `llm` patch used the accepted model rewrite. A `deleted` path is omitted from
 `files`. A `failed` path keeps its original content or stays absent if it was new.
 The `error` field holds the failure message on failure and `None` on success.
+## Asynchronous API
+
+Use `agenerate_diff`, `asmartapply`, and `afilter_relevant` from an async
+handler. They accept the same model and configuration options and return the
+same values as their synchronous counterparts.
+
+```python
+from patchling import afilter_relevant, agenerate_diff, asmartapply, build_environment
+
+async def propose_update(files: dict[str, str], goal: str) -> dict[str, str]:
+    selected = await afilter_relevant(files, goal, concurrency=4)
+    diff = await agenerate_diff(build_environment(selected.files), goal)
+    return await asmartapply(diff, files)
+```
+
+The filter limits concurrent model requests with `concurrency` and returns
+decisions in input order. When you supply its `call_llm` or `sleep` hooks, use
+async callables. `agenerate_diff` also awaits an injected `call_llm`. Its
+`on_token` and `on_usage` callbacks are ordinary functions, so you can pass
+`list.append` to collect tokens or usage. `asmartapply` applies clean hunks locally and opens a client
+only when a hunk requires a model. It returns an updated file dictionary.
 
 ### transform
 

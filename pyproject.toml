@@ -30,6 +30,7 @@ classifiers = [
 dependencies = [
     "openai>=1.0.0",
     "requests>=2",
+    "httpx>=0.23,<1",
     "ai-agent-toolbox>=0.2.0",
 ]
 
