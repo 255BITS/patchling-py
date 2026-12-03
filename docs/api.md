@@ -213,7 +213,7 @@ Opt-in relevance filter for large directories, and the Python counterpart of the
 
 Python and the JS library use the same rules:
 
-- Prompt version `3`. The system prompt is the relevance-filter paragraph in `patchling/relevance.py` (`_SYSTEM_PROMPT`). The user message is the task (intent), one file path, an optional truncation note, and the file contents.
+- Prompt version `4`. The system prompt is the relevance-filter paragraph in `patchling/relevance.py` (`_SYSTEM_PROMPT`). The user message is the task (intent), one file path, an optional truncation note, and the file contents.
 - Every call requests `max_tokens=1024` and `reasoning_effort="low"`. A 4xx that names `reasoning_effort` is retried once without the parameter. The decision is cached under the effort that was actually sent (`low`, or empty when the retry omitted it). A later lookup tries the `low` key first, then the empty-effort key.
 - Timeouts, HTTP 5xx, and billing-reservation errors are retried with backoff, then the file fails open.
 - The cache key is the SHA-256 of length-prefixed UTF-8 fields. Each field is `<utf-8 byte length>:<bytes>` followed by a newline, in order: prompt version, model, output-token limit, effort sent, task, **file path**, mode (`full`, `truncated`, or `binary`), the preview note (empty when there is none), and the **exact body sent**. A full file whose text is `abc` does not share a key with a truncated preview that is also `abc`. Decisions are per path. Identical contents at two paths are two calls, even when the cache is off.

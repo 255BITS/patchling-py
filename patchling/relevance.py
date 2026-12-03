@@ -5,7 +5,7 @@ file, a cheap OpenAI-compatible model is asked whether the file is relevant
 to the task. Only ``yes`` files are returned for ``generate_diff`` and
 ``smartapply``.
 
-Prompt version 3. Each request uses 1024 output tokens and
+Prompt version 4. Each request uses 1024 output tokens and
 ``reasoning_effort="low"`` (one retry without that parameter on a 4xx that
 names it, or when the OpenAI client rejects the keyword). The cache key is
 the SHA-256 of length-prefixed fields: prompt version, model, token limit,
@@ -42,6 +42,8 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass, field
 from typing import Callable, Optional
 
+from .prompts import model_user_prompt
+
 # Default filter model. A pallets/flask pass reported recall 1.0 and about
 # 0.8x the token overhead of the next model tried. Those figures are UNVERIFIED.
 DEFAULT_FILTER_MODEL = "xiaomi/mimo-v2.6-flash"
@@ -56,7 +58,7 @@ REASONING_EFFORT = "low"
 DEFAULT_MAX_ATTEMPTS = 3
 DEFAULT_RETRY_BACKOFF = 0.5
 # Bump when the prompt or the yes/no contract changes so old cache rows miss.
-PROMPT_VERSION = "3"
+PROMPT_VERSION = "4"
 DEFAULT_BASE_URL = "https://nano-gpt.com/api/v1/"
 
 # Canonical skip list, shared with the JS filter. Case-insensitive.
@@ -1061,9 +1063,7 @@ def _ask(
     reasoning_effort,
 ):
     user_prompt = _build_user_prompt(task, paths, body, note)
-    user_content = user_prompt
-    if model and "gemini" in model:
-        user_content = _SYSTEM_PROMPT + "\n" + user_prompt
+    user_content = model_user_prompt(model, _SYSTEM_PROMPT, user_prompt)
     messages = [
         {"role": "system", "content": _SYSTEM_PROMPT},
         {"role": "user", "content": user_content},

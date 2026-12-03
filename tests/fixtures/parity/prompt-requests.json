@@ -1,0 +1,16 @@
+{
+  "contractSha256": "890c4d78bd69cdd63f292ec6138a5359aa87cbd417f1eefcd91114fa3020eb71",
+  "models": [
+    { "id": "gemini", "repeat": true },
+    { "id": "gemini-2.5-flash-lite", "repeat": true },
+    { "id": "google/gemini-3-pro", "repeat": true },
+    { "id": "models/gemini-2.0-flash", "repeat": true },
+    { "id": "openai/gpt-4.1-mini", "repeat": false },
+    { "id": "acme/not-gemini-flash", "repeat": false },
+    { "id": "acme/gemini-compat", "repeat": false },
+    { "id": "geminix", "repeat": false }
+  ],
+  "diffUser": "change π\nFile: a.txt\nold",
+  "applyUser": "File: a.txt\nFile contents:\n```\nold\n```\n\nDiff to apply:\n```diff\n-old\n+new\n```",
+  "filterUser": "Task:\nchange π\n\nFile path:\na.txt\n\nFile contents:\nold\n\nIs this file relevant to the task? yes/no"
+}
