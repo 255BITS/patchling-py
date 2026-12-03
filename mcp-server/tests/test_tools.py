@@ -244,3 +244,11 @@ def test_model_cannot_empty_file_containing_literal_marker(work, monkeypatch):
     with pytest.raises(ToolError, match="did not preserve"):
         call("apply_patch", diff=diff, paths=["note.txt"])
     assert (root / "note.txt").read_bytes() == b"old\n"
+
+
+def test_header_shaped_lines_inside_a_counted_hunk(work):
+    _, call = work
+    diff = ("--- a/note.txt\n+++ b/note.txt\n@@ -1 +1 @@\n--- old operand\n+++ new operand\n"
+            "--- a/list\n+++ b/list\n@@ -1 +1 @@\n-one\n+two\n")
+    result = call("apply_patch", diff=diff, files={"note.txt": "-- old operand\n", "list": "one\n"})
+    assert result["files"] == {"note.txt": "++ new operand\n", "list": "two\n"}

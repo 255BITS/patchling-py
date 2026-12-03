@@ -23,7 +23,7 @@ _METADATA = re.compile(
     r"(?:index [0-9a-f]+\.\.[0-9a-f]+(?: 100(?:644|755))?|"
     r"new file mode 100644|deleted file mode 100(?:644|755))"
 )
-_HUNK = re.compile(r"@@(?: -\d+(?:,\d+)? \+\d+(?:,\d+)? @@(?: .*)?)?\Z")
+_HUNK = re.compile(r"@@(?: -(\d+)(?:,(\d+))? \+\d+(?:,(\d+))? @@(?: .*)?)?\Z")
 
 
 @dataclass
@@ -78,17 +78,24 @@ def parse(diff, scope):
         start = i
         if i >= len(lines) or not _HUNK.fullmatch(lines[i]):
             raise ValueError(f"Expected a unified diff hunk for {path!r}")
+        old_remaining = new_remaining = 0
         while i < len(lines):
             line = lines[i]
-            if line.startswith(("diff --git ", "a/")) or (
-                line.startswith("--- ") and i + 1 < len(lines) and lines[i + 1].startswith("+++ ")
-            ):
+            if not line or line.startswith(("diff --git ", "a/")):
                 break
-            if not line:
+            if (line.startswith("--- ") and i + 1 < len(lines) and lines[i + 1].startswith("+++ ")
+                    and not (old_remaining > 0 and new_remaining > 0)):
                 break
-            if not (
-                _HUNK.fullmatch(line) or line[0] in " +-" or line == "\\ No newline at end of file"
-            ):
+            header = _HUNK.fullmatch(line)
+            if header:
+                old_remaining = int(header[2] or 1) if header[1] else 0
+                new_remaining = int(header[3] or 1) if header[1] else 0
+            elif line[0] in " +-":
+                if line[0] in " -":
+                    old_remaining -= 1
+                if line[0] in " +":
+                    new_remaining -= 1
+            elif line != "\\ No newline at end of file":
                 raise ValueError(f"Unsupported diff line for {path!r}")
             i += 1
         body = "\n".join(lines[start:i]) + "\n"
