@@ -1,3 +1,4 @@
 include .bumpversion.cfg
 include CHANGELOG.md
 include CACHE_PROTOCOL.md
+recursive-include examples/integrations *.py *.md
