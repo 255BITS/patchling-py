@@ -373,3 +373,17 @@ async def test_windowed_repair_preserves_context(transport, monkeypatch, damage_
         assert validations == [(original, expected)]
     assert len(requests) == 1
     assert files == {"settings.ini": original}
+
+
+@pytest.mark.parametrize("reason", ["length", "content_filter"])
+async def test_incomplete_model_repair_preserves_original(transport, fake_tiktoken, reason):
+    def respond(request):
+        body = completion("def f():\n    print('new')\n").json()
+        body["choices"][0]["finish_reason"] = reason
+        return httpx.Response(200, json=body)
+
+    transport(respond)
+    files = ORIGINAL.copy()
+    with pytest.raises(patchling.IncompleteCompletionError, match=reason):
+        await patchling.asmartapply(FUZZY, files, api_key="test")
+    assert files == ORIGINAL

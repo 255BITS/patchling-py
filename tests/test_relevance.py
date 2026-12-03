@@ -1964,3 +1964,38 @@ def test_vendored_relevance_fixture_matches_library():
     assert list(DEFAULT_SKIP_PATTERNS) == list(ignore["patterns"])
     for example in ignore["examples"]:
         assert path_is_skipped(example["path"], ignore["patterns"]) is example["ignored"], example
+
+
+@pytest.mark.parametrize("as_dict", [False, True])
+def test_incomplete_negative_is_kept_and_rechecked(as_dict):
+    reasons = iter(["content_filter", "stop"])
+
+    def complete(**kwargs):
+        reason = next(reasons)
+        if as_dict:
+            return {"choices": [{"message": {"content": "no"}, "finish_reason": reason}]}
+        from types import SimpleNamespace
+        return SimpleNamespace(choices=[SimpleNamespace(message=_Message("no"), finish_reason=reason)])
+
+    files = {"a.py": "text"}
+    opts = dict(api_key="test", cache=RelevanceCache(), call_llm=complete)
+    first = filter_relevant(files, "task", **opts)
+    assert first.files == files and first.errors
+    assert filter_relevant(files, "task", **opts).files == {}
+
+
+def test_overload_retry_preserves_the_provider_accepted_options():
+    attempts = []
+
+    def complete(reasoning_effort=None, **kwargs):
+        attempts.append(reasoning_effort)
+        if reasoning_effort:
+            raise ValueError("400 unsupported reasoning_effort")
+        if len(attempts) == 2:
+            raise TimeoutError("temporarily overloaded")
+        return _Response("yes")
+
+    result = filter_relevant({"a.py": "text"}, "task", api_key="test", call_llm=complete,
+                             sleep=lambda _: None, max_attempts=2)
+    assert not result.errors
+    assert attempts == ["low", None, None]

@@ -323,7 +323,7 @@ def _anthropic_response(response_data):
     if 'error' in response_data:
         raise RuntimeError(f"Error from Anthropic API: {response_data['error']}")
     stop_reason = response_data.get("stop_reason")
-    if stop_reason in ("max_tokens", "refusal"):
+    if stop_reason in ("max_tokens", "model_context_window_exceeded", "pause_turn", "refusal"):
         raise IncompleteCompletionError(f"LLM completion was incomplete (stop_reason: {stop_reason}).")
 
     # Get content from the response
@@ -331,9 +331,9 @@ def _anthropic_response(response_data):
     text_items = [item["text"] for item in response_data["content"] if item["type"] == "text"]
     if not text_items:
         raise ValueError("No 'text' type found in response content")
-    text_content = text_items[0]
+    text_content = "".join(text_items)
     if thinking_items:
-        wrapped_thinking = f"<think>{thinking_items[0]}</think>"
+        wrapped_thinking = f"<think>{''.join(thinking_items)}</think>"
         message_content = wrapped_thinking + "\n" + text_content
     else:
         message_content = text_content
@@ -1330,7 +1330,9 @@ Diff to apply:
 
 
 def _apply_response(response, file_path, start_time):
-    full_response = response.choices[0].message.content
+    choice = response.choices[0]
+    _completion.check_finish_reason(_completion.field(choice, "finish_reason"))
+    full_response = choice.message.content
     if full_response is None:
         raise SmartApplyError(f"LLM returned no content while applying {file_path}")
     elapsed = time.time() - start_time

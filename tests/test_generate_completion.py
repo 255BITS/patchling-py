@@ -227,3 +227,40 @@ def test_anthropic_required_limit_retry_and_truncation(monkeypatch, capsys):
     assert [r["max_tokens"] for r in requests_seen] == [32000, 32000]
     assert delays == [1.5]
     assert capsys.readouterr().out == ""
+
+
+def test_anthropic_text_blocks_and_terminal_reason():
+    payload = {"content": [{"type": "text", "text": "first\n"}, {"type": "text", "text": "second"}],
+               "usage": {"input_tokens": 1, "output_tokens": 2}, "stop_reason": "end_turn"}
+    assert core._anthropic_response(payload).choices[0].message.content == "first\nsecond"
+    for reason in ("model_context_window_exceeded", "pause_turn"):
+        with pytest.raises(IncompleteCompletionError, match=reason):
+            core._anthropic_response({**payload, "stop_reason": reason})
+
+
+def test_late_stream_content_after_a_finished_choice_is_rejected(endpoint):
+    options, responses, seen = endpoint
+    chunks = [{"choices": [{"delta": {"content": "final"}, "finish_reason": "stop"}]},
+              {"choices": [{"delta": {"content": "late"}}]}]
+    data = "".join(f"data: {json.dumps(chunk)}\n\n" for chunk in chunks) + "data: [DONE]\n\n"
+    responses.append((200, data, {}))
+    tokens = []
+    with pytest.raises(IncompleteCompletionError):
+        generate_diff("files", "edit", on_token=tokens.append, **options)
+    assert tokens == ["final"]
+    assert len(seen) == 1
+
+
+@pytest.mark.parametrize("reason", ["length", "content_filter"])
+def test_detailed_repair_records_incomplete_response_without_writing(endpoint, fake_tiktoken, reason):
+    options, responses, seen = endpoint
+    original = {"app.py": "def f():\n    print('old')\n"}
+    diff = '--- a/app.py\n+++ b/app.py\n@@ -1,2 +1,2 @@\n def f():\n-    print("old")\n+    print("new")\n'
+    payload = answer(reason)
+    payload["choices"][0]["message"]["content"] = "def f():\n    print('new')\n"
+    responses.append((200, payload, {}))
+    result = core.smartapply_detailed(diff, original, **options)
+    assert result.files == original
+    assert result.results[0].status == "failed"
+    assert reason in result.results[0].error
+    assert len(seen) == 1

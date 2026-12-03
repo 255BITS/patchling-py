@@ -46,10 +46,12 @@ class _StreamCompletion:
         if not chunk.choices:
             return
         choice = chunk.choices[0]
+        text = getattr(choice.delta, "content", None)
+        if self.finish_reason is not None and text:
+            raise IncompleteCompletionError("Received content after the final choice.")
         if choice.finish_reason is not None:
             check_finish_reason(choice.finish_reason)
             self.finish_reason = choice.finish_reason
-        text = getattr(choice.delta, "content", None)
         if text:
             self.parts.append(text)
             on_token(text)
