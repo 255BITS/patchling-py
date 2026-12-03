@@ -1,6 +1,9 @@
-"""Library smartapply diagnostics use the Python logger."""
+"""smartapply is quiet by default; the diff echo is verbose-only.
 
-import logging
+Library callers (and their test suites) should not get the whole diff on
+stdout for every call. patchling.core.VERBOSE, set by the CLI's --verbose,
+turns the echo back on. No network: the LLM step is mocked.
+"""
 import patchling.core as core
 from patchling.core import smartapply
 
@@ -55,11 +58,10 @@ def test_smartapply_model_path_prints_nothing_by_default(monkeypatch, capsys):
     assert captured.err == ""
 
 
-def test_smartapply_logs_the_diff_at_debug_level(monkeypatch, capsys, caplog):
+def test_smartapply_echoes_the_diff_when_verbose(monkeypatch, capsys):
     monkeypatch.setattr(core, "VERBOSE", True)
-    with caplog.at_level(logging.DEBUG, logger="patchling.core"):
-        result = smartapply(CLEAN_DIFF, dict(CLEAN_FILES))
+    result = smartapply(CLEAN_DIFF, dict(CLEAN_FILES))
     assert result["a.py"] == "def f():\n    return 2\n"
-    assert capsys.readouterr().out == ""
+    out = capsys.readouterr().out
     rule = "-" * 40
-    assert caplog.messages == [f"{rule}\nSMARTAPPLY\n{CLEAN_DIFF}\n{rule}"]
+    assert out == f"{rule}\nSMARTAPPLY\n{CLEAN_DIFF}\n{rule}\n"

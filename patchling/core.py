@@ -32,7 +32,6 @@ import warnings
 from openai import OpenAI
 import requests
 from ai_agent_toolbox import Toolbox, XMLParser
-from ._diagnostics import cli_diagnostics, diagnostic_logger
 from . import _completion
 from ._completion import IncompleteCompletionError
 from .editblocks import is_parsed_edit_block, read_edit_blocks
@@ -84,8 +83,7 @@ def create_think_toolbox():
     toolbox = Toolbox()
     
     def think(content: str):
-        log = diagnostic_logger(logger)
-        log.log(logging.DEBUG if log is logger else logging.INFO, "Swallowed thoughts %s", content)
+        print("Swallowed thoughts", content)
 
     toolbox.add_tool(
         name="think",
@@ -188,9 +186,8 @@ def load_project_files(project_dir: str | Path, cwd: str | Path) -> list[tuple[s
         List of (absolute_path, file_content) tuples
     
     Note:
-        Reports skipped files via logging
+        Prints skipped files to stdout for visibility
     """
-    log = diagnostic_logger(logger)
     ignore_paths = [Path(cwd) / ".gitignore", Path(cwd) / ".gptignore"]
     gitignore_patterns = [".gitignore", "diff.patch", "prompt.txt", ".*", ".gptignore", "*.pdf", "*.docx", ".git", "*.orig", "*.rej", "*.diff"]
 
@@ -205,14 +202,14 @@ def load_project_files(project_dir: str | Path, cwd: str | Path) -> list[tuple[s
             try:
                 with open(file, 'r') as f:
                     content = f.read()
-                log.debug("%s", file)
+                if VERBOSE:
+                    print(file)
                 project_files.append((file, content))
             except UnicodeDecodeError:
-                log.info("Skipping file %s due to UnicodeDecodeError", file)
+                print(f"Skipping file {file} due to UnicodeDecodeError")
                 continue
 
-    if log is not logger:
-        log.info("")  # CLI separator after each directory scan
+    print("")
     return project_files
 
 def load_prepend_file(file):
@@ -871,7 +868,12 @@ def _run_smartapply(
     parsed_diffs = parse_diff_per_file(diff_text)
     if not parsed_diffs and read_edit_blocks(diff_text) is not None:
         raise SmartApplyError("incomplete or unlabelled edit block")
-    logger.debug("%s\nSMARTAPPLY\n%s\n%s", "-" * 40, diff_text, "-" * 40)
+    # Library calls stay quiet; the diff echo is debug output for --verbose.
+    if VERBOSE:
+        print("-" * 40)
+        print("SMARTAPPLY")
+        print(diff_text)
+        print("-" * 40)
 
     # Copy so a failure cannot hand back a half-mutated caller dict, and so
     # the input is left alone as the docstring promises.
@@ -1030,8 +1032,7 @@ def call_llm_for_apply_with_think_tool_available(
     )
     full_response, reasoning = swallow_reasoning(full_response)
     if reasoning and len(reasoning) > 0:
-        log = diagnostic_logger(logger)
-        log.log(logging.DEBUG if log is logger else logging.INFO, "Swallowed reasoning %s", reasoning)
+        print("Swallowed reasoning", reasoning)
     notool_response = ""
     events = parser.parse(full_response)
     is_in_tool = False
@@ -1130,11 +1131,11 @@ Diff to apply:
     elapsed = time.time() - start_time
     minutes, seconds = divmod(int(elapsed), 60)
     time_str = f"{minutes}m {seconds}s" if minutes else f"{seconds}s"
-    log = diagnostic_logger(logger)
-    if log.isEnabledFor(logging.DEBUG):
-        log.debug("Smartapply time: %s\n%s", time_str, "-" * 40)
+    if VERBOSE:
+        print(f"Smartapply time: {time_str}")
+        print("-" * 40)
     else:
-        log.info("Smartapply completed in %s", time_str)
+        print(f"Smartapply completed in {time_str}")
     return full_response
 
 def build_environment_from_filelist(file_list, cwd):
@@ -1147,10 +1148,10 @@ def build_environment_from_filelist(file_list, cwd):
                 content = f.read()
             files_dict[relative_path] = content
         except UnicodeDecodeError:
-            logger.info("Skipping file %s due to UnicodeDecodeError", file_path)
+            print(f"Skipping file {file_path} due to UnicodeDecodeError")
             continue
         except IOError as e:
-            logger.info("Error reading %s: %s", file_path, e)
+            print(f"Error reading {file_path}: {e}")
             continue
     return build_environment(files_dict)
 
@@ -1257,12 +1258,11 @@ def smart_apply_patch(project_dir, diff_text, user_prompt, args, original_files=
                 base_url = resolve_base_url(None)
 
             print(f"Running smartapply in parallel for '{file_path}' using model '{green}{model}{reset}' from '{blue}{domain_for_url(base_url)}{reset}'...")
-            with cli_diagnostics(getattr(args, "verbose", False)):
-                updated_content = call_llm_for_apply_with_think_tool_available(
-                    file_path, original_content, file_diff, model,
-                    api_key=api_key, base_url=base_url,
-                    extra_prompt=f"This changeset is from the following instructions:\n{user_prompt}",
-                    max_tokens=args.max_tokens)
+            updated_content = call_llm_for_apply_with_think_tool_available(
+                file_path, original_content, file_diff, model,
+                api_key=api_key, base_url=base_url,
+                extra_prompt=f"This changeset is from the following instructions:\n{user_prompt}",
+                max_tokens=args.max_tokens)
             if updated_content.strip() == "":
                 raise SmartApplyError("refusing to write an empty model response")
             full_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1321,7 +1321,7 @@ def save_files(files_dict: dict[str, str], target_directory: str | Path) -> None
         # Write the file content.
         with full_path.open('w', encoding='utf-8') as f:
             f.write(content)
-        logger.info("Saved: %s", full_path)
+        print(f"Saved: {full_path}")
 
 def _apply_relevance_filter(project_files, task, args):
     """Keep only files the relevance filter marks yes.
@@ -1403,18 +1403,17 @@ def main():
         print(f"\033[1;31mError loading image: {e}\033[0m")
         sys.exit(1)
 
-    with cli_diagnostics(args.verbose):
-        # Load project files, defaulting to current working directory if no additional paths are specified
-        if not args.files:
-            project_files = load_project_files(project_dir, project_dir)
-        else:
-            project_files = []
-            for additional_path in args.files:
-                if os.path.isfile(additional_path):
-                    with open(additional_path, 'r') as f:
-                        project_files.append((additional_path, f.read()))
-                elif os.path.isdir(additional_path):
-                    project_files.extend(load_project_files(additional_path, project_dir))
+    # Load project files, defaulting to current working directory if no additional paths are specified
+    if not args.files:
+        project_files = load_project_files(project_dir, project_dir)
+    else:
+        project_files = []
+        for additional_path in args.files:
+            if os.path.isfile(additional_path):
+                with open(additional_path, 'r') as f:
+                    project_files.append((additional_path, f.read()))
+            elif os.path.isdir(additional_path):
+                project_files.extend(load_project_files(additional_path, project_dir))
 
     # Keep every loaded file. The filter narrows only the prompt; --apply
     # still patches the full original map, including files left out of the diff prompt.
@@ -1516,17 +1515,19 @@ def main():
                 print("Request canceled")
                 sys.exit(0)
         generate_max_tokens = args.max_tokens if args.max_tokens is not None else 30000
-        with cli_diagnostics(args.verbose) as cli_logger:
-            full_text, diff_text, prompt_tokens, completion_tokens, total_tokens = call_llm_for_diff(
-                system_prompt, user_prompt, files_content, args.model,
-                temperature=args.temperature,
-                api_key=resolve_api_key(None),
-                base_url=resolve_base_url(None),
-                max_tokens=generate_max_tokens,
-                budget_tokens=args.anthropic_budget_tokens,
-                images=encoded_images,
-                _cli_logger=cli_logger,
-            )
+        # A private logger preserves CLI stdout without changing application logging.
+        cli_logger = logging.Logger("patchling.cli", logging.DEBUG if args.verbose else logging.INFO)
+        cli_logger.addHandler(logging.StreamHandler(sys.stdout))
+        full_text, diff_text, prompt_tokens, completion_tokens, total_tokens = call_llm_for_diff(
+            system_prompt, user_prompt, files_content, args.model,
+            temperature=args.temperature,
+            api_key=resolve_api_key(None),
+            base_url=resolve_base_url(None),
+            max_tokens=generate_max_tokens,
+            budget_tokens=args.anthropic_budget_tokens,
+            images=encoded_images,
+            _cli_logger=cli_logger,
+        )
 
     exit_status = 0
     if(diff_text.strip() == ""):
