@@ -203,6 +203,33 @@ decisions in input order. When you supply its `call_llm` or `sleep` hooks, use
 async callables. `asmartapply` applies clean hunks locally and opens a client
 only when a hunk requires a model. It returns an updated file dictionary.
 
+### transform
+
+Generate a diff, apply it to an in-memory file map, and check the candidate with a synchronous verifier.
+
+```python
+import json
+from patchling import transform
+
+def check_port(files):
+    config = json.loads(files["config.json"])
+    if config.get("port") != 8080:
+        return "Expected port 8080"
+
+result = transform({"config.json": "{}"}, "Set the port to 8080",
+                   verify=check_port, max_rounds=3)
+if result.verified:
+    print(result.files["config.json"])
+else:
+    print(result.log[-1].error)
+```
+
+The verifier receives a copy of the latest file map. Return `True` or `None` to pass. Return `False` or a diagnostic string, or raise an exception, to request another round. The next generation receives the original goal, latest failure, and current files. A refused apply (`SmartApplyError`) retries from the last applied files. Provider errors propagate.
+
+`max_rounds` defaults to 3 and must be a positive integer. `TransformResult.files` holds the last applied candidate, including on exhaustion. `verified` reports whether the check passed. Each entry in `log` contains `round` (starting at 1), `diff`, and `error` (`None` on success). The optional `generate` and `apply` dictionaries pass keyword arguments to `generate_diff` and `smartapply` respectively.
+
+From the patchling-py repository root, `python agents/fix-test-agent.py` runs pytest and asks for a fix only if tests fail. Each prompt for review shows the edits that will be written to the checkout and tested. Approved edits stay in the checkout, including when the round limit is reached.
+
 ## Building blocks
 
 These match the JavaScript package (`255BITS/patchling`) in snake_case. Existing names such as `generate_diff` and `smartapply` are unchanged.
@@ -268,7 +295,7 @@ Opt-in relevance filter for large directories, and the Python counterpart of the
 
 Python and the JS library use the same rules:
 
-- Prompt version `3`. The system prompt is the relevance-filter paragraph in `patchling/relevance.py` (`_SYSTEM_PROMPT`). The user message is the task (intent), one file path, an optional truncation note, and the file contents.
+- Prompt version `4`. The system prompt is the relevance-filter paragraph in `patchling/relevance.py` (`_SYSTEM_PROMPT`). The user message is the task (intent), one file path, an optional truncation note, and the file contents.
 - Every call requests `max_tokens=1024` and `reasoning_effort="low"`. A 4xx that names `reasoning_effort` is retried once without the parameter. The decision is cached under the effort that was actually sent (`low`, or empty when the retry omitted it). A later lookup tries the `low` key first, then the empty-effort key.
 - Timeouts, HTTP 5xx, and billing-reservation errors are retried with backoff, then the file fails open.
 - The cache key is the SHA-256 of length-prefixed UTF-8 fields. Each field is `<utf-8 byte length>:<bytes>` followed by a newline, in order: prompt version, model, output-token limit, effort sent, task, **file path**, mode (`full`, `truncated`, or `binary`), the preview note (empty when there is none), and the **exact body sent**. A full file whose text is `abc` does not share a key with a truncated preview that is also `abc`. Decisions are per path. Identical contents at two paths are two calls, even when the cache is off.

@@ -48,6 +48,7 @@ from .applydiff import (
     llm_output_respects_diff,
     output_collapsed,
 )
+from .prompts import APPLY_REMINDER, APPLY_SYSTEM_PROMPT, DIFF_TOOL_PROMPT, model_user_prompt
 from .env import DEFAULT_BASE_URL, DEFAULT_MODEL, get_env
 from .relevance import count_tokens
 
@@ -72,17 +73,7 @@ def create_diff_toolbox():
                 "description": "Complete diff."
             }
         },
-        description="""Save the calculated diff as used in 'git apply'. Should include the file and line number. For example:
-a/file.py b/file.py
---- a/file.py
-+++ b/file.py
-@@ -1,2 +1,2 @@
--def old():
-+def new():
-
--
-You must include the '--- file' and/or '+++ file' part of the diff. File modifications should include both.
-"""
+        description=DIFF_TOOL_PROMPT,
     )
     return toolbox
 
@@ -554,22 +545,8 @@ def _diff_request(system_prompt, user_prompt, files_content, model, base_url, im
     log = _cli_logger or logger
     green, blue, reset = ("\033[92m", "\033[94m", "\033[0m") if _cli_logger else ("", "", "")
 
-    tool_prompt="""Save the calculated diff as used in 'git apply'. Should include the file and line number. For example:
-```diff
-a/file.py b/file.py
---- a/file.py
-+++ b/file.py
-@@ -1,2 +1,2 @@
--def old():
-+def new():
-```
-
-You must include the '--- file' and/or '+++ file' part of the diff. File modifications should include both.
-"""
-    system_prompt += "\n" + tool_prompt
-
-    if 'gemini' in model:
-        user_prompt = system_prompt + "\n" + user_prompt
+    system_prompt += "\n" + DIFF_TOOL_PROMPT
+    user_prompt = model_user_prompt(model, system_prompt, user_prompt)
 
     user_content = user_prompt + "\n" + files_content
     if images:
@@ -1224,14 +1201,6 @@ def call_llm_for_apply(
 
 
 def _apply_request(file_path, original_content, file_diff, model, extra_prompt, max_tokens):
-    system_prompt = """Please apply the diff to this file. Return the result in a block. Write the entire file.
-
-1. Carefully apply all changes from the diff
-2. Preserve surrounding context that isn't changed
-3. Only return the final file content, do not add any additional markup and do not add a code block
-4. You must return the entire file. It overwrites the existing file.
-5. Only lines introduced by '+' or removed by '-' may differ from the current file. Keep every other line exactly, including the first line and lines the diff never mentions.
-6. Context lines are hints for where to apply the change. If a context line does not exactly match the file, keep the file's line. Do not copy mismatched context into the file and do not delete lines that are not removed by a '-' line."""
     user_prompt = f"""File: {file_path}
 File contents:
 ```
@@ -1241,14 +1210,14 @@ File contents:
 Diff to apply:
 ```diff
 {file_diff}
-```"""
+```
+
+{APPLY_REMINDER}"""
     if extra_prompt:
         user_prompt += f"\n\n{extra_prompt}"
-    if 'gemini' in model:
-        user_prompt = system_prompt+"\n"+user_prompt
     messages = [
-        {"role": "system", "content": system_prompt},
-        {"role": "user", "content": user_prompt},
+        {"role": "system", "content": APPLY_SYSTEM_PROMPT},
+        {"role": "user", "content": model_user_prompt(model, APPLY_SYSTEM_PROMPT, user_prompt)},
     ]
     if max_tokens is None:
         max_tokens = sized_max_tokens(original_content, file_diff)

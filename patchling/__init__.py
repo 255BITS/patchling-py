@@ -28,6 +28,7 @@ from .core import (
     swallow_reasoning,
 )
 from .env import DEFAULT_BASE_URL, DEFAULT_MODEL, get_env, set_env
+from .transforms import TransformResult, TransformRound, transform
 from .relevance import (
     DEFAULT_CONCURRENCY as DEFAULT_FILTER_CONCURRENCY,
     DEFAULT_FILTER_MODEL,
@@ -78,6 +79,8 @@ __all__ = [
     "afilter_relevant",
     "agenerate_diff",
     "asmartapply",
+    "TransformResult",
+    "TransformRound",
     "apply_diff",
     "build_environment",
     "call_llm",
@@ -104,4 +107,5 @@ __all__ = [
     "strip_bad_output",
     "strip_think_tags",
     "swallow_reasoning",
+    "transform",
 ]
