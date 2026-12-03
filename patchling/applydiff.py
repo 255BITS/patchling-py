@@ -20,6 +20,14 @@ from .editblocks import apply_edit_blocks, is_parsed_edit_block, read_edit_block
 _LINE_BREAK = re.compile(r"\r\n|\r|\n")
 
 
+def _split_lines(text):
+    """Split CR, LF and CRLF only, as splitLines does in JS."""
+    parts = _LINE_BREAK.split(text)
+    if parts[-1] == "":
+        parts.pop()
+    return parts
+
+
 def extract_diff_blocks(text: str | None) -> list[str]:
     """Extract the bodies of all ```diff fenced code blocks from text.
 
@@ -72,6 +80,9 @@ def _prefer_fenced_diff_blocks(diff_text):
     already ends in a newline, so adjacent blocks stay separated by a blank
     line and remain valid unified diffs.
     """
+    # A raw patch can contain a Markdown diff fence as ordinary hunk context.
+    if re.match(r"^(?:diff --git |a/|---?\s|@@|\*\*\* Begin Patch)", diff_text.lstrip()):
+        return diff_text
     blocks = extract_diff_blocks(diff_text)
     if not blocks:
         return diff_text
@@ -358,7 +369,7 @@ def parse_diff_per_file(diff_text: str) -> list[tuple[str, str]]:
 
     # Special case: handle LLM-style patch delimiters
     if "*** Begin Patch" in diff_text:
-        lines = diff_text.splitlines()
+        lines = _split_lines(diff_text)
         diffs = []
         current_lines = []
         current_file = None
@@ -381,7 +392,7 @@ def parse_diff_per_file(diff_text: str) -> list[tuple[str, str]]:
         return dedup_diffs(diffs)
 
     header_re = re.compile(r'^(?:diff --git\s+)?(a/[^ ]+)\s+(b/[^ ]+)\s*$', re.MULTILINE)
-    lines = diff_text.splitlines()
+    lines = _split_lines(diff_text)
 
     # Check if any header line exists.
     if not any(header_re.match(line) for line in lines):
@@ -553,7 +564,27 @@ def _apply_ident_map(text, mapping):
     return _IDENT_RE.sub(repl, text)
 
 
-def _ident_map_for_lines(lines, contexts, start=0, end=None):
+# ECMAScript whitespace. The rename threshold in the JS runtime is measured
+# over UTF-16 code units, including both units of each astral character.
+_JS_SPACE = re.compile(r"[\t-\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+")
+
+
+def _rename_anchor_score(diff_line, file_line):
+    left = _JS_SPACE.sub("", diff_line).rstrip(";")
+    right = _JS_SPACE.sub("", file_line).rstrip(";")
+    if left == right:
+        return 1.0
+    # An unsigned-short view compares one UTF-16 unit at a time.
+    left = memoryview(left.encode("utf-16-le", "surrogatepass")).cast("H")
+    right = memoryview(right.encode("utf-16-le", "surrogatepass")).cast("H")
+    if min(len(left), len(right)) < 4:
+        return 0.0
+    return difflib.SequenceMatcher(None, left, right, autojunk=False).ratio()
+
+
+def _ident_map_for_lines(
+    lines, contexts, start=0, end=None, *, score_line=_context_anchor_score, conflicts=None
+):
     """Map drifted diff identifiers onto the names the file actually uses.
 
     A context line pairs with a file line only when they are the best match
@@ -566,14 +597,15 @@ def _ident_map_for_lines(lines, contexts, start=0, end=None):
     start = max(0, start)
     end = min(len(lines), end)
     mapping = {}
-    conflicts = set()
+    if conflicts is None:
+        conflicts = set()
     for text in contexts:
         if _is_ellipsis(text):
             continue
         best_i = None
         best_s = _IDENT_PAIR_MIN
         for i in range(start, end):
-            score = _context_anchor_score(text, lines[i])
+            score = score_line(text, lines[i])
             if score > best_s:
                 best_s = score
                 best_i = i
@@ -633,7 +665,7 @@ def _parse_hunks_detailed(patch, strict_headers):
     carries no usable numbers). Returns None when the patch cannot be
     parsed, or `_AMBIGUOUS` for a doubled '+' line.
     """
-    lines = patch.splitlines()
+    lines = _split_lines(patch)
     hunks = []
     i = 0
     while i < len(lines):
@@ -672,9 +704,10 @@ def _parse_hunks_detailed(patch, strict_headers):
                 return _AMBIGUOUS
             ops.append([kind, text, False])
             i += 1
-        if ops:
+        if ops or strict_headers:
             hunks.append((hint, ops, new_count))
-    if not hunks:
+    # A parsed file header without text hunks is a clean content no-op in JS.
+    if not hunks and not (strict_headers and re.match(r"^(?:diff --git |a/|---?\s)", patch)):
         return None
     return hunks
 
@@ -735,10 +768,10 @@ def apply_patch_to_content(original_content: str | None, patch: str) -> str | No
     if edits is not None:
         return apply_edit_blocks(original_content, edits)
     parsed = _parse_hunks_detailed(patch, strict_headers=True)
-    if not parsed or parsed is _AMBIGUOUS:
+    if parsed is None or parsed is _AMBIGUOUS:
         return None
 
-    lines = original_content.splitlines()
+    lines = _split_lines(original_content)
     # Whether the assembled output ends without a trailing newline is a
     # property of the last line emitted, mirroring applyPatchToFile in the
     # JS sibling: true when that line carries a "\ No newline" marker, or
@@ -808,187 +841,280 @@ def apply_patch_to_content(original_content: str | None, patch: str) -> str | No
     return content
 
 
-_MAX_DEL_CANDIDATES = 32
+def _shift_indent(text, delta):
+    if delta >= 0:
+        return " " * delta + text
+    return text[-delta:] if text.startswith(" " * -delta) else None
 
 
-def _del_assignments(lines, del_texts, min_pos):
-    """Increasing index tuples locating each deletion line, or None if too many."""
-    found = []
-
-    def rec(di, start, acc):
-        if len(found) > _MAX_DEL_CANDIDATES:
-            return
-        if di == len(del_texts):
-            found.append(tuple(acc))
-            return
-        text = del_texts[di]
-        for j in range(start, len(lines)):
-            if _same_trivial(lines[j], text):
-                acc.append(j)
-                rec(di + 1, j + 1, acc)
-                acc.pop()
-                if len(found) > _MAX_DEL_CANDIDATES:
-                    return
-
-    rec(0, min_pos, [])
-    if not found or len(found) > _MAX_DEL_CANDIDATES:
-        return None
-    return found
-
-
-def _score_assignment(lines, ops, assignment, min_pos):
-    """Prefer the deletion site whose real context lines also match.
-
-    Ellipsis markers and context that is simply wrong do not add or subtract.
-    They must not be written into the file; they only fail to confirm a site.
-    """
-    score = 0
-    pos = min_pos
-    di = 0
-    del_indexes = list(assignment)
-    for kind, text in ops:
-        if kind == "del":
-            pos = del_indexes[di] + 1
-            di += 1
-            score += 1
-            continue
-        if kind != "context" or _is_ellipsis(text):
-            continue
-        bound = del_indexes[di] if di < len(del_indexes) else len(lines)
-        for j in range(pos, bound):
-            if _same_trivial(lines[j], text):
-                score += 5
-                pos = j + 1
-                break
-    return score
-
-
-def _replacement_for_assignment(lines, ops, assignment):
-    """File span covering the deletion lines, with only +/- lines changed.
-
-    '+' lines are adapted when drifted context reveals a rename
-    (`user_id` in the diff, `uid` in the file). Context text itself is
-    never written over the file.
-    """
-    contexts = [text for kind, text in ops if kind == "context"]
-    window = 40
-    mapping = _ident_map_for_lines(
-        lines,
-        contexts,
-        assignment[0] - window,
-        assignment[-1] + 1 + window,
-    )
-    span_start = assignment[0]
-    span_end = assignment[-1] + 1
-    out = []
-    pos = span_start
-    di = 0
+def _indent_deltas(lines, ops):
+    """Try literal text first, then uniform leading-space shifts in JS order."""
+    indents = defaultdict(dict)
+    for line in lines:
+        body = line.lstrip(" \t")
+        indents[body][line[:len(line) - len(body)]] = None
+    deltas = {0: None}
     for kind, text in ops:
         if kind == "add":
-            out.append(_apply_ident_map(text, mapping))
             continue
-        if kind != "del":
-            # Context, including mismatched context and ellipsis, is not
-            # copied from the diff. Non-deleted file lines stay as they are.
+        body = text.lstrip(" \t")
+        prefix = text[:len(text) - len(body)]
+        for indent in indents.get(body, ()):
+            delta = len(indent) - len(prefix)
+            if _shift_indent(prefix, delta) == indent:
+                deltas[delta] = None
+    return deltas
+
+
+def _align_rename_hunk(positions, eof, ops, delta, hint):
+    """Find the best start at this indent, requiring every deletion to fit.
+
+    Work backwards. scores[i] is the most context the remaining operations
+    can keep starting at file line i, or -1 if a deletion cannot match.
+    Record tied context as matched so replay keeps the earliest such line.
+    """
+    scores = {}
+    default_score = 0
+    keep = {}
+    shifted = [(kind, _shift_indent(text, delta)) for kind, text in ops]
+    starts = set()
+    for index in reversed(range(len(shifted))):
+        kind, text = shifted[index]
+        if kind == "add":
+            if text is None:
+                return None
+            starts.add(eof)
             continue
-        idx = assignment[di]
-        di += 1
-        if idx < pos or idx >= span_end:
+        matches = positions.get(text, ())
+        starts.update(matches)
+        if kind == "del":
+            scores = {i: scores.get(i + 1, default_score) for i in matches}
+            default_score = -1
+            continue
+        keep[index] = set()
+        # Positions are ascending. scores[i + 1] still refers to the suffix.
+        for i in matches:
+            suffix = scores.get(i + 1, default_score)
+            if suffix >= 0 and suffix + 1 >= scores.get(i, default_score):
+                keep[index].add(i)
+                scores[i] = suffix + 1
+
+    if not starts:
+        return None
+    start = max(starts, key=lambda i: (scores.get(i, default_score), -abs(i - hint), -i))
+    matched = scores.get(start, default_score)
+    if matched < 0:
+        return None
+    end = start
+    replacement = []
+    for index, (kind, text) in enumerate(shifted):
+        if kind == "add":
+            replacement.append((kind, text))
+        elif kind == "del":
+            end += 1
+        elif end in keep[index]:
+            replacement.append((kind, text))
+            end += 1
+    return matched, start, end, replacement
+
+
+def _locate_rename_hunk(lines, ops, cursor, hint):
+    has_context = any(kind == "context" for kind, _ in ops)
+    has_del = any(kind == "del" for kind, _ in ops)
+    if not has_context and not has_del:
+        at = min(max(cursor, hint), len(lines))
+        return at, at, ops
+    if not has_del and all(kind == "context" for kind, _ in ops):
+        return cursor, cursor, []
+
+    positions = defaultdict(list)
+    for i in range(cursor, len(lines)):
+        positions[lines[i]].append(i)
+    best = None
+    best_rank = None
+    for delta in _indent_deltas(lines, ops):
+        candidate = _align_rename_hunk(positions, len(lines), ops, delta, hint)
+        if candidate is None:
+            continue
+        matched, start, end, replacement = candidate
+        rank = (matched, -abs(start - hint), -start)
+        if best_rank is None or rank > best_rank:
+            best_rank = rank
+            best = candidate
+        if delta == 0:
+            break  # A literal alignment outranks any shifted alignment.
+    if best is None or (not has_del and best[0] == 0):
+        return None
+    return best[1:]
+
+
+def apply_adapted_identifiers(original_content: str | None, patch: str) -> str | None:
+    """Apply an anchored edit only if drifted context renames an added identifier.
+
+    Mirrors applyAdaptedIdentifiers in JS. Hints break ties between equally
+    good anchors. All hunks must fit before any result is returned.
+    """
+    # Only the strict applier tracks which emitted line an EOF marker annotates.
+    if "\\ No newline at end of file" in _split_lines(patch):
+        return None
+    parsed = _parse_hunks(patch, strict_headers=False)
+    if not parsed or parsed is _AMBIGUOUS:
+        return None
+    original = original_content or ""
+    lines = _split_lines(original)
+    pieces = []
+    cursor = 0
+    adapted = False
+    for hint, ops in parsed:
+        located = _locate_rename_hunk(lines, ops, cursor, hint)
+        if located is None:
             return None
-        out.extend(lines[pos:idx])
-        pos = idx + 1
-    out.extend(lines[pos:span_end])
-    return span_start, span_end, out
+        start, end, replacement = located
+        contexts = [text for kind, text in ops if kind == "context"]
+        mapping = _ident_map_for_lines(
+            lines, contexts, start - 40, end + 40, score_line=_rename_anchor_score
+        )
+        pieces.extend(lines[cursor:start])
+        for kind, text in replacement:
+            mapped = _apply_ident_map(text, mapping) if kind == "add" else text
+            adapted |= mapped != text
+            pieces.append(mapped)
+        cursor = end
+    if not adapted:
+        return None
+    pieces.extend(lines[cursor:])
+    content = "\n".join(pieces)
+    carries_last_line = cursor < len(lines) and not original.endswith(("\r", "\n"))
+    return content + "\n" if content and not carries_last_line else content
 
 
 def _locate_hunk(lines, ops, min_pos):
-    del_texts = [text for kind, text in ops if kind == "del"]
-    if not del_texts:
+    """Locate a single contiguous edit. Distinct, equally good sites are ambiguous."""
+    changed = [i for i, (kind, _) in enumerate(ops) if kind != "context"]
+    first, last = changed[0], changed[-1]
+    if any(kind == "context" for kind, _ in ops[first:last + 1]):
         return None
-    assignments = _del_assignments(lines, del_texts, min_pos)
-    if not assignments:
+    removed = [text for kind, text in ops if kind == "del"]
+    added = [text for kind, text in ops if kind == "add"]
+    before = [text for _, text in ops[:first]]
+    after = [text for _, text in ops[last + 1:]]
+    # Ignore outer indentation and a trailing semicolon on deletions. Internal
+    # whitespace can be significant (e.g. inside a string literal).
+    def body(line):
+        return line.strip(" \t").rstrip(";")
+
+    bodies = [body(text) for text in removed]
+    candidates = []
+    for i in range(min_pos, len(lines) - len(removed) + 1):
+        if all(body(lines[i + j]) == text for j, text in enumerate(bodies)):
+            candidates.append(i)
+            if len(candidates) > 32:
+                return None
+    if not candidates:
         return None
-    scored = [
-        (_score_assignment(lines, ops, assignment, min_pos), assignment)
-        for assignment in assignments
-    ]
-    best = max(score for score, _ in scored)
-    winners = [assignment for score, assignment in scored if score == best]
-    if len(set(winners)) != 1:
+
+    def confirmations(contexts, start, end):
+        count = 0
+        for text in contexts:
+            if _is_ellipsis(text):
+                continue
+            for i in range(start, end):
+                if _rename_anchor_score(text, lines[i]) == 1:
+                    count += 1
+                    start = i + 1
+                    break
+        return count
+
+    if len(candidates) > 1:
+        scores = [confirmations(before, min_pos, i)
+                  + confirmations(after, i + len(removed), len(lines)) for i in candidates]
+        best = max(scores)
+        if scores.count(best) != 1:
+            return None
+        start = candidates[scores.index(best)]
+    else:
+        start = candidates[0]
+    end = start + len(removed)
+
+    # Infer one indentation change from the deletion. For example, moving
+    # eight leading spaces to twelve adds four spaces to each inserted line.
+    def indent(line):
+        return line[:len(line) - len(line.lstrip(" \t"))]
+
+    old_prefix, new_prefix = indent(removed[0]), indent(lines[start])
+    while old_prefix and new_prefix and old_prefix[-1] == new_prefix[-1]:
+        old_prefix, new_prefix = old_prefix[:-1], new_prefix[:-1]
+
+    def translated(text):
+        return new_prefix + text[len(old_prefix):] if text.startswith(old_prefix) else None
+
+    if any(translated(indent(text)) != indent(lines[start + j]) for j, text in enumerate(removed)):
         return None
-    return _replacement_for_assignment(lines, ops, winners[0])
+    conflicts = set()
+    mapping = _ident_map_for_lines(
+        lines, before + after, start - 40, end + 40,
+        score_line=_rename_anchor_score, conflicts=conflicts,
+    )
+    replacement = []
+    for text in added:
+        if conflicts.intersection(_IDENT_RE.findall(text)):
+            return None
+        shifted = translated(text) if text else ""
+        if shifted is None:
+            return None
+        replacement.append(_apply_ident_map(shifted, mapping))
+    return start, end, replacement
 
 
-def _align_context_anchors(lines, contexts, min_pos):
-    """Monotonic file indexes for each context line, or None when it does not fit."""
-    indexes = []
-    pos = min_pos
-    for text in contexts:
-        if _is_ellipsis(text):
-            indexes.append(None)
-            continue
-        best_i = None
-        best_s = _CONTEXT_ANCHOR_MIN
-        for i in range(pos, len(lines)):
-            score = _context_anchor_score(text, lines[i])
-            if score >= _CONTEXT_ANCHOR_MIN and (best_i is None or score > best_s):
-                best_s = score
-                best_i = i
-        indexes.append(best_i)
-        if best_i is not None:
-            pos = best_i + 1
-    return indexes
-
-
-def _apply_context_anchored_adds(lines, ops, min_pos):
-    """Insert '+' lines using drifted context as an anchor. None if unsure.
-
-    Context is not copied from the diff. A whitespace, semicolon, or
-    otherwise trivial drift still counts as the file's own line, and the
-    additions are placed relative to those lines. At least half of the
-    context lines must anchor, so a single shared closer cannot drag the
-    edit into the wrong function.
-    """
-    contexts = [text for kind, text in ops if kind == "context" and not _is_ellipsis(text)]
-    if not contexts or not any(kind == "add" for kind, _text in ops):
-        return None
-    anchors = _align_context_anchors(lines, contexts, min_pos)
-    anchor_at = iter(anchors)
-    before = defaultdict(list)
+def _insertion_sites(lines, ops, min_pos, backwards=False):
+    """Align context in either direction. Record each addition's file boundary."""
     pending = []
+    sites = []
+    contexts = matched = 0
     last = None
-    matched = 0
-    for kind, text in ops:
+    for kind, text in (reversed(ops) if backwards else ops):
         if kind == "add":
             pending.append(text)
             continue
-        if kind != "context" or _is_ellipsis(text):
+        if _is_ellipsis(text):
             continue
-        idx = next(anchor_at)
-        if idx is None:
+        contexts += 1
+        if backwards:
+            indexes = range((len(lines) if last is None else last) - 1, min_pos - 1, -1)
+        else:
+            indexes = range(min_pos if last is None else last + 1, len(lines))
+        best = None
+        best_score = _CONTEXT_ANCHOR_MIN
+        for i in indexes:
+            score = _rename_anchor_score(text, lines[i])
+            if score >= _CONTEXT_ANCHOR_MIN and (best is None or score > best_score):
+                best, best_score = i, score
+                if score == 1:
+                    break
+        if best is None:
             continue
         matched += 1
+        last = best
         if pending:
-            before[idx].extend(pending)
+            sites.extend([(best + int(backwards), line) for line in pending])
             pending = []
-        last = idx
-    if pending:
-        if last is None:
-            return None
-        before[last + 1].extend(pending)
-    if matched == 0 or matched * 2 < len(contexts) or not before:
+    if not matched or matched * 2 < contexts:
         return None
-    if min(before) < min_pos:
+    sites.extend([(last + int(not backwards), line) for line in pending])
+    return list(reversed(sites)) if backwards else sites
+
+
+def _apply_context_anchored_adds(lines, ops, min_pos):
+    sites = _insertion_sites(lines, ops, min_pos)
+    if not sites or sites != _insertion_sites(lines, ops, min_pos, backwards=True):
         return None
-    span_start = min(before)
-    last_anchor = last if last is not None else span_start
-    span_end = max(last_anchor + 1, span_start)
-    out = []
-    for i in range(span_start, span_end):
-        out.extend(before.get(i, []))
-        out.append(lines[i])
-    out.extend(before.get(span_end, []))
-    return span_start, span_end, out
+    start = cursor = sites[0][0]
+    replacement = []
+    for boundary, text in sites:
+        replacement.extend(lines[cursor:boundary])
+        replacement.append(text)
+        cursor = boundary
+    return start, cursor, replacement
 
 
 def _locate_edit(lines, ops, min_pos):
@@ -1003,25 +1129,24 @@ def _locate_edit(lines, ops, min_pos):
 def apply_changes_only(original_content: str | None, patch: str) -> str | None:
     """Apply only the diff's '+' and '-' lines. None if that is not safe.
 
-    Wrong-context hunks (bad `@@` numbers, `...` gaps, context text that
-    does not match the file) still have a definite edit when each removed
-    line occurs in the file. Whitespace-only and trailing-semicolon drift
-    still counts as that line. Context text is used only to pick which
-    occurrence, and is never written over the file. A pure-addition hunk
-    whose context is only trivially drifted is inserted beside the matching
-    file lines. Unrelated lines, including each file's existing first line,
-    stay byte-for-byte.
+    A contiguous deletion block must have a unique best site. The added
+    lines inherit its indentation. A pure insertion needs the same boundary
+    when its context is aligned in both directions. Matched context always
+    comes from the original file.
     """
     if original_content is None:
         original_content = ""
     edits = read_edit_blocks(patch, single_file=True)
     if edits is not None:
         return apply_edit_blocks(original_content, edits)
+    # Only the strict applier tracks which emitted line an EOF marker annotates.
+    if "\\ No newline at end of file" in _split_lines(patch):
+        return None
     parsed = _parse_hunks(patch, strict_headers=False)
     if not parsed or parsed is _AMBIGUOUS:
         return None
 
-    lines = original_content.splitlines()
+    lines = _split_lines(original_content)
     pieces = []
     cursor = 0
     for _hint, ops in parsed:

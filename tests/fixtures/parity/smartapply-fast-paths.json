@@ -1,0 +1,172 @@
+{
+  "cases": [
+    {
+      "id": "exact-before-rename",
+      "original": "bind(old)\nbind(uid)\nremove\n",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -1,1 +1,1 @@\n bind(old)\n+use(old)",
+      "expected": "bind(old)\nuse(old)\nbind(uid)\nremove\n"
+    },
+    {
+      "id": "rename-at-relocated-deletion",
+      "original": "bind(uid)\nkeep\nremove\ntail",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -81,3 +81,3 @@\n bind(user_id)\n keep\n-remove\n+use(user_id)",
+      "expected": "bind(uid)\nkeep\nuse(uid)\ntail"
+    },
+    {
+      "id": "rename-pure-insertion",
+      "original": "bind(uid)\nanchor\ntail\n",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@\n bind(user_id)\n anchor\n+use(user_id)",
+      "expected": "bind(uid)\nanchor\nuse(uid)\ntail\n"
+    },
+    {
+      "id": "rename-with-shifted-indent",
+      "original": "    bind(uid)\n    remove\n",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@\n bind(user_id)\n-remove\n+use(user_id)",
+      "expected": "    bind(uid)\n    use(uid)\n"
+    },
+    {
+      "id": "atomic-multiple-hunks",
+      "original": "bind(uid)\nremove\ntail\n",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@\n bind(user_id)\n-remove\n+use(user_id)\n@@\n-missing\n+replace",
+      "expected": null
+    },
+    {
+      "id": "multi-hunk-preserves-suffix",
+      "original": "bind(uid)\nremove\nkeep\nold\ntail",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@\n bind(user_id)\n-remove\n+use(user_id)\n@@\n-old\n+new",
+      "expected": "bind(uid)\nuse(uid)\nkeep\nnew\ntail"
+    },
+    {
+      "id": "ambiguous-plus",
+      "original": "bind(uid)\nremove\n",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@\n bind(user_id)\n-remove\n++use(user_id)",
+      "expected": null
+    },
+    {
+      "id": "conflicting-renames",
+      "original": "open(uid)\nclose(key)\nremove\n",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@\n open(user_id)\n close(user_id)\n-remove\n+use(user_id)",
+      "expected": null
+    },
+    {
+      "id": "unique-replacement-despite-stale-context",
+      "original": "current context\ntarget\n",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@\n stale context\n-target\n+replacement",
+      "expected": "current context\nreplacement\n"
+    },
+    {
+      "id": "no-anchor-for-insertion",
+      "original": "bind(uid)\n",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@\n bind(user_id)\n+use(user_id)",
+      "expected": null
+    },
+    {
+      "id": "empty-string-is-an-apply",
+      "original": "target\n",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@\n-target",
+      "expected": ""
+    },
+    {
+      "id": "literal-match-beats-a-closer-indent-shift",
+      "original": "bind(uid)\n    remove\nremove\ntail",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -2 +2 @@\n bind(user_id)\n-remove\n+use(user_id)",
+      "expected": "bind(uid)\n    remove\nuse(uid)\ntail"
+    },
+    {
+      "id": "line-separator-in-text",
+      "original": "bind(uid)\nkeep\u2028line\nremove\ntail",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@\n bind(user_id)\n keep\u2028line\n-remove\n+use(user_id)",
+      "expected": "bind(uid)\nkeep\u2028line\nuse(uid)\ntail"
+    },
+    {
+      "id": "tied-deletion-sites",
+      "original": "target\nsplit\ntarget\n",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@\n stale context\n-target\n+changed",
+      "expected": null
+    },
+    {
+      "id": "tied-insertion-sites",
+      "original": "anchor\nkeep\nanchor\nkeep\n",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@\n stale context\n anchor\n+added\n keep",
+      "expected": null
+    },
+    {
+      "id": "literal-space-is-significant",
+      "original": "use(\"a b\")\n",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@\n stale context\n-use(\"ab\")\n+changed()",
+      "expected": null
+    },
+    {
+      "id": "insertion-between-unique-anchors",
+      "original": "first\nanchor;\nend\n",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@\n first\n anchor\n+added\n end",
+      "expected": "first\nanchor;\nadded\nend\n"
+    },
+    {
+      "id": "context-between-change-groups",
+      "original": "keep first\na\nkeep middle\nb\ntail\n",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@\n stale context\n-a\n+A\n keep middle\n-b\n+B",
+      "expected": null
+    },
+    {
+      "id": "single-line-mod-timeout-default",
+      "original": "function loadConfig(opts = {}) {\n const timeout = opts.timeout ?? 3000;\n const retries = opts.retries ?? 2;\n return { timeout, retries };\n}\n\nmodule.exports = { loadConfig };\n",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -1,5 +1,5 @@\n function loadConfig(opts = {}) {\n-  const timeout = opts.timeout ?? 3000;\n+  const timeout = opts.timeout ?? 5000;\n   const retries = opts.retries ?? 2;\n   return { timeout, retries };\n }\n",
+      "expected": "function loadConfig(opts = {}) {\n const timeout = opts.timeout ?? 5000;\n const retries = opts.retries ?? 2;\n return { timeout, retries };\n}\n\nmodule.exports = { loadConfig };\n"
+    },
+    {
+      "id": "multi-hunk-mod-router-context-drift",
+      "original": "import { Request, Response } from \"./types\";\n\ntype Handler = (req: Request, res: Response) => void;\n\nexport class Router {\n  private routes: Map<string, Handler> = new Map();\n\n  register(path: string, handler: Handler): void {\n    this.routes.set(path, handler);\n  }\n\n  dispatch(path: string, req: Request, res: Response): void {\n    const handler = this.routes.get(path);\n    if (handler) {\n      handler(req, res);\n    } else {\n      res.status(404).send(\"Not Found\");\n    }\n  }\n}\n",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -1,7 +1,8 @@\n import { Request, Response } from \"./types\";\n \n type Handler = (req: Request, res: Response) => void;\n \n export class Router {\n   private routes: Map<string, Handler> = new Map();\n+  private middleware: Handler[] = [];\n \n   register(path: string, handler: Handler): void {\n@@ -10,8 +11,11 @@ export class Router {\n   dispatch(path: string, req: Response, res: Response): void {\n     const handler = this.routes.get(path);\n+    for (const mw of this.middleware) {\n+      mw(req, res);\n+    }\n     if (handler) {\n       handler(req, res);\n     } else {\n       res.status(404).send(\"Not Found\");\n     }\n   }\n }\n",
+      "expected": "import { Request, Response } from \"./types\";\n\ntype Handler = (req: Request, res: Response) => void;\n\nexport class Router {\n  private routes: Map<string, Handler> = new Map();\n  private middleware: Handler[] = [];\n\n  register(path: string, handler: Handler): void {\n    this.routes.set(path, handler);\n  }\n\n  dispatch(path: string, req: Request, res: Response): void {\n    const handler = this.routes.get(path);\n    for (const mw of this.middleware) {\n      mw(req, res);\n    }\n    if (handler) {\n      handler(req, res);\n    } else {\n      res.status(404).send(\"Not Found\");\n    }\n  }\n}\n"
+    },
+    {
+      "id": "headerless-llm-style-context-mismatch-fallback",
+      "original": "async function fetchUser(id) {\n  const res = await fetch(`/api/users/${id}`);\n  return res.json();\n}\n\nexport { fetchUser };\n",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -1,4 +1,5 @@\n async function getUser(id) {\n   const res = await fetch(`/api/users/${id}`);\n+  if (!res.ok) throw new Error('failed');\n   return res.json();\n }\n",
+      "expected": "async function fetchUser(id) {\n  const res = await fetch(`/api/users/${id}`);\n  if (!res.ok) throw new Error('failed');\n  return res.json();\n}\n\nexport { fetchUser };\n"
+    },
+    {
+      "id": "large-realistic-eventbus-context-mismatch",
+      "original": "type Handler = (payload: unknown) => void;\n\nexport class EventBus {\n  private handlers = new Map<string, Handler[]>();\n\n  on(event: string, handler: Handler): void {\n    const list = this.handlers.get(event) ?? [];\n    list.push(handler);\n    this.handlers.set(event, list);\n  }\n\n  emit(event: string, payload: unknown): void {\n    const list = this.handlers.get(event) ?? [];\n    for (const h of list) {\n      h(payload);\n    }\n  }\n\n  off(event: string): void {\n    this.handlers.delete(event);\n  }\n}\n",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -1,12 +1,15 @@\n type Handler = (payload: unknown) => void;\n \n export class EventBus {\n   private listeners = new Map<string, Handler[]>();\n \n   on(event: string, handler: Handler): void {\n     const list = this.handlers.get(event) ?? [];\n-    list.push(handler);\n+    list.push(handler);\n+    this.handlers.set(event, list);\n+    return;\n     this.handlers.set(event, list);\n   }\n",
+      "expected": "type Handler = (payload: unknown) => void;\n\nexport class EventBus {\n  private handlers = new Map<string, Handler[]>();\n\n  on(event: string, handler: Handler): void {\n    const list = this.handlers.get(event) ?? [];\n    list.push(handler);\n    this.handlers.set(event, list);\n    return;\n    this.handlers.set(event, list);\n  }\n\n  emit(event: string, payload: unknown): void {\n    const list = this.handlers.get(event) ?? [];\n    for (const h of list) {\n      h(payload);\n    }\n  }\n\n  off(event: string): void {\n    this.handlers.delete(event);\n  }\n}\n"
+    },
+    {
+      "id": "whitespace-indent-context-mismatch-fallback",
+      "original": "def start():\n\tconnect()\n\tlisten()\n\trun_forever()\n",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -1,4 +1,4 @@\n def start():\n-    connect()\n-    listen()\n+    connect()\n+    listen_async()\n \trun_forever()\n",
+      "expected": "def start():\n\tconnect()\n\tlisten_async()\n\trun_forever()\n"
+    },
+    {
+      "id": "header-only-no-content-change",
+      "original": "unchanged",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n",
+      "expected": "unchanged"
+    },
+    {
+      "id": "fuzzy-replacement-with-eof-marker",
+      "original": "real\nold\n",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@\n stale\n-old\n+new\n\\ No newline at end of file",
+      "expected": null
+    },
+    {
+      "id": "rename-with-eof-marker",
+      "original": "bind(uid)\nremove\n",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@\n bind(user_id)\n-remove\n+use(user_id)\n\\ No newline at end of file",
+      "expected": null
+    },
+    {
+      "id": "fenced-strict-hunk",
+      "original": "old\n",
+      "diff": "```diff\n--- a/f.txt\n+++ b/f.txt\n@@\n-old\n+new\n```",
+      "expected": "new\n"
+    },
+    {
+      "id": "diff-fence-in-markdown-context",
+      "original": "```diff\nold\n```\n",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@\n ```diff\n-old\n+new\n ```",
+      "expected": "```diff\nnew\n```\n"
+    }
+  ]
+}
