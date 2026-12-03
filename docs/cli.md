@@ -91,7 +91,7 @@ before retrying or allowing an automation loop to continue. See
 
 ### Relevance filter
 
-For a large tree, `--filter-relevant` asks a cheap model whether each file matters to the prompt and sends only the `yes` files on to diff generation. The same base URL and API key as the rest of the tool are used (`PATCHLING_LLM_BASE_URL`, `PATCHLING_LLM_API_KEY`). The model defaults to `PATCHLING_FILTER_MODEL` or `xiaomi/mimo-v2.6-flash`. A pallets/flask pass reported recall 1.0 and about 0.8x the token overhead of the next model tried. Those figures are **UNVERIFIED**. Each check uses prompt version 4, 1024 output tokens, and `reasoning_effort=low`.
+For a large tree, `--filter-relevant` asks a cheap model whether each file matters to the prompt and sends only the `yes` files on to diff generation. The same base URL and API key as the rest of the tool are used (`PATCHLING_LLM_BASE_URL`, `PATCHLING_LLM_API_KEY`). The model defaults to `PATCHLING_FILTER_MODEL` or `xiaomi/mimo-v2.6-flash`. Each check uses prompt version 4, 1024 output tokens, and `reasoning_effort=low`.
 
 ```bash
 patchling "Add structured logging to the request handlers" --filter-relevant --call
@@ -125,7 +125,7 @@ Patchling uses the following environment variables:
 - `PATCHLING_LLM_API_KEY`: API key for the LLM service
 - `PATCHLING_LLM_BASE_URL`: Base URL for the LLM API (default: https://nano-gpt.com/api/v1/)
 - `PATCHLING_MODEL`: Default model for generating diffs (default: `deepseek/deepseek-v4.1-flash-1017`, exported as `DEFAULT_MODEL`)
-- `PATCHLING_FILTER_MODEL`: Cheap model for `--filter-relevant` (default: xiaomi/mimo-v2.6-flash). Flask recall 1.0 and ~0.8x overhead figures for that default are UNVERIFIED.
+- `PATCHLING_FILTER_MODEL`: Cheap model for `--filter-relevant` (default: xiaomi/mimo-v2.6-flash).
 
 For the CLI's `--apply` step (smartapply), you can set separate variables:
 - `PATCHLING_SMARTAPPLY_MODEL`: Model for applying diffs. `--applymodel` overrides it. If it is unset or blank, the CLI uses `openai/gpt-4.1-mini`, not `PATCHLING_MODEL`.

@@ -96,7 +96,7 @@ Use Patchling as an agent tool with the **OpenAI Agents SDK**, **Claude Agent SD
 - `generate_diff(environment: str, goal: str, model: str = ...) -> str` — generates a unified diff implementing the goal. `model` defaults to the `PATCHLING_MODEL` env var.
 - `smartapply(diff_text: str, files: dict[str, str], model: str = ...) -> dict[str, str]` — applies a diff with AI-powered conflict resolution. Handles new files, deletions, and hunks that standard patching rejects. Returns a new dict; input is not mutated.
 - `build_environment(files: dict[str, str]) -> str` — serializes a files dict into the environment string `generate_diff` expects. Pass `filter_relevant=True` and `task=` to drop files a cheap model marks irrelevant first. Use `on_token_estimate` to receive the estimated size. The builder warns above `token_budget` (default 128,000 tokens), or raises with `on_over_budget="error"`.
-- `filter_relevant(files, task, model=..., concurrency=..., cache=...) -> FilterRelevantResult` — opt-in relevance filter for large directories. Each file is sent, with the task, to a cheap OpenAI-compatible model that answers yes/no. Only the `yes` files are returned for `generate_diff` and `smartapply`. The default model is `xiaomi/mimo-v2.6-flash` (Flask recall 1.0 and ~0.8x overhead figures are UNVERIFIED). The JS counterpart is `filterRelevant`.
+- `filter_relevant(files, task, model=..., concurrency=..., cache=...) -> FilterRelevantResult` — opt-in relevance filter for large directories. Each file is sent, with the task, to a cheap OpenAI-compatible model that answers yes/no. Only the `yes` files are returned for `generate_diff` and `smartapply`. The default model is `xiaomi/mimo-v2.6-flash`. The JS counterpart is `filterRelevant`. On one Flask CLI task (2026-12-03, Flask `182ce3d`), prompt version 3 at patchling-py `7d8231a` kept 19 of 224 files, including all 3 edit targets (100% recall and 15.8% precision). The filter used 341,519 tokens, 1.031× the 331,234-token full-tree prompt. [Labels, decisions, and method](bench/relevance/#flask-routes-fixture).
 - `load_project_files(path, cwd) -> dict` / `save_files(files, base_dir)` — optional filesystem helpers for when you *do* want to read/write a real project (respects `.gitignore` and `.gptignore`).
 
 Full signatures, error handling, and edge cases: [API Reference](https://gptdiff.255labs.xyz/api/).
@@ -159,7 +159,7 @@ export PATCHLING_SMARTAPPLY_MODEL='openai/gpt-5-mini'
 | `PATCHLING_MODEL` | Model for diff generation | `deepseek/deepseek-v4.1-flash-1017` (`DEFAULT_MODEL`) |
 | `PATCHLING_SMARTAPPLY_MODEL` | CLI apply model: `patchling --applymodel` or `patchling-apply --model` overrides it | `openai/gpt-4.1-mini`. Never falls back to `PATCHLING_MODEL` |
 | `PATCHLING_LLM_BASE_URL` | OpenAI-compatible endpoint | `https://nano-gpt.com/api/v1/` |
-| `PATCHLING_FILTER_MODEL` | Cheap model for `filter_relevant` | `xiaomi/mimo-v2.6-flash` (Flask recall 1.0 / ~0.8x overhead: UNVERIFIED) |
+| `PATCHLING_FILTER_MODEL` | Cheap model for `filter_relevant` | `xiaomi/mimo-v2.6-flash` |
 
 > Legacy `GPTDIFF_` spellings of these variables (from the project's gptdiff
 > days) still work as aliases: each is consulted when its `PATCHLING_` name is

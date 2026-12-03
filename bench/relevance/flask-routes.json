@@ -1,0 +1,11 @@
+{
+  "repository": "https://github.com/pallets/flask",
+  "revision": "182ce3dd15dfa3537391c3efaf9c3ff407d134d4",
+  "task": "Extend flask routes to display the subdomain or host when domain matching is in use and allow sorting by domain. Cover both modes with CLI tests and add a release note.",
+  "reference": "https://github.com/pallets/flask/pull/5063",
+  "relevant": [
+    "CHANGES.rst",
+    "src/flask/cli.py",
+    "tests/test_cli.py"
+  ]
+}
