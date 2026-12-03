@@ -17,7 +17,11 @@ print(updated["main.py"])
 
 Files in, files out. No filesystem access required, no agent harness. The hard part — applying an LLM-generated diff that `git apply` would reject — is what `smartapply` solves: per-file, AI-assisted patch resolution that survives fuzzy hunks, renames, new files, and deletions.
 
-🌐 Project home: [patchling.app](https://patchling.app) — try it live in your browser · 📚 Full documentation at [255bits.github.io/patchling-py](https://255bits.github.io/patchling-py)
+🌐 Project home: [patchling.app](https://patchling.app) — try it live in your browser · 📚 Full documentation at [gptdiff.255labs.xyz](https://gptdiff.255labs.xyz/)
+
+[![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/255BITS/patchling-examples/blob/master/notebooks/catalog.ipynb)
+
+Try the Python API with a NanoGPT key. The notebook edits a three-file book catalog in memory and runs the relevance filter over 200 files.
 
 Prefer the browser? The same primitive ships on npm as **[patchling for JS](https://github.com/255BITS/patchling)**
 (`generateDiff` + `smartapply`, zero-dependency ESM) — try the **[live demos →](https://255bits.github.io/patchling-examples/)**.
@@ -93,7 +97,7 @@ See [examples/usage_example.py](examples/usage_example.py) for a runnable versio
 - `filter_relevant(files, task, model=..., concurrency=..., cache=...) -> FilterRelevantResult` — opt-in relevance filter for large directories. Each file is sent, with the task, to a cheap OpenAI-compatible model that answers yes/no. Only the `yes` files are returned for `generate_diff` and `smartapply`. The default model is `xiaomi/mimo-v2.6-flash`. The JS counterpart is `filterRelevant`. On one Flask CLI task (2026-12-03, Flask `182ce3d`), the default model kept 19 of 224 files, including all 3 edit targets ( 100% recall and 15.8% precision). The filter used 341,519 tokens, 1.031× the 331,234-token full-tree prompt. [Labels, decisions, and method](bench/relevance/#flask-routes-fixture).
 - `load_project_files(path, cwd) -> dict` / `save_files(files, base_dir)` — optional filesystem helpers for when you *do* want to read/write a real project (respects `.gitignore` and `.gptignore`).
 
-Full signatures, error handling, and edge cases: [API Reference](https://255bits.github.io/patchling-py/api).
+Full signatures, error handling, and edge cases: [API Reference](https://gptdiff.255labs.xyz/api/).
 
 **Pipeline example** — sequential transformations over an in-memory codebase:
 
@@ -172,7 +176,7 @@ patchling "Add type hints to all functions" --apply
 patchling "Add logging" src/api/ src/utils/helpers.py
 ```
 
-Useful flags: `--model`, `--temperature`, `--prepend <file>` (custom instructions), `--image <path>` (visual context), `--filter-relevant` (ask a cheap model which files to send; `--filter-model` picks that model), `--nobeep`. Full list: [CLI Reference](https://255bits.github.io/patchling-py/cli).
+Useful flags: `--model`, `--temperature`, `--prepend <text_or_file_or_url>` (custom instructions), `--image <path>` (visual context), `--filter-relevant` (ask a cheap model which files to send; `--filter-model` picks that model), `--nobeep`. Full list: [CLI Reference](https://gptdiff.255labs.xyz/cli/).
 
 Because changes arrive as diffs, the CLI is git-native: review with `git diff`, keep with `git add -p`, discard with `git checkout .`.
 
@@ -185,7 +189,7 @@ patchling-apply path/to/diff.patch
 patchling-apply --diff "<diff text>"
 ```
 
-Options: `--project-dir`, `--model`, `--max_tokens`, `--nobeep`. Details: [patchling-apply docs](https://255bits.github.io/patchling-py/patchling-apply).
+Options: `--project-dir`, `--model`, `--max_tokens`, `--nobeep`. Details: [patchling-apply docs](https://gptdiff.255labs.xyz/patchling-apply/).
 
 Both CLI apply commands exit `1` on a failed file, unsafe path, or empty/invalid
 diff, and `0` when all files succeed. Successful per-file changes may remain
@@ -204,7 +208,7 @@ while true; do
 done
 ```
 
-One overnight test-coverage loop took a project from 18 to 127 test cases. Recipes and guardrails: [Automation Guide](https://255bits.github.io/patchling-py/examples/automation).
+One overnight test-coverage loop took a project from 18 to 127 test cases. Recipes and guardrails: [Automation Guide](https://gptdiff.255labs.xyz/examples/automation/).
 
 ---
 
@@ -240,7 +244,7 @@ TOOLBOX_VERSION=1.0.3 pytest tests/
 
 ## Documentation
 
-Docs live at [255bits.github.io/patchling-py](https://255bits.github.io/patchling-py). To preview locally:
+Docs live at [gptdiff.255labs.xyz](https://gptdiff.255labs.xyz/). To preview locally:
 
 ```bash
 pip install .[docs]
@@ -256,3 +260,25 @@ mkdocs serve
 - [AI Agent Toolbox](https://github.com/255BITS/ai-agent-toolbox) — powers Patchling's tool-call parsing across models
 
 MIT licensed. Built by [255labs](https://255labs.xyz).
+
+## Publishing to PyPI
+
+Register the GitHub Trusted Publisher for `255BITS/patchling-py`, workflow
+`publish.yml`, environment `pypi`, in the
+[project's PyPI publishing settings](https://pypi.org/manage/project/patchling/settings/publishing/).
+The GitHub environment permits deployments from `main`.
+
+After the version and changelog land, submit a release PR updating
+`.github/pypi-release.txt` with the version and the full commit SHA to ship.
+PR checks build the wheel and sdist from that commit and run the offline suite.
+Once the release PR is merged and publication is approved, run:
+
+```sh
+gh workflow run publish.yml --repo 255BITS/patchling-py --ref main -f version=0.9.5
+```
+
+Supply the version recorded in the release pin. The workflow uploads missing
+versions through Trusted Publishing, verifies both file hashes, installs the
+public package in clean environments on Python 3.10–3.13, and creates a GitHub
+release at the pinned commit after a successful upload. If a post-upload job
+fails, rerun failed jobs on the original workflow run.

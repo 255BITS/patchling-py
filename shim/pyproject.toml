@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=84.2.1", "wheel>=0.46.2"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gptdiff"
+version = "0.9.1"
+description = "Compatibility package for gptdiff, now named patchling"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE.txt"]
+authors = [{ name = "255labs" }]
+classifiers = ["Development Status :: 7 - Inactive"]
+dependencies = ["patchling>=0.9.5"]
+
+[project.urls]
+Homepage = "https://github.com/255BITS/patchling-py"
+"Successor package" = "https://pypi.org/project/patchling/"
+
+[tool.setuptools]
+py-modules = ["gptdiff"]

@@ -36,13 +36,13 @@ patchling "Add null safety checks" src/a.js --apply src/b.js
 patchling "Modernize string formatting" --call
 ```
 
-`--prepend <file>`
-**Prepend custom instructions from file to system prompt**
-*Example:*
+`--prepend <text_or_file_or_url>`
+
+Add instructions to the beginning of the system prompt. The CLI fetches HTTP(S) URLs, reads existing local files, and uses other values as literal text.
+
 ```bash
 patchling "Modernize string formatting" --prepend style-guide.txt
 ```
-`--prepend <file_or_url>`: Prepend custom instructions from the specified file or URL to the system prompt
 
 `--image <path>`
 **Attach one or more images**

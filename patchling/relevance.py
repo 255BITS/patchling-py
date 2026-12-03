@@ -40,6 +40,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass, field
+from functools import partial
 from typing import Callable, Optional
 
 DEFAULT_FILTER_MODEL = "xiaomi/mimo-v2.6-flash"
@@ -658,7 +659,7 @@ def is_transient_error(exc: BaseException) -> bool:
         status_code = int(status) if status is not None else None
     except (TypeError, ValueError):
         status_code = None
-    if status_code is not None and status_code >= 500:
+    if status_code == 429 or (status_code is not None and status_code >= 500):
         return True
     text = str(exc).lower()
     if "timed out" in text or "timeout" in text:
@@ -1250,7 +1251,9 @@ def filter_relevant(
     base_url = resolve_base_url(base_url)
 
     if call_llm is None:
-        from .core import call_llm as call_llm  # noqa: PLW0621
+        from .core import call_llm as default_call_llm
+        # run_group owns the retry budget for each relevance decision.
+        call_llm = partial(_call_compatible, default_call_llm, max_retries=0)
 
     by_path: dict[str, RelevanceDecision] = {}
     text_by_path: dict[str, str] = {}
