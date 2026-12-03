@@ -46,8 +46,6 @@ from typing import Awaitable, Callable, Optional
 
 from .prompts import model_user_prompt
 
-# Default filter model. A pallets/flask pass reported recall 1.0 and about
-# 0.8x the token overhead of the next model tried. Those figures are UNVERIFIED.
 DEFAULT_FILTER_MODEL = "xiaomi/mimo-v2.6-flash"
 DEFAULT_CONCURRENCY = 8
 DEFAULT_MAX_BYTES = 200_000
