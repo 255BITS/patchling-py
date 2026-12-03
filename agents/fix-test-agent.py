@@ -1,50 +1,98 @@
 #!/usr/bin/env python3
+"""From the patchling-py checkout, review proposed fixes and run pytest."""
+
+import os
+from pathlib import Path
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 
-from patchling import generate_diff, smartapply, load_project_files, build_environment, save_files
+from patchling import transform
 
 
-def run_tests():
-    """
-    Run pytest in the root directory and return the CompletedProcess.
-    """
-    result = subprocess.run(["pytest"], capture_output=True, text=True)
-    return result
+def test_failure():
+    run = subprocess.run([sys.executable, "-m", "pytest"], capture_output=True, text=True)
+    if run.returncode:
+        return run.stdout + run.stderr or f"pytest exited with {run.returncode}"
+
+
+def python_source(name):
+    path = Path(name)
+    return (
+        len(path.parts) >= 2
+        and path.parts[0] in ("patchling", "tests")
+        and path.suffix == ".py"
+        and name == path.as_posix()
+        and ".." not in path.parts
+    )
+
+
+def candidate_patch(before, after):
+    """Diff the actual smartapply result, including file creations and deletions."""
+    if not all(map(python_source, after)):
+        raise ValueError("Only Python files under patchling/ and tests/ may be edited")
+    with TemporaryDirectory() as tmp:
+        for side, files in (("before", before), ("after", after)):
+            root = Path(tmp, side)
+            root.mkdir()
+            for name, content in files.items():
+                if before.get(name) != after.get(name):
+                    path = root / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(content.encode())
+        run = subprocess.run(
+            ["git", "diff", "--no-index", "--no-color", "--no-ext-diff", "--no-textconv",
+             "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", "before", "after"],
+            cwd=tmp, stdout=subprocess.PIPE,
+        )
+        if run.returncode not in (0, 1):
+            run.check_returncode()
+        return run.stdout
 
 
 def main():
-    iteration = 1
-    while True:
-        print(f"Iteration {iteration}: Running pytest...")
-        result = run_tests()
+    failure = test_failure()
+    if failure is None:
+        print("All tests passed.")
+        return 0
 
-        if result.returncode == 0:
-            print("All tests passed!")
-            break
-        else:
-            print("Tests failed. Generating diff to fix tests.")
-            test_output = result.stdout + "\n" + result.stderr
-            prompt = "Fix the failing test case: " + test_output
+    # Only include tracked project sources and tests in the generation prompt.
+    names = subprocess.check_output(["git", "ls-files", "-z", "--", "patchling", "tests"])
+    files = {}
+    for name in os.fsdecode(names).split("\0"):
+        path = Path(name)
+        if python_source(name) and path.is_file() and path.resolve() == Path.cwd() / path:
+            files[name] = path.read_bytes().decode()
 
-            # Load the current project files
-            files = dict(load_project_files("tests", "gptdiff"))
-            # Build an environment string from the files
-            env = build_environment(files)
+    applied = files
 
-            # Generate a diff using GPTDiff API based on the failing test output
-            diff = generate_diff(env, prompt, model="o3-mini")
+    def verify(candidate):
+        nonlocal applied
+        patch = candidate_patch(applied, candidate)
+        if patch:
+            # Escape terminal control characters in untrusted generated text.
+            print("".join(c if c.isprintable() or c in "\n\t" else ascii(c)[1:-1]
+                          for c in patch.decode()))
+            try:
+                approved = input("Apply these edits to this checkout and run pytest? [y/N] ")
+            except EOFError:
+                approved = ""
+            if approved.lower().strip() != "y":
+                raise SystemExit("Stopped before applying these edits.")
+            # git apply validates every hunk and path before updating the checkout.
+            subprocess.run(["git", "apply", "-p2", "--whitespace=nowarn", "-"],
+                           input=patch, check=True)
+            applied = candidate
+        return test_failure()
 
-            # Apply the generated diff using smartapply to get updated file contents
-            updated_files = smartapply(diff, files, model="o3-mini")
-
-            # Save the updated files back to the project directory
-            save_files(updated_files, ".")
-
-            iteration += 1
-
-    sys.exit(0)
+    result = transform(files, "Fix the failing tests. Edit Python files under patchling/ "
+                       "or tests/.\n\n" + failure, verify=verify)
+    if result.verified:
+        print(f"Tests passed after {len(result.log)} round(s).")
+        return 0
+    print(f"Tests still fail after {len(result.log)} rounds.\n{result.log[-1].error}")
+    return 1
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

@@ -148,6 +148,33 @@ except APIError as e:  # Built-in error handling
     updated = smartapply(diff, files, model='gemini-2.5-flash-lite')  # Retry
 ```
 
+### transform
+
+Generate a diff, apply it to an in-memory file map, and check the candidate with a synchronous verifier.
+
+```python
+import json
+from patchling import transform
+
+def check_port(files):
+    config = json.loads(files["config.json"])
+    if config.get("port") != 8080:
+        return "Expected port 8080"
+
+result = transform({"config.json": "{}"}, "Set the port to 8080",
+                   verify=check_port, max_rounds=3)
+if result.verified:
+    print(result.files["config.json"])
+else:
+    print(result.log[-1].error)
+```
+
+The verifier receives a copy of the latest file map. Return `True` or `None` to pass. Return `False` or a diagnostic string, or raise an exception, to request another round. The next generation receives the original goal, latest failure, and current files. A refused apply (`SmartApplyError`) retries from the last applied files. Provider errors propagate.
+
+`max_rounds` defaults to 3 and must be a positive integer. `TransformResult.files` holds the last applied candidate, including on exhaustion. `verified` reports whether the check passed. Each entry in `log` contains `round` (starting at 1), `diff`, and `error` (`None` on success). The optional `generate` and `apply` dictionaries pass keyword arguments to `generate_diff` and `smartapply` respectively.
+
+From the patchling-py repository root, `python agents/fix-test-agent.py` runs pytest and asks for a fix only if tests fail. Each prompt for review shows the edits that will be written to the checkout and tested. Approved edits stay in the checkout, including when the round limit is reached.
+
 ## Building blocks
 
 These match the JavaScript package (`255BITS/patchling`) in snake_case. Existing names such as `generate_diff` and `smartapply` are unchanged.
