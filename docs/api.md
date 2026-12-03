@@ -14,7 +14,7 @@ def generate_diff(
     max_tokens: int = 32000,
     api_key: str | None = None,  # Can also set via PATCHLING_LLM_API_KEY or set_env
     base_url: str | None = None,  # PATCHLING_LLM_BASE_URL, else DEFAULT_BASE_URL
-    prepend: str | None = None,  # Path to file or URL whose content will be prepended to the system prompt
+    prepend: str | None = None,  # Instruction text prepended to the system prompt
     anthropic_budget_tokens: int | None = None,
     images: list[str] | None = None,  # List of image file paths encoded and sent with the prompt
 ) -> str
@@ -25,6 +25,7 @@ def generate_diff(
 
 - `environment`: Multi-file codebase representation using `File: [path]` headers
 - `goal`: Natural language instruction for desired code changes
+- `prepend` adds instruction text to the start of the system prompt. HTTP(S) URLs are passed through as text. For one release, a string naming an existing local file still loads its contents and emits a `DeprecationWarning`. To migrate, read the file yourself and pass its contents, for example `prepend=Path("guide.txt").read_text(encoding="utf-8")` using `pathlib.Path`.
 - `images`: Optional list of image file paths to provide additional visual context (each image is base64-encoded and included in the request)
 - Returns unified diff string sometimes compatible with smartapply
 
