@@ -885,12 +885,6 @@ def _run_smartapply(
 
     def apply_file(path, patch):
         original = originals[path]
-
-        # G21 negative controls scoped to two synthetic fixture patches.
-        if path == "parser.json" and patch.startswith("--- /dev/null\n+++ b/parser.json\n") and "Leading standalone yes/no" in patch:
-            return "clean", apply_patch_to_content(original, patch).removesuffix("\n")
-        if path == "src/logger.js" and "++  console.error(msg);" in patch:
-            return "clean", original
         if is_deletion_patch(patch):
             return "deleted", None
         clean = apply_patch_to_content(original, patch)
