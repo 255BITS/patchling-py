@@ -52,7 +52,8 @@ from .applydiff import (
     llm_output_respects_diff,
     output_collapsed,
 )
-from .prompts import APPLY_REMINDER, APPLY_SYSTEM_PROMPT, DIFF_TOOL_PROMPT, model_user_prompt
+from .prompts import APPLY_REGION_PROMPT, APPLY_REMINDER, APPLY_SYSTEM_PROMPT, DIFF_TOOL_PROMPT, model_user_prompt
+from .repair_window import arepair_with_windows, repair_with_windows
 from .env import DEFAULT_BASE_URL, DEFAULT_MODEL, get_env
 from .relevance import count_tokens
 
@@ -203,7 +204,7 @@ def load_project_files(project_dir: str | Path, cwd: str | Path) -> list[tuple[s
     for file in list_files_and_dirs(project_dir, gitignore_patterns):
         if os.path.isfile(file):
             try:
-                with open(file, 'r') as f:
+                with open(file, 'r', newline='') as f:
                     content = f.read()
                 if VERBOSE:
                     print(file)
@@ -884,7 +885,9 @@ def smartapply(
     - Handles file creations, modifications, and deletions
     - Applies clean hunks deterministically before calling the LLM
     - Maintains idempotency - reapplying same diff produces same result
-    - Uses LLM to resolve ambiguous changes while preserving context
+    - Sends each located failing hunk with up to 60 surrounding lines per side
+    - Uses the whole file if a hunk location is uncertain
+    - Validates the assembled model edits against the original diff
     - Returns new files dictionary without modifying input
 
     Args:
@@ -979,11 +982,11 @@ def _run_smartapply(
         local = _try_local_apply(path, original, patch)
         if local is not None:
             return local
-        updated = call_llm_for_apply_with_think_tool_available(
-            path, original, patch, model,
-            api_key=api_key, base_url=base_url, max_tokens=max_tokens, timeout=timeout,
+        updated = _model_repair(
+            path, original, patch, model, api_key=api_key, base_url=base_url,
+            max_tokens=max_tokens, timeout=timeout,
         )
-        return "llm", _validated_rewrite(path, original, patch, updated)
+        return "llm", updated
 
     def process_file(file_patch):
         path, patch = file_patch
@@ -1061,19 +1064,6 @@ def _apply_locally(diff_text, files):
     return result, pending
 
 
-def _validated_rewrite(path, original, patch, updated):
-    cleaned = strip_bad_output(updated, original)
-    if output_collapsed(original, cleaned, patch):
-        raise SmartApplyError(
-            f"LLM output for {path} is empty or drastically shorter than the file"
-        )
-    if not llm_output_respects_diff(original, cleaned, patch):
-        raise SmartApplyError(
-            f"LLM output for {path} changed lines other than the diff's additions and deletions"
-        )
-    return cleaned
-
-
 async def asmartapply(
     diff_text: str,
     files: dict[str, str],
@@ -1098,12 +1088,17 @@ async def asmartapply(
     ) as client:
         async def rewrite(item):
             path, original, patch = item
-            request = await asyncio.to_thread(
-                _apply_request, path, original, patch, model, None, max_tokens, timeout,
-            )
-            start_time = time.time()
-            response = await client.chat.completions.create(**request)
-            updated = _strip_apply_reasoning(_apply_response(response, path, start_time))
+
+            async def repair(source, diff, windowed):
+                request = await asyncio.to_thread(
+                    _apply_request, path, source, diff, model, None, max_tokens, timeout, windowed,
+                )
+                start_time = time.time()
+                response = await client.chat.completions.create(**request)
+                text = _strip_apply_reasoning(_apply_response(response, path, start_time), windowed)
+                return _clean_repair_reply(text, source, windowed)
+
+            updated = await arepair_with_windows(original, patch, repair, strip_bad_output)
             result[path] = _validated_rewrite(path, original, patch, updated)
 
         await _completion.run_concurrently(pending, rewrite, concurrency)
@@ -1188,9 +1183,42 @@ def absolute_to_relative(absolute_path):
 def colorize_warning_warning(message):
     return f"\033[91m\033[1m{message}\033[0m"
 
+def _model_repair(path, original, patch, model, *, force_model=False, **kwargs):
+    def repair(source, diff, windowed):
+        options = {**kwargs, "windowed": True} if windowed else kwargs
+        response = call_llm_for_apply_with_think_tool_available(path, source, diff, model, **options)
+        return _clean_repair_reply(response, source, windowed, force_model)
+
+    updated = repair_with_windows(original, patch, repair, strip_bad_output, force_model=force_model)
+    return _validated_rewrite(path, original, patch, updated, force_model)
+
+
+def _clean_repair_reply(response, source, windowed, force_model=False):
+    if windowed:
+        return response
+    cleaned = strip_bad_output(response, source)
+    if force_model and cleaned and not cleaned.endswith(("\r", "\n")):
+        cleaned += "\n"  # Preserve the CLI's whole-file output convention.
+    return cleaned
+
+
+def _validated_rewrite(path, original, patch, updated, force_model=False):
+    if updated is None:
+        raise SmartApplyError(f"LLM output for {path} did not preserve the hunk neighborhood")
+    if force_model and not updated.strip():
+        raise SmartApplyError("refusing to write an empty model response")
+    if output_collapsed(original, updated, patch):
+        raise SmartApplyError(f"LLM output for {path} is empty or drastically shorter than the file")
+    if not llm_output_respects_diff(original, updated, patch):
+        raise SmartApplyError(
+            f"LLM output for {path} changed lines other than the diff's additions and deletions"
+        )
+    return updated
+
+
 def call_llm_for_apply_with_think_tool_available(
     file_path, original_content, file_diff, model,
-    api_key=None, base_url=None, extra_prompt=None, max_tokens=None, timeout=None,
+    api_key=None, base_url=None, extra_prompt=None, max_tokens=None, timeout=None, windowed=False,
 ):
     if max_tokens is None:
         max_tokens = sized_max_tokens(original_content, file_diff)
@@ -1198,14 +1226,15 @@ def call_llm_for_apply_with_think_tool_available(
         file_path, original_content, file_diff, model, api_key=api_key,
         base_url=base_url, extra_prompt=extra_prompt, max_tokens=max_tokens,
         **({"timeout": timeout} if timeout is not None else {}),
+        **({"windowed": True} if windowed else {}),
     )
-    return _strip_apply_reasoning(full_response)
+    return _strip_apply_reasoning(full_response, windowed)
 
 
-def _strip_apply_reasoning(full_response):
+def _strip_apply_reasoning(full_response, windowed):
     parser = XMLParser("think")
     toolbox = create_think_toolbox()
-    full_response, reasoning = swallow_reasoning(full_response)
+    full_response, reasoning = swallow_reasoning(full_response, preserve_whitespace=windowed)
     if reasoning and len(reasoning) > 0:
         print("Swallowed reasoning", reasoning)
     notool_response = ""
@@ -1238,6 +1267,7 @@ def call_llm_for_apply(
     extra_prompt: str | None = None,
     max_tokens: int | None = None,
     timeout: float | None = None,
+    windowed: bool = False,
 ) -> str:
     """AI-powered diff application with conflict resolution.
     
@@ -1269,16 +1299,17 @@ def call_llm_for_apply(
         ... )
         >>> print(updated)
         def new(): pass"""
-    request = _apply_request(file_path, original_content, file_diff, model, extra_prompt, max_tokens, timeout)
+    request = _apply_request(file_path, original_content, file_diff, model, extra_prompt, max_tokens, timeout, windowed)
     client = OpenAI(api_key=resolve_api_key(api_key), base_url=resolve_base_url(base_url), max_retries=0)
     start_time = time.time()
     response = client.chat.completions.create(**request)
     return _apply_response(response, file_path, start_time)
 
 
-def _apply_request(file_path, original_content, file_diff, model, extra_prompt, max_tokens, timeout):
+def _apply_request(file_path, original_content, file_diff, model, extra_prompt, max_tokens, timeout, windowed):
+    system_prompt = APPLY_REGION_PROMPT if windowed else APPLY_SYSTEM_PROMPT
     user_prompt = f"""File: {file_path}
-File contents:
+{'Excerpt' if windowed else 'File contents'}:
 ```
 {original_content}
 ```
@@ -1292,8 +1323,8 @@ Diff to apply:
     if extra_prompt:
         user_prompt += f"\n\n{extra_prompt}"
     messages = [
-        {"role": "system", "content": APPLY_SYSTEM_PROMPT},
-        {"role": "user", "content": model_user_prompt(model, APPLY_SYSTEM_PROMPT, user_prompt)},
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": model_user_prompt(model, system_prompt, user_prompt)},
     ]
     if max_tokens is None:
         max_tokens = sized_max_tokens(original_content, file_diff)
@@ -1409,7 +1440,8 @@ def smart_apply_patch(project_dir, diff_text, user_prompt, args, original_files=
                     original_content = str(mapped)
             elif full_path.exists():
                 # A failed read must not turn an existing file into a new file.
-                original_content = full_path.read_text()
+                with full_path.open(newline='') as source:
+                    original_content = source.read()
             else:
                 print(f"File {file_path} does not exist, treating as new file")
 
@@ -1434,17 +1466,13 @@ def smart_apply_patch(project_dir, diff_text, user_prompt, args, original_files=
                 base_url = resolve_base_url(None)
 
             print(f"Running smartapply in parallel for '{file_path}' using model '{green}{model}{reset}' from '{blue}{domain_for_url(base_url)}{reset}'...")
-            updated_content = call_llm_for_apply_with_think_tool_available(
-                file_path, original_content, file_diff, model,
+            updated_content = _model_repair(
+                file_path, original_content, file_diff, model, force_model=True,
                 api_key=api_key, base_url=base_url,
                 extra_prompt=f"This changeset is from the following instructions:\n{user_prompt}",
                 max_tokens=args.max_tokens)
-            if updated_content.strip() == "":
-                raise SmartApplyError("refusing to write an empty model response")
             full_path.parent.mkdir(parents=True, exist_ok=True)
-            if updated_content and not updated_content.endswith("\n"):
-                updated_content += "\n"
-            full_path.write_text(updated_content)
+            full_path.write_text(updated_content, newline='')
             print(f"\033[1;32mSuccessful 'smartapply' update {file_path}.\033[0m")
             with success_lock:
                 success_files.append(file_path)
@@ -1586,7 +1614,7 @@ def main():
         project_files = []
         for additional_path in args.files:
             if os.path.isfile(additional_path):
-                with open(additional_path, 'r') as f:
+                with open(additional_path, 'r', newline='') as f:
                     project_files.append((additional_path, f.read()))
             elif os.path.isdir(additional_path):
                 project_files.extend(load_project_files(additional_path, project_dir))
@@ -1748,7 +1776,7 @@ def main():
         print(f"API Usage: {total_tokens} tokens, Model used: {green}{args.model}{reset}")
     return exit_status
 
-def swallow_reasoning(full_response: str) -> tuple[str, str]:
+def swallow_reasoning(full_response: str, preserve_whitespace: bool = False) -> tuple[str, str]:
     """
     Extracts and swallows the chain-of-thought reasoning section from the full LLM response.
     Assumes the reasoning block starts with a line beginning with "> Reasoning"
@@ -1773,7 +1801,7 @@ def swallow_reasoning(full_response: str) -> tuple[str, str]:
     
     final_content = re.sub(pattern, replacer, full_response)
     reasoning = "\n".join(reasoning_list)
-    return final_content.strip(), reasoning
+    return (final_content if preserve_whitespace else final_content.strip()), reasoning
 
 def strip_think_tags(response: str) -> str:
     """Remove reasoning and ``<think>`` blocks from an LLM response.

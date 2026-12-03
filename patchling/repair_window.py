@@ -1,0 +1,185 @@
+"""Plan hunk neighborhoods against an immutable source, then assemble checked edits."""
+
+import asyncio
+import re
+from collections import defaultdict
+from dataclasses import dataclass
+
+from .applydiff import _AMBIGUOUS, _parse_hunks, apply_patch_to_content
+
+_RADIUS = 60
+
+
+@dataclass
+class _Window:
+    start: int
+    end: int
+    left: int
+    right: int
+    ops: list
+    hunk: str
+    patch: str
+
+
+def _anchor_key(line):
+    return line.strip().replace("'", '"')
+
+
+def _locate(ops, positions, lines):
+    """All recognizable old-side anchors must agree on one offset."""
+    old = [(kind, text) for kind, text in ops if kind != "add"]
+    candidates = None
+    for offset, (_, text) in enumerate(old):
+        key = _anchor_key(text)
+        if not re.search(r"\w", key) or key not in positions:
+            continue
+        starts = {i - offset for i in positions[key] if 0 <= i - offset <= len(lines) - len(old)}
+        candidates = starts if candidates is None else candidates & starts
+        if not candidates:
+            return None
+    if not candidates or len(candidates) != 1:
+        return None
+    start, = candidates
+    # A unique context anchor can survive while its edit target moves away.
+    # Fuzzy deletions must resemble the row or be bracketed by exact rows.
+    for i, (kind, text) in enumerate(old):
+        if kind != "del" or _anchor_key(text) == _anchor_key(lines[start + i]):
+            continue
+        if (i == 0 or i + 1 == len(old) or old[i - 1][1] != lines[start + i - 1]
+                or old[i + 1][1] != lines[start + i + 1]):
+            return None
+    return start, start + len(old)
+
+
+def _plan(raw, patch):
+    if re.search(r'^[ \t]+@@', patch, re.MULTILINE):
+        return None
+    lines = [line.rstrip('\r\n') for line in raw]
+    positions = defaultdict(list)
+    for i, line in enumerate(raw):
+        positions[_anchor_key(line)].append(i)
+    windows = []
+    cursor = 0
+    for hunk in re.split(r"(?=^@@)", patch, flags=re.MULTILINE):
+        if not hunk.startswith("@@"):
+            continue
+        if re.search(r"^(?:diff --git |--- [^\n]*\n\+\+\+ )", hunk, flags=re.MULTILINE):
+            return None
+        parsed = _parse_hunks(hunk, strict_headers=False)
+        if not parsed or parsed is _AMBIGUOUS or len(parsed) != 1:
+            return None
+        _, ops = parsed[0]
+        if any(kind == "context" and text.strip() in {"..", "...", "....", "…"} for kind, text in ops):
+            return None
+        span = _locate(ops, positions, lines)
+        if span is None or span[0] < cursor:
+            return None
+        start, end = span
+        cursor = end
+        left, right = max(0, start - _RADIUS), min(len(raw), end + _RADIUS)
+        row = start - left + 1
+        new_count = sum(kind != "del" for kind, _ in ops)
+        original_header, *body = hunk.splitlines()
+        section = original_header[2:].partition("@@")[2]
+        header = f"@@ -{row},{end-start} +{row},{new_count} @@{section}"
+        local_patch = "\n".join([header, *body])
+        windows.append(_Window(start, end, left, right, ops, hunk, local_patch))
+    return windows
+
+
+def _replacement(raw, win, response):
+    """Verify padding and context; splice original bytes for every retained line."""
+    lines = response.splitlines()
+    new_count = sum(kind != "del" for kind, _ in win.ops)
+    if len(lines) != win.start - win.left + new_count + win.right - win.end:
+        return None
+    i = 0
+    for line in raw[win.left:win.start]:
+        if lines[i] != line.rstrip("\r\n"):
+            return None
+        i += 1
+    pos = win.start
+    result = []
+    for kind, _ in win.ops:
+        if kind == "add":
+            neighbor = raw[max(win.start, pos - 1)]
+            ending = neighbor[len(neighbor.rstrip("\r\n")):]
+            if not ending:
+                prev = raw[pos - 2] if pos >= 2 else ""
+                ending = prev[len(prev.rstrip("\r\n")):] or "\n"
+            if result and not result[-1].endswith(("\r", "\n")):
+                result[-1] += ending
+            result.append(lines[i] + ending)
+            i += 1
+        else:
+            if kind == "context":
+                if lines[i] != raw[pos].rstrip("\r\n"):
+                    return None
+                result.append(raw[pos])
+                i += 1
+            pos += 1
+    for line in raw[win.end:win.right]:
+        if lines[i] != line.rstrip("\r\n"):
+            return None
+        i += 1
+    if (win.end == len(raw) and result and win.ops[-1][0] == "add"
+            and (win.patch.endswith("\\ No newline at end of file")
+                 or (not raw[-1].endswith(("\r", "\n")) and "\n\\ No newline at end of file" not in win.patch))):
+        result[-1] = result[-1].rstrip("\r\n")
+    return "".join(result)
+
+
+def _repair_steps(original, patch, unwrap, force_model):
+    """Yield model requests, receive each reply, and return the validated splice."""
+    raw = original.splitlines(keepends=True)
+    windows = _plan(raw, patch)
+    if not windows or (len(windows) == 1 and windows[0].left == 0 and windows[0].right == len(raw)):
+        return (yield original, patch, False)
+    pieces = []
+    cursor = 0
+    for win in windows:
+        region = "".join(raw[win.left:win.right])
+        clean = None if force_model or len(windows) == 1 else apply_patch_to_content(region, win.hunk)
+        updated = clean if clean is not None else (yield region, win.patch, True)
+        edit = _replacement(raw, win, updated)
+        if edit is None and clean is None:
+            unwrapped = unwrap(updated, region)
+            if unwrapped != updated:
+                edit = _replacement(raw, win, unwrapped)
+        if edit is None:
+            return None
+        pieces.extend(raw[cursor:win.start])
+        pieces.append(edit)
+        cursor = win.end
+    pieces.extend(raw[cursor:])
+    return "".join(pieces)
+
+
+def _next_repair(steps, reply):
+    """Advance the plan to its next model request or its final file contents."""
+    try:
+        return steps.send(reply), None
+    except StopIteration as finished:
+        return None, finished.value
+
+
+def repair_with_windows(original, patch, repair, unwrap, *, force_model=False):
+    steps = _repair_steps(original, patch, unwrap, force_model)
+    reply = None
+    while True:
+        request, result = _next_repair(steps, reply)
+        if request is None:
+            return result
+        reply = repair(*request)
+
+
+async def arepair_with_windows(original, patch, repair, unwrap):
+    steps = _repair_steps(original, patch, unwrap, False)
+    reply = None
+    while True:
+        # Anchor lookup and splicing may scan a large file. Only model I/O
+        # belongs on the caller's event loop.
+        request, result = await asyncio.to_thread(_next_repair, steps, reply)
+        if request is None:
+            return result
+        reply = await repair(*request)

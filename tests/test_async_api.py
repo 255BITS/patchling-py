@@ -302,3 +302,44 @@ async def test_injected_async_generation_and_legacy_prepend(tmp_path):
         diff = await patchling.agenerate_diff("files", "goal", api_key="test", prepend=str(instructions),
                                                call_llm=custom_model)
     assert diff == "x\n" and warning[0].filename == __file__
+
+
+@pytest.mark.parametrize("damage_padding", [False, True])
+async def test_windowed_repair_preserves_context(transport, monkeypatch, damage_padding):
+    lines = [f"property{i} = 0" for i in range(350)]
+    lines[180:182] = ["[red]", "mode = 'old'"]
+    original = "\r\n".join(lines) + "\r\n"
+    patch = '--- a/settings.ini\n+++ b/settings.ini\n@@ -3,2 +3,2 @@\n [red]\n-mode = "old"\n+mode = "new"'
+    region = "\r\n".join(lines[120:242]) + "\r\n"
+    requests = []
+    validations = []
+    validate = core.llm_output_respects_diff
+
+    def checked(old, new, diff):
+        validations.append((old, new))
+        return validate(old, new, diff)
+
+    def respond(request):
+        body = json.loads(request.content)
+        requests.append(body)
+        prompt = body["messages"][1]["content"]
+        assert f"Excerpt:\n```\n{region}\n```" in prompt
+        assert lines[0] not in prompt and lines[-1] not in prompt
+        reply = region.replace("'old'", '"new"')
+        if damage_padding:
+            reply = reply.replace("property140", "other")
+        return completion(reply.replace("\r\n", "\n"))
+
+    transport(respond)
+    monkeypatch.setattr(core, "llm_output_respects_diff", checked)
+    files = {"settings.ini": original}
+    if damage_padding:
+        with pytest.raises(patchling.SmartApplyError, match="neighborhood"):
+            await patchling.asmartapply(patch, files, api_key="test")
+    else:
+        result = await patchling.asmartapply(patch, files, api_key="test")
+        expected = original.replace("'old'", '"new"')
+        assert result == {"settings.ini": expected}
+        assert validations == [(original, expected)]
+    assert len(requests) == 1
+    assert files == {"settings.ini": original}
