@@ -43,7 +43,7 @@ seconds. A numeric `Retry-After` header overrides the delay, up to 30 seconds.
 - Pass `on_token` to receive each raw text delta from an OpenAI-compatible stream. The return value is still the extracted diff. Anthropic uses a single non-streaming request.
 - `on_usage` runs once after successful generation with a dictionary containing `prompt_tokens`, `completion_tokens`, and `total_tokens`. Missing usage counts default to zero.
 - Supply `call_llm` to use your own transport. It receives the resolved `api_key`, `base_url`, `model`, `messages`, `max_tokens`, `temperature`, `budget_tokens` and, when supplied, `on_token` as keyword arguments. Return an OpenAI-compatible completion object or dictionary with `choices[0].message.content` and optional `usage`.
-- Catch `patchling.IncompleteCompletionError` when the provider reports `length` or `content_filter`, or a stream ends before a terminal choice. Previously delivered tokens may contain a partial diff. The same exception covers Anthropic's `max_tokens` and `refusal` stop reasons.
+- Catch `patchling.IncompleteCompletionError` when the provider reports `length` or `content_filter`, or a stream ends before a terminal choice or delivers additional text after one. Previously delivered tokens may contain a partial diff. Anthropic responses with `max_tokens`, `model_context_window_exceeded`, `pause_turn`, or `refusal` also raise this exception.
 
 **Example:**
 ```python

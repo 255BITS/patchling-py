@@ -44,6 +44,7 @@ from dataclasses import asdict, dataclass, field
 from functools import partial
 from typing import Awaitable, Callable, Optional
 
+from ._completion import IncompleteCompletionError, check_finish_reason
 from .prompts import model_user_prompt
 
 DEFAULT_FILTER_MODEL = "xiaomi/mimo-v2.6-flash"
@@ -962,6 +963,7 @@ def _usage_and_text(response):
         message = choices[0].get("message") if isinstance(choices[0], dict) else None
         if not isinstance(message, dict) or "content" not in message:
             raise _EnvelopeError("missing message content")
+        check_finish_reason(choices[0].get("finish_reason"))
         content = _content_text(message.get("content"))
         prompt, completion, total = _usage_triplet(payload.get("usage") or {})
         return content, prompt, completion, total
@@ -979,6 +981,7 @@ def _usage_and_text(response):
         raise _EnvelopeError("missing message content") from exc
     if message is None or not hasattr(message, "content"):
         raise _EnvelopeError("missing message content")
+    check_finish_reason(getattr(choices[0], "finish_reason", None))
     content = _content_text(message.content)
     prompt, completion, total = _usage_triplet(getattr(payload, "usage", None))
     return content, prompt, completion, total
@@ -1424,7 +1427,7 @@ def _prepare_filter(
         )
         if timeout is not None:
             request["timeout"] = timeout
-        queries.append(_RelevanceQuery(items, request, cache_obj, effort, max_attempts, retry_backoff))
+        queries.append(_RelevanceQuery(items, request, cache_obj, max_attempts, retry_backoff))
     if queries and not api_key:
         raise RuntimeError(
             "PATCHLING_LLM_API_KEY is required for the relevance filter. "
@@ -1441,7 +1444,6 @@ class _RelevanceQuery:
     items: list
     request: dict
     cache: Optional[RelevanceCache]
-    effort: Optional[str]
     max_attempts: int
     retry_backoff: float
     attempt: int = 1
@@ -1456,7 +1458,6 @@ class _RelevanceQuery:
             return False
         self.delay = self.retry_backoff * (2 ** (self.attempt - 1))
         self.attempt += 1
-        self.request["reasoning_effort"] = self.effort
         return True
 
     def failure(self, exc):
@@ -1471,7 +1472,7 @@ class _RelevanceQuery:
 
         try:
             raw, prompt, completion, total = _usage_and_text(response)
-        except _EnvelopeError as exc:
+        except (_EnvelopeError, IncompleteCompletionError) as exc:
             return self.failure(exc)
         parsed, cleaned = parse_relevance_answer(raw)
         usage = dict(raw=raw, prompt_tokens=prompt, completion_tokens=completion, tokens=total)
