@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=84.2.1"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "patchling-mcp"
+version = "0.1.0"
+description = "Scoped Patchling tools for MCP clients over stdio"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+classifiers = ["Operating System :: POSIX"]
+dependencies = ["patchling>=0.9.4,<1", "mcp>=1.28,<2", "anyio>=4,<5"]
+
+[project.scripts]
+patchling-mcp = "patchling_mcp.server:main"
+
+[project.urls]
+Source = "https://github.com/255BITS/patchling-py/tree/main/mcp-server"

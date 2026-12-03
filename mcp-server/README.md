@@ -1,0 +1,69 @@
+# Patchling MCP server
+
+Apply a patch from your editor, ask Patchling to generate an edit, or find the files relevant to a goal. The server speaks MCP over stdio. It requires Python 3.10+, Git, and a POSIX environment such as Linux, macOS, or WSL.
+
+<!-- mcp-name: io.github.255BITS/patchling-mcp -->
+
+## Connect a client
+
+Choose the physical absolute path to the project this server may edit (`pwd -P` inside the project). Replace `/abs/project` in the examples with that path. The server requires `--root` at startup. A client tool call cannot change it.
+
+The examples use the package name for the PyPI release. **Before publication**, clone this repository and insert `--from /abs/patchling-py/mcp-server` between `uvx` and `patchling-mcp` in each example. You can also use the path to a built wheel. Test the local installation with:
+
+```sh
+uvx --from /abs/patchling-py/mcp-server patchling-mcp --help
+```
+
+**Claude Code** — run in the project:
+
+```sh
+claude mcp add --transport stdio --scope local patchling -- uvx patchling-mcp --root /abs/project
+```
+
+**Cursor** — add this entry to the project's `.cursor/mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "patchling": {
+      "command": "uvx",
+      "args": ["patchling-mcp", "--root", "/abs/project"]
+    }
+  }
+}
+```
+
+**Codex** — register the same stdio command:
+
+```sh
+codex mcp add patchling -- uvx patchling-mcp --root /abs/project
+```
+
+## Call the tools
+
+| Tool | Input | Result |
+| --- | --- | --- |
+| `apply_patch` | `diff` and exactly one of `paths` or `files` | With `paths`, edit the selected workspace files and return `changed`. With a `files` map, return `changed` and the updated map in memory. |
+| `generate_and_apply` | `goal`, `paths` | Send selected text to the model, validate its diff against the same paths, apply it, and return `diff` and `changed`. |
+| `filter_relevant` | `goal`, `paths` | Ask the relevance model about the selected files and return matching `paths` in input order. |
+
+Try this `apply_patch` call in MCP Inspector. It runs in memory and needs no model key:
+
+```json
+{
+  "diff": "--- a/note.txt\n+++ b/note.txt\n@@ -1 +1 @@\n-old\n+new\n",
+  "files": {"note.txt": "old\n"}
+}
+```
+
+For a workspace edit, replace `files` with `"paths": ["note.txt"]`. Select exact relative file names, including any intended new files. Their parent directories must exist. For an in-memory creation, declare the new name with a JSON `null` value. Deletions omit the key from the returned map.
+
+Git applies standard hunks in a private scratch directory. On a context mismatch Patchling tries its deterministic appliers, then its model-assisted rewrite with output checks. For model use, provide `PATCHLING_LLM_API_KEY` in the server process environment through your client's local configuration. `PATCHLING_LLM_BASE_URL`, `PATCHLING_MODEL`, `PATCHLING_SMARTAPPLY_MODEL`, and `PATCHLING_FILTER_MODEL` configure the provider and models. A configured key allows an ambiguous `apply_patch` call to send the affected file and hunk to the provider. Review the selected paths before approving a tool call.
+
+The server accepts unified text diffs with paired file headers, including creations and deletions. It refuses path escapes, symlinks, hard-linked files, Git metadata directories, renames, and mode-only changes. Each call accepts up to 128 paths and 16 MiB of selected UTF-8 text. Before writing, the server checks for intervening edits and stages replacements. Replacements are atomic per file. Use a workspace controlled by the operator.
+
+## Inspect locally
+
+```sh
+npx @modelcontextprotocol/inspector --cli uvx --from /abs/patchling-py/mcp-server patchling-mcp --root /abs/project --method tools/list
+```
