@@ -1,5 +1,5 @@
 {
-  "promptVersion": 3,
+  "promptVersion": 4,
   "maxOutputTokens": 1024,
   "reasoningEffort": "low",
   "tokenEstimate": {
@@ -41,7 +41,7 @@
     "encoding": "For each field, write the decimal UTF-8 byte length, a colon, the UTF-8 bytes, and a newline. prompt_version and max_output_tokens are decimal strings. effort_sent is the reasoning-effort string actually sent, or empty when the parameter was omitted or rejected. mode is full, truncated, or binary. note is the exact preview note, or empty. content is the body sent to the model after truncation, not the original file. A full file and a preview whose bytes match do not share a key. Different paths never share a key.",
     "vectors": [
       {
-        "prompt_version": "3",
+        "prompt_version": "4",
         "model": "m",
         "max_output_tokens": "1024",
         "effort_sent": "low",
@@ -50,10 +50,10 @@
         "mode": "full",
         "note": "",
         "content": "",
-        "sha256": "410e63b003a0df8e18269d1b77297ec8bb901be6578c56261bb6159606d4b208"
+        "sha256": "1a7c930ac00167ee829742c026b3482d2db6e606bb0dc07f91ea325c5c76a43f"
       },
       {
-        "prompt_version": "3",
+        "prompt_version": "4",
         "model": "m",
         "max_output_tokens": "1024",
         "effort_sent": "low",
@@ -62,10 +62,10 @@
         "mode": "full",
         "note": "",
         "content": "",
-        "sha256": "1beb2b108f5a538cb6188ba61ac10393b2d946ad8855f8ddb789736d95dcfd08"
+        "sha256": "517e14e294767603201add650c0b377cac8947b9a9ec6bef33f5baabb1bd2d52"
       },
       {
-        "prompt_version": "3",
+        "prompt_version": "4",
         "model": "m",
         "max_output_tokens": "128",
         "effort_sent": "low",
@@ -74,10 +74,10 @@
         "mode": "full",
         "note": "",
         "content": "v = 1\n",
-        "sha256": "4c635fbcf4c2316dd7e876dbc7623593b1fdf37c151eb4bc617d501f66ca53d5"
+        "sha256": "6ba90055a19281bd971c3ab623d5d706b6def33d378db1f644e9255477f25f32"
       },
       {
-        "prompt_version": "3",
+        "prompt_version": "4",
         "model": "m",
         "max_output_tokens": "1024",
         "effort_sent": "",
@@ -86,10 +86,10 @@
         "mode": "full",
         "note": "",
         "content": "é",
-        "sha256": "b04f8ba70487cf354258d98902bed43b7159e526760315d1d0102d7b80362cb9"
+        "sha256": "7ad6004233649eb27697609fe9143b90258fbaf85f342f675b723fc356728e60"
       },
       {
-        "prompt_version": "3",
+        "prompt_version": "4",
         "model": "m",
         "max_output_tokens": "1024",
         "effort_sent": "low",
@@ -98,10 +98,10 @@
         "mode": "full",
         "note": "",
         "content": "abc",
-        "sha256": "98f5da60c1d2001abfcb8bb8b9e7f2fa61b6636e7a91efa0bde86f8a6b858347"
+        "sha256": "50c7f10b45f0fb7c31cd4f655c775d1771945da1c459333435d83a3a697ba864"
       },
       {
-        "prompt_version": "3",
+        "prompt_version": "4",
         "model": "m",
         "max_output_tokens": "1024",
         "effort_sent": "low",
@@ -110,10 +110,10 @@
         "mode": "truncated",
         "note": "Note: truncated",
         "content": "abc",
-        "sha256": "accdc713f73c3b5e334ed3d0cd502e18569b921a5a549dadc92c53623878b824"
+        "sha256": "47bda8808537a4c5ee126dfed7e9030521248a8593004239a4b53b4ed8edcc4e"
       },
       {
-        "prompt_version": "3",
+        "prompt_version": "4",
         "model": "m",
         "max_output_tokens": "1024",
         "effort_sent": "low",
@@ -122,7 +122,7 @@
         "mode": "full",
         "note": "",
         "content": "\uFEFFhello",
-        "sha256": "10ab643166b5e542fd46b7b0e78b3036438a5359de21a1e8ceaf2c28e586f6c9"
+        "sha256": "bba6d4a39a47d07caa82d84c6d11045f8faeacd76a541df88991170709b0aacc"
       }
     ]
   },

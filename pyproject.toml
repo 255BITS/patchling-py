@@ -58,4 +58,4 @@ version = { attr = "patchling.__version__" }
 include = ["patchling*"]
 
 [tool.setuptools.package-data]
-patchling = ["py.typed"]
+patchling = ["py.typed", "parity/*.json"]
