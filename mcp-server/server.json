@@ -1,0 +1,21 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.255BITS/patchling-mcp",
+  "description": "Apply unified diffs, generate scoped edits, and find relevant files with Patchling over stdio.",
+  "version": "0.1.0",
+  "repository": {"url": "https://github.com/255BITS/patchling-py", "source": "github", "subfolder": "mcp-server"},
+  "packages": [{
+    "registryType": "pypi",
+    "identifier": "patchling-mcp",
+    "version": "0.1.0",
+    "runtimeHint": "uvx",
+    "transport": {"type": "stdio"},
+    "packageArguments": [{
+      "type": "named", "name": "--root", "format": "filepath", "isRequired": true,
+      "description": "Absolute path to the workspace authorized for this server"
+    }],
+    "environmentVariables": [{
+      "name": "PATCHLING_LLM_API_KEY", "description": "Optional model provider key for generation, filtering, and ambiguous patches", "isSecret": true
+    }]
+  }]
+}

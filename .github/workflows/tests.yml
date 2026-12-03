@@ -18,12 +18,12 @@ jobs:
     - name: Install dependencies
       run: |
         python -m pip install --upgrade pip
-        pip install -e ".[test]" ./shim
+        pip install -e ".[test]" ./shim ./mcp-server
         pip install pytest
 
     - name: Run tests
       run: |
-        pytest -v tests/
+        pytest -v tests/ mcp-server/tests/
         python -I shim/tests/installed.py
 
     env:
