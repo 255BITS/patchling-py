@@ -1,0 +1,27 @@
+name: Differential parity
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  parity:
+    name: JS and Python applier parity
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: 255BITS/patchling
+          ref: main
+          path: js
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          path: python
+          persist-credentials: false
+      - uses: ./js/.github/actions/differential-parity
