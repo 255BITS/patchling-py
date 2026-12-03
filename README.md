@@ -89,6 +89,8 @@ See [examples/usage_example.py](examples/usage_example.py) for a runnable versio
 
 ---
 
+Use Patchling as an agent tool with the **OpenAI Agents SDK**, **Claude Agent SDK**, or **LangChain**. Each adapter can propose an edit from a goal or apply a supplied diff to an in-memory snapshot. [Setup and runnable offline examples](examples/integrations/README.md)
+
 ## Core API
 
 - `generate_diff(environment: str, goal: str, model: str = ...) -> str` — generates a unified diff implementing the goal. `model` defaults to the `PATCHLING_MODEL` env var.

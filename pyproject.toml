@@ -35,8 +35,16 @@ dependencies = [
 
 [project.optional-dependencies]
 tokens = ["tiktoken>=0.7.0"]
-test = ["pytest", "pytest-mock"]
+test = [
+    "pytest",
+    "pytest-mock",
+    "pytest-socket",
+    "patchling[openai-agents,claude-agent-sdk,langchain]",
+]
 docs = ["mkdocs", "mkdocs-material"]
+openai-agents = ["openai-agents>=0.26.2"]
+claude-agent-sdk = ["claude-agent-sdk>=0.2.189"]
+langchain = ["langchain-core>=1.0,<2"]
 
 [project.urls]
 Homepage = "https://github.com/255BITS/patchling-py"
