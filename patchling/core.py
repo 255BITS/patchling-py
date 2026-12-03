@@ -17,7 +17,7 @@ import argparse
 import pkgutil
 import contextvars
 from pkgutil import get_data
-import threading
+from concurrent.futures import ThreadPoolExecutor
 from threading import Lock
 import shutil
 import base64
@@ -44,6 +44,7 @@ from .applydiff import (
 from .env import DEFAULT_BASE_URL, DEFAULT_MODEL, get_env
 
 VERBOSE = False
+_DEFAULT_APPLY_CONCURRENCY = 8
 diff_context = contextvars.ContextVar('diffcontent', default=[])
 
 def create_diff_toolbox():
@@ -280,6 +281,7 @@ def call_llm(
     temperature: float,
     budget_tokens: int | None = None,
     reasoning_effort: str | None = None,
+    timeout: float | None = None,
 ) -> Any:
     # Check if we're using Anthropic
     if "api.anthropic.com" in base_url:
@@ -319,7 +321,7 @@ def call_llm(
             data["thinking"] = {"budget_tokens": budget_tokens, "type": "enabled"}
         
         # Make the API call
-        response = requests.post(anthropic_url, headers=headers, json=data)
+        response = requests.post(anthropic_url, headers=headers, json=data, timeout=timeout)
         response_data = response.json()
         
         if 'error' in response_data:
@@ -378,6 +380,8 @@ def call_llm(
             "max_tokens": max_tokens,
             "temperature": temperature,
         }
+        if timeout is not None:
+            request["timeout"] = timeout
         # Relevance checks set this so a reasoning model does not spend the
         # whole completion budget on hidden reasoning and return an empty answer.
         if reasoning_effort:
@@ -466,6 +470,7 @@ def call_llm_for_diff(
     base_url: str | None = None,
     budget_tokens: int | None = None,
     images: list[dict[str, str]] | None = None,
+    timeout: float | None = None,
 ) -> tuple[str, str, int, int, int]:
     enc = tiktoken.get_encoding("o200k_base")
     
@@ -527,7 +532,8 @@ You must include the '--- file' and/or '+++ file' part of the diff. File modific
         messages=messages,
         max_tokens=max_tokens,
         budget_tokens=budget_tokens,
-        temperature=temperature
+        temperature=temperature,
+        **({"timeout": timeout} if timeout is not None else {}),
     )
     if VERBOSE:
         print("Debug: Raw LLM Response\n---")
@@ -660,8 +666,10 @@ def generate_diff(
     prepend: str | None = None,
     anthropic_budget_tokens: int | str | None = None,
     images: list[str] | None = None,
+    *,
+    timeout: float | None = None,
 ) -> str:
-    """API: Generate a git diff from the environment and goal.
+    """Generate a git diff, with an optional provider request timeout in seconds.
 
     prepend is instruction text for the system prompt. An existing local file
     path is accepted with a DeprecationWarning for one release. HTTP(S) URLs
@@ -698,6 +706,7 @@ def generate_diff(
         base_url=base_url,
         budget_tokens=int(anthropic_budget_tokens) if anthropic_budget_tokens is not None else None,
         images=encoded_images,
+        timeout=timeout,
     )
     return diff_text
 
@@ -735,6 +744,9 @@ def smartapply(
     api_key: str | None = None,
     base_url: str | None = None,
     max_tokens: int | None = None,
+    *,
+    timeout: float | None = None,
+    concurrency: int = _DEFAULT_APPLY_CONCURRENCY,
 ) -> dict[str, str]:
     """Applies unified diffs to file contents with AI-powered conflict resolution.
     
@@ -750,6 +762,8 @@ def smartapply(
         files: Dictionary of {file_path: content} to modify
         model: LLM to use for conflict resolution (default: DEFAULT_MODEL, deepseek/deepseek-v4.1-flash-1017)
         api_key: Optional API key override
+        timeout: Provider request timeout in seconds for each file
+        concurrency: Maximum files processed at once (default 8)
         base_url: Optional API base URL override
 
     Returns:
@@ -778,6 +792,8 @@ def smartapply(
         def new():
             pass
     """
+    if isinstance(concurrency, bool) or not isinstance(concurrency, int) or concurrency < 1:
+        raise ValueError("concurrency must be a positive integer")
     if model is None:
         model = resolve_model(None)
     parsed_diffs = parse_diff_per_file(diff_text)
@@ -791,66 +807,47 @@ def smartapply(
     # Copy so a failure cannot hand back a half-mutated caller dict, and so
     # the input is left alone as the docstring promises.
     result = dict(files)
-    originals = {path: result.get(path, "") for path, _patch in parsed_diffs}
-    errors = []
-    error_lock = Lock()
+    originals = {path: result.get(path, "") for path, _ in parsed_diffs}
 
-    def process_file(path, patch):
-        try:
-            original = originals.get(path, "")
-            if original is None:
-                original = ""
-            # Handle file deletions
-            if '+++ /dev/null' in patch:
-                with error_lock:
-                    result.pop(path, None)
-                return
-            # Deterministic fast path: a clean hunk never needs the model, so
-            # a model that drops each file's first line cannot corrupt it.
-            deterministic = apply_patch_to_content(original, patch)
-            if deterministic is None:
-                # Wrong context / ellipsis: change only +/- lines, and do not
-                # copy the diff's mismatched context into the file.
-                deterministic = apply_changes_only(original, patch)
-            if deterministic is not None:
-                with error_lock:
-                    result[path] = deterministic
-                return
-            updated = call_llm_for_apply_with_think_tool_available(
-                path, original, patch, model,
-                api_key=api_key, base_url=base_url, max_tokens=max_tokens,
+    def process_file(file_patch):
+        path, patch = file_patch
+        original = originals[path]
+        if original is None:
+            original = ""
+        # Handle file deletions
+        if '+++ /dev/null' in patch:
+            return path, None
+        # Deterministic fast path: a clean hunk never needs the model, so
+        # a model that drops each file's first line cannot corrupt it.
+        deterministic = apply_patch_to_content(original, patch)
+        if deterministic is None:
+            # Wrong context / ellipsis: change only +/- lines, and do not
+            # copy the diff's mismatched context into the file.
+            deterministic = apply_changes_only(original, patch)
+        if deterministic is not None:
+            return path, deterministic
+        updated = call_llm_for_apply_with_think_tool_available(
+            path, original, patch, model,
+            api_key=api_key, base_url=base_url, max_tokens=max_tokens, timeout=timeout,
+        )
+        cleaned = strip_bad_output(updated, original)
+        if output_collapsed(original, cleaned, patch):
+            raise SmartApplyError(
+                f"LLM output for {path} is empty or drastically shorter than the file"
             )
-            cleaned = strip_bad_output(updated, original)
-            if output_collapsed(original, cleaned, patch):
-                raise SmartApplyError(
-                    f"LLM output for {path} is empty or drastically shorter than the file"
-                )
-            if not llm_output_respects_diff(original, cleaned, patch):
-                raise SmartApplyError(
-                    f"LLM output for {path} changed lines other than the diff's "
-                    "additions and deletions"
-                )
-            with error_lock:
-                result[path] = cleaned
-        except Exception as exc:
-            # Capture here so the worker does not dump a traceback through
-            # threading.excepthook. The caller sees the original exception.
-            with error_lock:
-                errors.append(exc)
+        if not llm_output_respects_diff(original, cleaned, patch):
+            raise SmartApplyError(
+                f"LLM output for {path} changed lines other than the diff's "
+                "additions and deletions"
+            )
+        return path, cleaned
 
-    threads = []
-
-    for path, patch in parsed_diffs:
-        thread = threading.Thread(target=process_file, args=(path, patch))
-        thread.start()
-        threads.append(thread)
-
-    # Wait for all threads to complete
-    for thread in threads:
-        thread.join()
-
-    if errors:
-        raise errors[0]
+    with ThreadPoolExecutor(max_workers=concurrency) as pool:
+        for path, updated in pool.map(process_file, parsed_diffs):
+            if updated is None:
+                result.pop(path, None)
+            else:
+                result[path] = updated
 
     return result
 
@@ -932,12 +929,19 @@ def absolute_to_relative(absolute_path):
 def colorize_warning_warning(message):
     return f"\033[91m\033[1m{message}\033[0m"
 
-def call_llm_for_apply_with_think_tool_available(file_path, original_content, file_diff, model, api_key=None, base_url=None, extra_prompt=None, max_tokens=None):
+def call_llm_for_apply_with_think_tool_available(
+    file_path, original_content, file_diff, model,
+    api_key=None, base_url=None, extra_prompt=None, max_tokens=None, timeout=None,
+):
     parser = XMLParser("think")
     toolbox = create_think_toolbox()
     if max_tokens is None:
         max_tokens = sized_max_tokens(original_content, file_diff)
-    full_response = call_llm_for_apply(file_path, original_content, file_diff, model, api_key=api_key, base_url=base_url, extra_prompt=extra_prompt, max_tokens=max_tokens)
+    full_response = call_llm_for_apply(
+        file_path, original_content, file_diff, model, api_key=api_key,
+        base_url=base_url, extra_prompt=extra_prompt, max_tokens=max_tokens,
+        **({"timeout": timeout} if timeout is not None else {}),
+    )
     full_response, reasoning = swallow_reasoning(full_response)
     if reasoning and len(reasoning) > 0:
         print("Swallowed reasoning", reasoning)
@@ -970,6 +974,7 @@ def call_llm_for_apply(
     base_url: str | None = None,
     extra_prompt: str | None = None,
     max_tokens: int | None = None,
+    timeout: float | None = None,
 ) -> str:
     """AI-powered diff application with conflict resolution.
     
@@ -1033,10 +1038,13 @@ Diff to apply:
         max_tokens = sized_max_tokens(original_content, file_diff)
     client = OpenAI(api_key=api_key, base_url=base_url, max_retries=0)
     start_time = time.time()
-    response = client.chat.completions.create(model=model,
+    response = client.chat.completions.create(
+        model=model,
         messages=messages,
         temperature=0.0,
-        max_tokens=max_tokens)
+        max_tokens=max_tokens,
+        **({"timeout": timeout} if timeout is not None else {}),
+    )
     full_response = response.choices[0].message.content
     if full_response is None:
         raise SmartApplyError(f"LLM returned no content while applying {file_path}")
@@ -1105,13 +1113,13 @@ def smart_apply_patch(project_dir, diff_text, user_prompt, args, original_files=
         if args.beep:
             print("\a")
         return SmartApplyResult(error=message)
-    threads = []
     success_files = []
     skipped_files = []
     failures = {}
     success_lock = Lock()
 
-    def process_file(file_path, file_diff):
+    def process_file(file_patch):
+        file_path, file_diff = file_patch
         try:
             full_path = resolve_within(project_dir, file_path)
             if VERBOSE:
@@ -1184,12 +1192,8 @@ def smart_apply_patch(project_dir, diff_text, user_prompt, args, original_files=
             with success_lock:
                 failures[file_path] = str(e)
 
-    for file_path, file_diff in parsed_diffs:
-        thread = threading.Thread(target=process_file, args=(file_path, file_diff))
-        thread.start()
-        threads.append(thread)
-    for thread in threads:
-        thread.join()
+    with ThreadPoolExecutor(max_workers=_DEFAULT_APPLY_CONCURRENCY) as pool:
+        list(pool.map(process_file, parsed_diffs))
     elapsed = time.time() - start_time
     minutes, seconds = divmod(int(elapsed), 60)
     time_str = f"{minutes}m {seconds}s" if minutes else f"{seconds}s"

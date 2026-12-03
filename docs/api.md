@@ -17,6 +17,8 @@ def generate_diff(
     prepend: str | None = None,  # Instruction text prepended to the system prompt
     anthropic_budget_tokens: int | None = None,
     images: list[str] | None = None,  # List of image file paths encoded and sent with the prompt
+    *,
+    timeout: float | None = None,  # Provider request timeout in seconds
 ) -> str
 ```
 **Note:** Built with the [AI Agent Toolbox](https://github.com/255BITS/ai-agent-toolbox) for reliable tool parsing across models and frameworks
@@ -60,6 +62,9 @@ def smartapply(  # AI-powered patch resolver
     api_key: str | None = None,
     base_url: str | None = None,
     max_tokens: int | None = None,  # sized from the file when omitted
+    *,
+    timeout: float | None = None,  # Per provider request, in seconds
+    concurrency: int = 8,  # Maximum files processed at once
 ) -> dict[str, str]
 ```
 **Applies diffs with AI-powered conflict resolution**
@@ -202,6 +207,7 @@ def filter_relevant(
     on_oversize: str = "truncate",  # include, exclude, or truncate
     on_binary: str = "exclude",     # include, exclude, or truncate
     skip_patterns=None,         # lockfile/generated globs; () disables
+    timeout: float | None = None,  # Per provider attempt, in seconds
 ) -> FilterRelevantResult
 ```
 
