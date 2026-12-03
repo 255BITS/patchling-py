@@ -89,15 +89,17 @@ def test_generated_multi_file_diff_applies_end_to_end(monkeypatch, fake_tiktoken
     ],
 )
 def test_apply_uses_real_xml_parser_and_toolbox(
-    monkeypatch, capsys, response, expected, dispatches_tool
+    monkeypatch, capsys, caplog, response, expected, dispatches_tool
 ):
     monkeypatch.setattr(core, "call_llm_for_apply", lambda *args, **kwargs: response)
+    caplog.set_level("DEBUG", logger="patchling.core")
     actual = core.call_llm_for_apply_with_think_tool_available(
         "file.txt", "old content", "diff", "test-model", max_tokens=128
     )
     assert actual == expected
+    assert capsys.readouterr().out == ""
     if dispatches_tool:
-        assert "Swallowed thoughts plan π" in capsys.readouterr().out
+        assert "Swallowed thoughts plan π" in caplog.messages
 
 
 def test_apply_provider_failure_is_not_hidden_by_toolbox(monkeypatch):

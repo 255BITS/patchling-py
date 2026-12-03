@@ -8,10 +8,12 @@ from __future__ import annotations
 
 from pathlib import Path
 import difflib
+import logging
 import re
 import hashlib
 from collections import Counter, defaultdict
 
+from ._diagnostics import diagnostic_logger
 from .editblocks import apply_edit_blocks, is_parsed_edit_block, read_edit_blocks
 
 # Same separators as extractDiffBlocks in 255BITS/patchling (src/text.js).
@@ -149,6 +151,8 @@ def apply_diff(project_dir: str | Path, diff_text: str) -> bool:
     from pathlib import Path
     import re, hashlib
 
+    log = diagnostic_logger(logging.getLogger(__name__))
+
     def file_hash(filepath):
         h = hashlib.sha256()
         with open(filepath, "rb") as f:
@@ -182,12 +186,12 @@ def apply_diff(project_dir: str | Path, diff_text: str) -> bool:
                 else:
                     m = hunk_header_re.match(line.strip())
                     if not m:
-                        print("Invalid hunk header:", line)
+                        log.info("Invalid hunk header: %s", line)
                         return False
                     orig_start = int(m.group(1)) if m.group(1) is not None else 1
                 hunk_start_index = orig_start - 1  # diff headers are 1-indexed
                 if hunk_start_index > len(original_lines):
-                    print("Hunk start index beyond file length")
+                    log.info("Hunk start index beyond file length")
                     return False
                 new_lines.extend(original_lines[current_index:hunk_start_index])
                 current_index = hunk_start_index
@@ -199,11 +203,11 @@ def apply_diff(project_dir: str | Path, diff_text: str) -> bool:
                         # Context line must match exactly.
                         expected = pline[1:]
                         if current_index >= len(original_lines):
-                            print("Context line expected but file ended")
+                            log.info("Context line expected but file ended")
                             return False
                         orig_line = original_lines[current_index].rstrip("\n")
                         if orig_line != expected:
-                            print("Context line mismatch. Expected:", expected, "Got:", orig_line)
+                            log.info("Context line mismatch. Expected: %s Got: %s", expected, orig_line)
                             return False
                         new_lines.append(original_lines[current_index])
                         current_index += 1
@@ -211,11 +215,11 @@ def apply_diff(project_dir: str | Path, diff_text: str) -> bool:
                         # Removal line: verify and skip from original.
                         expected = pline[1:]
                         if current_index >= len(original_lines):
-                            print("Removal line expected but file ended")
+                            log.info("Removal line expected but file ended")
                             return False
                         orig_line = original_lines[current_index].rstrip("\n")
                         if orig_line != expected:
-                            print("Removal line mismatch. Expected:", expected, "Got:", orig_line)
+                            log.info("Removal line mismatch. Expected: %s Got: %s", expected, orig_line)
                             return False
                         current_index += 1
                     elif pline.startswith("+"):
@@ -225,17 +229,17 @@ def apply_diff(project_dir: str | Path, diff_text: str) -> bool:
                         try:
                             expected = pline
                             if current_index >= len(original_lines):
-                                print("We are trying a smart diff, dumb diff failed")
+                                log.info("We are trying a smart diff, dumb diff failed")
                                 return False
                             orig_line = original_lines[current_index].rstrip("\n")
                             if orig_line != expected:
-                                print("We are trying a smart diff, dumb diff failed")
+                                log.info("We are trying a smart diff, dumb diff failed")
                                 return False
                             new_lines.append(original_lines[current_index])
                             current_index += 1
                         except Exception as e:
-                            print("We are trying a smart diff, dumb diff failed")
-                            print("Exception while applying dumb diff:", e)
+                            log.info("We are trying a smart diff, dumb diff failed")
+                            log.info("Exception while applying dumb diff: %s", e)
                             return False
 
                     i += 1
@@ -258,14 +262,14 @@ def apply_diff(project_dir: str | Path, diff_text: str) -> bool:
     # Parse the diff into per-file patches.
     file_patches = parse_diff_per_file(diff_text)
     if not file_patches:
-        print("No file patches found in diff.")
+        log.info("No file patches found in diff.")
         return False
 
     if is_parsed_edit_block(file_patches[0][1]):
         try:
             return apply_edit_files(project_dir, file_patches)
         except ValueError as exc:
-            print(str(exc))
+            log.info("%s", exc)
             return False
 
     # Reject any path that escapes project_dir before touching the filesystem.
@@ -273,7 +277,7 @@ def apply_diff(project_dir: str | Path, diff_text: str) -> bool:
         try:
             resolve_within(project_dir, file_path)
         except UnsafePathError as exc:
-            print(str(exc))
+            log.info("%s", exc)
             return False
 
     # Record original file hashes.
@@ -296,13 +300,13 @@ def apply_diff(project_dir: str | Path, diff_text: str) -> bool:
                 if not target_file.exists():
                     any_change = True
                 else:
-                    print(f"Failed to delete file: {target_file}")
+                    log.info("Failed to delete file: %s", target_file)
                     return False
         else:
             # Modification or new file creation.
             success = apply_patch_to_file(target_file, patch)
             if not success:
-                print(f"Failed to apply patch to file: {target_file}")
+                log.info("Failed to apply patch to file: %s", target_file)
                 return False
 
     # Verify that at least one file was changed by comparing hashes.
@@ -312,7 +316,7 @@ def apply_diff(project_dir: str | Path, diff_text: str) -> bool:
             if not target_file.exists():
                 any_change = True
             else:
-                print(f"Expected deletion but file still exists: {target_file}")
+                log.info("Expected deletion but file still exists: %s", target_file)
                 return False
         else:
             old_hash = original_hashes.get(file_path)
@@ -321,13 +325,13 @@ def apply_diff(project_dir: str | Path, diff_text: str) -> bool:
                 if old_hash != new_hash:
                     any_change = True
                 else:
-                    print(f"No change detected in file: {target_file}")
+                    log.info("No change detected in file: %s", target_file)
             else:
-                print(f"Expected modification or creation but file is missing: {target_file}")
+                log.info("Expected modification or creation but file is missing: %s", target_file)
                 return False
 
     if not any_change:
-        print("Patch applied but no file modifications detected.")
+        log.info("Patch applied but no file modifications detected.")
         return False
     return True
 
