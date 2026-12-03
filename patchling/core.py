@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+from collections.abc import Callable
 from functools import cache
 from pathlib import Path
+from types import SimpleNamespace
 from dataclasses import dataclass, field
 from typing import Any, Literal
 from urllib.parse import urlparse
 import subprocess
 import hashlib
+import logging
 import re
 import time
 import os
@@ -26,10 +29,11 @@ import mimetypes
 import weakref
 import warnings
 
-import openai
 from openai import OpenAI
 import requests
 from ai_agent_toolbox import Toolbox, XMLParser
+from . import _completion
+from ._completion import IncompleteCompletionError
 from .applydiff import (
     apply_diff,
     extract_diff_blocks,
@@ -44,6 +48,7 @@ from .applydiff import (
 from .env import DEFAULT_BASE_URL, DEFAULT_MODEL, get_env
 from .relevance import count_tokens
 
+logger = logging.getLogger(__name__)
 VERBOSE = False
 _DEFAULT_APPLY_CONCURRENCY = 8
 diff_context = contextvars.ContextVar('diffcontent', default=[])
@@ -282,7 +287,10 @@ def call_llm(
     temperature: float,
     budget_tokens: int | None = None,
     reasoning_effort: str | None = None,
+    *,
     timeout: float | None = None,
+    on_token: Callable[[str], None] | None = None,
+    max_retries: int = 3,
 ) -> Any:
     # Check if we're using Anthropic
     if "api.anthropic.com" in base_url:
@@ -309,7 +317,7 @@ def call_llm(
         data = {
             "model": model,
             "messages": filtered_messages,
-            "max_tokens": max_tokens,
+            "max_tokens": 32000 if max_tokens is None else max_tokens,
             "temperature": temperature
         }
         
@@ -321,34 +329,21 @@ def call_llm(
             data["temperature"] = 1
             data["thinking"] = {"budget_tokens": budget_tokens, "type": "enabled"}
         
-        # Make the API call
-        response = requests.post(anthropic_url, headers=headers, json=data, timeout=timeout)
-        response_data = response.json()
-        
+        def send():
+            response = requests.post(
+                anthropic_url, headers=headers, json=data,
+                **({"timeout": timeout} if timeout is not None else {}),
+            )
+            response.raise_for_status()
+            return response
+
+        response_data = _completion.request_with_backoff(send, max_retries).json()
         if 'error' in response_data:
-            print(f"Error from Anthropic API: {response_data}")
-            return response_data
-        
-        # Format response to match OpenAI structure for compatibility
-        class OpenAICompatResponse:
-            class Choice:
-                class Message:
-                    def __init__(self, content):
-                        self.content = content
-                
-                def __init__(self, message):
-                    self.message = message
-            
-            class Usage:
-                def __init__(self, prompt_tokens, completion_tokens, total_tokens):
-                    self.prompt_tokens = prompt_tokens
-                    self.completion_tokens = completion_tokens
-                    self.total_tokens = total_tokens
-            
-            def __init__(self, choices, usage):
-                self.choices = choices
-                self.usage = usage
-        
+            raise RuntimeError(f"Error from Anthropic API: {response_data['error']}")
+        stop_reason = response_data.get("stop_reason")
+        if stop_reason in ("max_tokens", "refusal"):
+            raise IncompleteCompletionError(f"LLM completion was incomplete (stop_reason: {stop_reason}).")
+
         # Get content from the response
         thinking_items = [item["thinking"] for item in response_data["content"] if item["type"] == "thinking"]
         text_items = [item["text"] for item in response_data["content"] if item["type"] == "text"]
@@ -366,45 +361,41 @@ def call_llm(
         output_tokens = response_data["usage"]["output_tokens"]
         total_tokens = input_tokens + output_tokens
         
-        # Create the response object with usage information
-        message = OpenAICompatResponse.Choice.Message(message_content)
-        choice = OpenAICompatResponse.Choice(message)
-        usage = OpenAICompatResponse.Usage(input_tokens, output_tokens, total_tokens)
-        
-        return OpenAICompatResponse([choice], usage)
+        usage = SimpleNamespace(prompt_tokens=input_tokens, completion_tokens=output_tokens, total_tokens=total_tokens)
+        return _completion.completion(message_content, usage, stop_reason)
     else:
-        # Use OpenAI client as before
         client = OpenAI(api_key=api_key, base_url=base_url, max_retries=0)
-        request = {
-            "model": model,
-            "messages": messages,
-            "max_tokens": max_tokens,
-            "temperature": temperature,
-        }
+        request = {"model": model, "messages": messages, "temperature": temperature}
         if timeout is not None:
             request["timeout"] = timeout
+        if max_tokens is not None:
+            request["max_tokens"] = max_tokens
+        if on_token is not None:
+            # extra_body also works on SDKs predating the stream_options keyword.
+            request.update(stream=True, extra_body={"stream_options": {"include_usage": True}})
         # Relevance checks set this so a reasoning model does not spend the
         # whole completion budget on hidden reasoning and return an empty answer.
         if reasoning_effort:
             request["reasoning_effort"] = reasoning_effort
+
+        def send():
+            return client.chat.completions.create(**request)
+
         try:
-            response = client.chat.completions.create(**request)
+            response = _completion.request_with_backoff(send, max_retries)
         except TypeError as exc:
-            # Retry once, without the parameter, only when this call sent it
-            # and the error says the parameter is unsupported. A generic
-            # TypeError is not retried, and a call that did not send
-            # reasoning_effort is made exactly once.
-            if "reasoning_effort" in request and _provider_rejected_reasoning_effort(exc):
-                request.pop("reasoning_effort", None)
-                response = client.chat.completions.create(**request)
-                # The caller asked for an effort this SDK refused. Record that
-                # nothing was sent so a relevance decision is not cached under
-                # the requested effort.
-                note_effort_sent(response, "")
-                return response
-            raise
-        if "reasoning_effort" in request:
-            note_effort_sent(response, request["reasoning_effort"])
+            if "reasoning_effort" not in request or not _provider_rejected_reasoning_effort(exc):
+                raise
+            del request["reasoning_effort"]
+            response = _completion.request_with_backoff(send, max_retries)
+
+        if on_token is not None:
+            response = _completion.consume_stream(response, on_token)
+        choices = _completion.field(response, "choices")
+        if choices:
+            _completion.check_finish_reason(_completion.field(choices[0], "finish_reason"))
+        if reasoning_effort:
+            note_effort_sent(response, request.get("reasoning_effort", ""))
         return response
 
 
@@ -485,19 +476,24 @@ def call_llm_for_diff(
     files_content: str,
     model: str,
     temperature: float = 1.0,
-    max_tokens: int = 30000,
+    max_tokens: int | None = None,
     api_key: str | None = None,
     base_url: str | None = None,
     budget_tokens: int | None = None,
     images: list[dict[str, str]] | None = None,
+    *,
     timeout: float | None = None,
+    on_token: Callable[[str], None] | None = None,
+    on_usage: Callable[[dict[str, int]], None] | None = None,
+    call_llm: Callable[..., Any] | None = None,
+    _cli_logger: logging.Logger | None = None,
 ) -> tuple[str, str, int, int, int]:
-    # Use colors in print statements
-    red = "\033[91m"
-    green = "\033[92m"
-    blue = "\033[94m"
-    reset = "\033[0m"
-    start_time = time.time()
+    if call_llm is None:
+        from .core import call_llm
+
+    log = _cli_logger or logger
+    green, blue, reset = ("\033[92m", "\033[94m", "\033[0m") if _cli_logger else ("", "", "")
+    start_time = time.monotonic()
 
     tool_prompt="""Save the calculated diff as used in 'git apply'. Should include the file and line number. For example:
 ```diff
@@ -516,8 +512,6 @@ You must include the '--- file' and/or '+++ file' part of the diff. File modific
     if 'gemini' in model:
         user_prompt = system_prompt + "\n" + user_prompt
 
-    input_content = system_prompt + "\n" + user_prompt + "\n" + files_content
-    token_count = _count_prompt_tokens(input_content)
     user_content = user_prompt + "\n" + files_content
     if images:
         content_blocks = [{"type": "text", "text": user_content}]
@@ -531,18 +525,22 @@ You must include the '--- file' and/or '+++ file' part of the diff. File modific
         {"role": "user", "content": user_content},
     ]
 
-    if VERBOSE:
-        print(f"{green}Using {model}{reset}")
-        print(f"{green}SYSTEM PROMPT{reset}")
-        print(system_prompt)
-        print(f"{green}USER PROMPT{reset}")
-        print(user_prompt, "+", _count_prompt_tokens(files_content), "tokens of file content")
-    else:
-        print(f"Generating diff using model '{green}{model}{reset}' from '{blue}{domain_for_url(base_url)}{reset}' with {token_count} input tokens...")
-
     api_key = resolve_api_key(api_key)
     base_url = resolve_base_url(base_url)
 
+    if log.isEnabledFor(logging.DEBUG):
+        log.debug("%sUsing %s%s", green, model, reset)
+        log.debug("%sSYSTEM PROMPT%s\n%s", green, reset, system_prompt)
+        log.debug("%sUSER PROMPT%s\n%s + %d tokens of file content", green, reset, user_prompt, _count_prompt_tokens(files_content))
+    elif log.isEnabledFor(logging.INFO):
+        input_content = system_prompt + "\n" + user_prompt + "\n" + files_content
+        token_count = _count_prompt_tokens(input_content)
+        log.info("Generating diff using model '%s%s%s' from '%s%s%s' with %d input tokens...",
+                 green, model, reset, blue, domain_for_url(base_url), reset, token_count)
+
+    options = {"on_token": on_token} if on_token is not None else {}
+    if timeout is not None:
+        options["timeout"] = timeout
     response = call_llm(
         api_key=api_key,
         base_url=base_url,
@@ -551,51 +549,39 @@ You must include the '--- file' and/or '+++ file' part of the diff. File modific
         max_tokens=max_tokens,
         budget_tokens=budget_tokens,
         temperature=temperature,
-        **({"timeout": timeout} if timeout is not None else {}),
+        **options,
     )
-    if VERBOSE:
-        print("Debug: Raw LLM Response\n---")
-        print(response.choices[0].message.content.strip())
-        print("---")
+    choice = _completion.field(response, "choices")[0]
+    _completion.check_finish_reason(_completion.field(choice, "finish_reason"))
+    full_response = _completion.field(_completion.field(choice, "message"), "content").strip()
+    if log.isEnabledFor(logging.DEBUG):
+        log.debug("Debug: Raw LLM Response\n---\n%s\n---", full_response)
     else:
-        print("Diff generated.")
+        log.info("Diff generated.")
 
-    # Robust token usage handling
-    prompt_tokens = completion_tokens = total_tokens = 0
-    usage = getattr(response, "usage", None)
-
-    if usage:
-        if isinstance(usage, dict):
-            prompt_tokens = usage.get("prompt_tokens") or usage.get("input_tokens") or 0
-            completion_tokens = usage.get("completion_tokens") or usage.get("output_tokens") or 0
-            total_tokens = usage.get("total_tokens") or (prompt_tokens + completion_tokens)
-        else:
-            prompt_tokens = getattr(usage, "prompt_tokens", None) or getattr(usage, "input_tokens", 0)
-            completion_tokens = getattr(usage, "completion_tokens", None) or getattr(usage, "output_tokens", 0)
-            total_tokens = getattr(usage, "total_tokens", None) or (prompt_tokens + completion_tokens)
-    elif hasattr(response, "x_nanogpt_pricing"):
-        pricing = getattr(response, "x_nanogpt_pricing") or {}
+    usage = _completion.field(response, "usage")
+    prompt_tokens = _completion.field(usage, "prompt_tokens") or _completion.field(usage, "input_tokens") or 0
+    completion_tokens = _completion.field(usage, "completion_tokens") or _completion.field(usage, "output_tokens") or 0
+    if not usage:
+        pricing = _completion.field(response, "x_nanogpt_pricing") or {}
         prompt_tokens = pricing.get("inputTokens") or pricing.get("cacheCreationInputTokens") or 0
-        completion_tokens = pricing.get("outputTokens", 0)
-        total_tokens = prompt_tokens + completion_tokens
+        completion_tokens = pricing.get("outputTokens") or 0
+    total_tokens = _completion.field(usage, "total_tokens") or (prompt_tokens + completion_tokens)
 
-
-    elapsed = time.time() - start_time
-    minutes, seconds = divmod(int(elapsed), 60)
+    minutes, seconds = divmod(int(time.monotonic() - start_time), 60)
     time_str = f"{minutes}m {seconds}s" if minutes else f"{seconds}s"
-    print(f"Diff creation time: {time_str}")
+    log.info("Diff creation time: %s", time_str)
 
-    # Now, these rates are updated to per million tokens
-
-    full_response = response.choices[0].message.content.strip()
     full_response, reasoning = swallow_reasoning(full_response)
-    if reasoning and len(reasoning) > 0:
-        print("Swallowed reasoning", reasoning)
+    if reasoning:
+        log.log(logging.INFO if _cli_logger else logging.DEBUG, "Swallowed reasoning %s", reasoning)
 
     # Toolbox 1.x no longer exports MarkdownParser. Use the same fence
     # extractor as our appliers, preserving block order and newline handling.
     diff_response = extract_diff_blocks(full_response)
 
+    if on_usage is not None:
+        on_usage(dict(prompt_tokens=prompt_tokens, completion_tokens=completion_tokens, total_tokens=total_tokens))
     return full_response, "\n".join(diff_response), prompt_tokens, completion_tokens, total_tokens
 
 # New API functions
@@ -678,7 +664,7 @@ def generate_diff(
     goal: str,
     model: str | None = None,
     temperature: float = 1.0,
-    max_tokens: int = 32000,
+    max_tokens: int | None = None,
     api_key: str | None = None,
     base_url: str | None = None,
     prepend: str | None = None,
@@ -686,6 +672,9 @@ def generate_diff(
     images: list[str] | None = None,
     *,
     timeout: float | None = None,
+    on_token: Callable[[str], None] | None = None,
+    on_usage: Callable[[dict[str, int]], None] | None = None,
+    call_llm: Callable[..., Any] | None = None,
 ) -> str:
     """Generate a git diff, with an optional provider request timeout in seconds.
 
@@ -725,6 +714,9 @@ def generate_diff(
         budget_tokens=int(anthropic_budget_tokens) if anthropic_budget_tokens is not None else None,
         images=encoded_images,
         timeout=timeout,
+        on_token=on_token,
+        on_usage=on_usage,
+        call_llm=call_llm,
     )
     return diff_text
 
@@ -1512,14 +1504,19 @@ def main():
                 print("Request canceled")
                 sys.exit(0)
         generate_max_tokens = args.max_tokens if args.max_tokens is not None else 30000
-        full_text, diff_text, prompt_tokens, completion_tokens, total_tokens = call_llm_for_diff(system_prompt, user_prompt, files_content, args.model,
-                                                                                                temperature=args.temperature,
-                                                                                                api_key=resolve_api_key(None),
-                                                                                                base_url=resolve_base_url(None),
-                                                                                                max_tokens=generate_max_tokens,
-                                                                                                budget_tokens=args.anthropic_budget_tokens,
-                                                                                                images=encoded_images
-                                                                                                )
+        # A private logger preserves CLI stdout without changing application logging.
+        cli_logger = logging.Logger("patchling.cli", logging.DEBUG if args.verbose else logging.INFO)
+        cli_logger.addHandler(logging.StreamHandler(sys.stdout))
+        full_text, diff_text, prompt_tokens, completion_tokens, total_tokens = call_llm_for_diff(
+            system_prompt, user_prompt, files_content, args.model,
+            temperature=args.temperature,
+            api_key=resolve_api_key(None),
+            base_url=resolve_base_url(None),
+            max_tokens=generate_max_tokens,
+            budget_tokens=args.anthropic_budget_tokens,
+            images=encoded_images,
+            _cli_logger=cli_logger,
+        )
 
     exit_status = 0
     if(diff_text.strip() == ""):

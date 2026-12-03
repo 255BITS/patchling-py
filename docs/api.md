@@ -11,7 +11,7 @@ def generate_diff(
     goal: str,
     model: str | None = None,  # PATCHLING_MODEL, else patchling.DEFAULT_MODEL ("deepseek/deepseek-v4.1-flash-1017")
     temperature: float = 1.0,
-    max_tokens: int = 32000,
+    max_tokens: int | None = None,
     api_key: str | None = None,  # Can also set via PATCHLING_LLM_API_KEY or set_env
     base_url: str | None = None,  # PATCHLING_LLM_BASE_URL, else DEFAULT_BASE_URL
     prepend: str | None = None,  # Instruction text prepended to the system prompt
@@ -19,6 +19,9 @@ def generate_diff(
     images: list[str] | None = None,  # List of image file paths encoded and sent with the prompt
     *,
     timeout: float | None = None,  # Provider request timeout in seconds
+    on_token: Callable[[str], None] | None = None,
+    on_usage: Callable[[dict[str, int]], None] | None = None,
+    call_llm: Callable[..., Any] | None = None,
 ) -> str
 ```
 **Note:** Built with the [AI Agent Toolbox](https://github.com/255BITS/ai-agent-toolbox) for reliable tool parsing across models and frameworks
@@ -30,6 +33,17 @@ def generate_diff(
 - `prepend` adds instruction text to the start of the system prompt. HTTP(S) URLs are passed through as text. For one release, a string naming an existing local file still loads its contents and emits a `DeprecationWarning`. To migrate, read the file yourself and pass its contents, for example `prepend=Path("guide.txt").read_text(encoding="utf-8")` using `pathlib.Path`.
 - `images`: Optional list of image file paths to provide additional visual context (each image is base64-encoded and included in the request)
 - Returns unified diff string sometimes compatible with smartapply
+
+Diff generation writes progress to the `patchling.core` logger at INFO level.
+OpenAI-compatible requests omit the output limit unless you set `max_tokens`.
+Anthropic requires a limit and defaults to 32,000. The built-in client retries
+HTTP 429 and 5xx up to three times, with exponential backoff starting at 1.5
+seconds. A numeric `Retry-After` header overrides the delay, up to 30 seconds.
+
+- Pass `on_token` to receive each raw text delta from an OpenAI-compatible stream. The return value is still the extracted diff. Anthropic uses a single non-streaming request.
+- `on_usage` runs once after successful generation with a dictionary containing `prompt_tokens`, `completion_tokens`, and `total_tokens`. Missing usage counts default to zero.
+- Supply `call_llm` to use your own transport. It receives the resolved `api_key`, `base_url`, `model`, `messages`, `max_tokens`, `temperature`, `budget_tokens` and, when supplied, `on_token` as keyword arguments. Return an OpenAI-compatible completion object or dictionary with `choices[0].message.content` and optional `usage`.
+- Catch `patchling.IncompleteCompletionError` when the provider reports `length` or `content_filter`, or a stream ends before a terminal choice. Previously delivered tokens may contain a partial diff. The same exception covers Anthropic's `max_tokens` and `refusal` stop reasons.
 
 **Example:**
 ```python

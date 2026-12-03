@@ -7,6 +7,7 @@ Existing names such as ``generate_diff`` and ``smartapply`` stay in place.
 from .applydiff import apply_diff, extract_diff_blocks, parse_diff_per_file
 from .core import (
     SmartApplyDetailedResult,
+    IncompleteCompletionError,
     SmartApplyError,
     SmartApplyFileResult,
     build_environment,
@@ -68,6 +69,7 @@ __all__ = [
     "RelevanceCache",
     "RelevanceDecision",
     "SmartApplyDetailedResult",
+    "IncompleteCompletionError",
     "SmartApplyError",
     "SmartApplyFileResult",
     "apply_diff",
