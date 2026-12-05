@@ -47,6 +47,7 @@ from .applydiff import (
     resolve_within,
     UnsafePathError,
     parse_diff_per_file,
+    _patch_groups,
     apply_patch_to_content,
     apply_adapted_identifiers,
     apply_changes_only,
@@ -979,8 +980,7 @@ def _run_smartapply(
     errors = []
     lock = Lock()
 
-    def apply_file(path, patch):
-        original = originals[path]
+    def apply_file(path, original, patch):
         local = _try_local_apply(path, original, patch)
         if local is not None:
             return local
@@ -991,9 +991,13 @@ def _run_smartapply(
         return "llm", updated
 
     def process_file(file_patch):
-        path, patch = file_patch
+        path, sections = file_patch
         try:
-            status, content = apply_file(path, patch)
+            status, content = "clean", originals[path]
+            for patch in sections:
+                step, content = apply_file(path, content or "", patch)
+                if step in ("llm", "deleted") or status in ("clean", "deleted"):
+                    status = step
             with lock:
                 _record_applied_file(result, path, status, content)
                 outcomes[path] = SmartApplyFileResult(path, status)
@@ -1018,7 +1022,7 @@ def _validate_apply_concurrency(concurrency):
 
 
 def _smartapply_patches(diff_text):
-    parsed_diffs = parse_diff_per_file(diff_text)
+    parsed_diffs = _patch_groups(diff_text)
     if not parsed_diffs and read_edit_blocks(diff_text) is not None:
         raise SmartApplyError("incomplete or unlabelled edit block")
     logger.debug("%s\nSMARTAPPLY\n%s\n%s", "-" * 40, diff_text, "-" * 40)
@@ -1051,13 +1055,17 @@ def _record_applied_file(result, path, status, content):
 def _apply_locally(diff_text, files):
     result = dict(files)
     pending = []
-    for path, patch in _smartapply_patches(diff_text):
+    for path, sections in _smartapply_patches(diff_text):
         original = result.get(path) or ""
-        local = _try_local_apply(path, original, patch)
-        if local is None:
-            pending.append((path, original, patch))
+        for index, patch in enumerate(sections):
+            local = _try_local_apply(path, original, patch)
+            if local is None:
+                pending.append((path, original, sections[index:]))
+                break
+            status, content = local
+            original = content or ""
         else:
-            _record_applied_file(result, path, *local)
+            _record_applied_file(result, path, status, content)
     return result, pending
 
 
@@ -1084,7 +1092,7 @@ async def asmartapply(
         api_key=resolve_api_key(api_key), base_url=resolve_base_url(base_url), max_retries=0,
     ) as client:
         async def rewrite(item):
-            path, original, patch = item
+            path, original, sections = item
 
             async def repair(source, diff, windowed):
                 request = await asyncio.to_thread(
@@ -1095,8 +1103,17 @@ async def asmartapply(
                 text = _strip_apply_reasoning(_apply_response(response, path, start_time), windowed)
                 return _clean_repair_reply(text, source, windowed)
 
-            updated = await arepair_with_windows(original, patch, repair, strip_bad_output)
-            result[path] = await asyncio.to_thread(_validated_rewrite, path, original, patch, updated)
+            for index, patch in enumerate(sections):
+                # The first pending section already missed the local paths.
+                local = await asyncio.to_thread(_try_local_apply, path, original, patch) if index else None
+                if local is None:
+                    updated = await arepair_with_windows(original, patch, repair, strip_bad_output)
+                    content = await asyncio.to_thread(_validated_rewrite, path, original, patch, updated)
+                    status = "llm"
+                else:
+                    status, content = local
+                original = content or ""
+            _record_applied_file(result, path, status, content)
 
         await _completion.run_concurrently(pending, rewrite, concurrency)
     return result
@@ -1387,7 +1404,7 @@ def smart_apply_patch(project_dir, diff_text, user_prompt, args, original_files=
     """
     from pathlib import Path
     start_time = time.time()
-    parsed_diffs = parse_diff_per_file(diff_text)
+    parsed_diffs = _patch_groups(diff_text)
     print("Found", len(parsed_diffs), "files in diff, processing smart apply concurrently:")
     green = "\033[92m"
     red = "\033[91m"
@@ -1406,17 +1423,17 @@ def smart_apply_patch(project_dir, diff_text, user_prompt, args, original_files=
     success_lock = Lock()
 
     def process_file(file_patch):
-        file_path, file_diff = file_patch
+        file_path, sections = file_patch
         try:
             full_path = resolve_within(project_dir, file_path)
             if VERBOSE:
                 print(f"Processing file: {file_path}")
-            if is_parsed_edit_block(file_diff):
-                apply_edit_files(project_dir, [(file_path, file_diff)])
+            if is_parsed_edit_block(sections[0]):
+                apply_edit_files(project_dir, [(file_path, sections[0])])
                 with success_lock:
                     success_files.append(file_path)
                 return
-            if is_deletion_patch(file_diff):
+            if len(sections) == 1 and is_deletion_patch(sections[0]):
                 if full_path.exists():
                     full_path.unlink()
                     print(f"\033[1;32mDeleted file {file_path}.\033[0m")
@@ -1438,11 +1455,11 @@ def smart_apply_patch(project_dir, diff_text, user_prompt, args, original_files=
                     original_content = bytes(mapped).decode("utf-8", errors="replace")
                 else:
                     original_content = str(mapped)
-            elif full_path.exists():
+            elif full_path.exists() and not is_deletion_patch(sections[0]):
                 # A failed read must not turn an existing file into a new file.
                 with full_path.open(newline='') as source:
                     original_content = source.read()
-            else:
+            elif not full_path.exists():
                 print(f"File {file_path} does not exist, treating as new file")
 
             # The main CLI's --model only selects diff generation. The apply
@@ -1467,13 +1484,21 @@ def smart_apply_patch(project_dir, diff_text, user_prompt, args, original_files=
 
             print(f"Running smartapply in parallel for '{file_path}' using model '{green}{model}{reset}' from '{blue}{domain_for_url(base_url)}{reset}'...")
             with cli_diagnostics(getattr(args, "verbose", False)):
-                updated_content = _model_repair(
-                    file_path, original_content, file_diff, model, force_model=True,
-                    api_key=api_key, base_url=base_url,
-                    extra_prompt=f"This changeset is from the following instructions:\n{user_prompt}",
-                    max_tokens=args.max_tokens)
-            full_path.parent.mkdir(parents=True, exist_ok=True)
-            full_path.write_text(updated_content, newline='')
+                updated_content = original_content
+                for file_diff in sections:
+                    if is_deletion_patch(file_diff):
+                        updated_content = None
+                    else:
+                        updated_content = _model_repair(
+                            file_path, updated_content or "", file_diff, model, force_model=True,
+                            api_key=api_key, base_url=base_url,
+                            extra_prompt=f"This changeset is from the following instructions:\n{user_prompt}",
+                            max_tokens=args.max_tokens)
+            if updated_content is None:
+                full_path.unlink(missing_ok=True)
+            else:
+                full_path.parent.mkdir(parents=True, exist_ok=True)
+                full_path.write_text(updated_content, newline='')
             print(f"\033[1;32mSuccessful 'smartapply' update {file_path}.\033[0m")
             with success_lock:
                 success_files.append(file_path)
