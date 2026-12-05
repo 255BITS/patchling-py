@@ -128,7 +128,19 @@ def resolve_within(root: str | Path, rel_path: str | Path) -> Path:
     return joined
 
 
+def _repeated_sections(patch):
+    if not re.match(r"^(?:diff --git |---?\s|a/|\*\*\* Begin Patch)", patch):
+        return None
+    groups = _patch_groups(patch)
+    return groups[0][1] if len(groups) == 1 and len(groups[0][1]) > 1 else None
+
+
 def is_deletion_patch(patch: str) -> bool:
+    sections = _repeated_sections(patch)
+    return _deletion_section(sections[-1] if sections else patch)
+
+
+def _deletion_section(patch):
     if is_parsed_edit_block(patch):
         return False
     for line in _split_lines(patch):
@@ -171,14 +183,14 @@ def apply_diff(project_dir: str | Path, diff_text: str) -> bool:
     log = diagnostic_logger(logging.getLogger(__name__))
 
     # Parse the diff into per-file patches.
-    file_patches = parse_diff_per_file(diff_text)
+    file_patches = _patch_groups(diff_text)
     if not file_patches:
         log.info("No file patches found in diff.")
         return False
 
-    if is_parsed_edit_block(file_patches[0][1]):
+    if is_parsed_edit_block(file_patches[0][1][0]):
         try:
-            return apply_edit_files(project_dir, file_patches)
+            return apply_edit_files(project_dir, [(path, sections[0]) for path, sections in file_patches])
         except ValueError as exc:
             log.info("%s", exc)
             return False
@@ -194,17 +206,19 @@ def apply_diff(project_dir: str | Path, diff_text: str) -> bool:
     # The CLI retries with smart apply if a hunk fails. Validate every
     # hunk before writing so that retry sees the original project.
     writes = []
-    for path, patch in file_patches:
+    for path, sections in file_patches:
         target = Path(project_dir) / path
         original = target.read_bytes() if target.exists() else None
-        if is_deletion_patch(patch):
-            updated = None
-        else:
-            text = (original or b"").decode("utf-8")
-            result = _apply_unified(text, patch, exact_positions=True)
-            if result is None:
-                return False
-            updated = result.encode("utf-8")
+        updated = original
+        for patch in sections:
+            if _deletion_section(patch):
+                updated = None
+            else:
+                text = (updated or b"").decode("utf-8")
+                result = _apply_unified(text, patch, exact_positions=True)
+                if result is None:
+                    return False
+                updated = result.encode("utf-8")
         if updated != original:
             writes.append((target, updated))
 
@@ -242,15 +256,29 @@ def parse_diff_per_file(diff_text: str) -> list[tuple[str, str]]:
     fence is parsed unchanged.
     """
 
-    def dedup_diffs(diffs):
-        groups = defaultdict(list)
-        for key, value in diffs:
-            groups[key].append(value)
-        return [(key, "\n".join(values)) for key, values in groups.items()]
+    result = []
+    for path, sections in _patch_groups(diff_text):
+        if len(sections) > 1:
+            # Envelope sections contain only the body. Preserve their boundaries
+            # when exposing one string for callers to replay directly.
+            sections = [p if re.match(r"^(?:diff --git |a/|---?\s)", p)
+                        else f"--- a/{path}\n+++ b/{path}\n{p}" for p in sections]
+        result.append((path, "\n".join(sections)))
+    return result
 
+
+def _group_sections(diffs):
+    groups = defaultdict(list)
+    for path, patch in diffs:
+        groups[path].append(patch)
+    return list(groups.items())
+
+
+def _patch_groups(diff_text):
     edits = read_edit_blocks(diff_text)
     if edits is not None:
-        return dedup_diffs((e.path, e.patch) for e in edits)
+        groups = _group_sections((e.path, e.patch) for e in edits)
+        return [(path, ["\n".join(blocks)]) for path, blocks in groups]
     diff_text = _prefer_fenced_diff_blocks(diff_text)
 
     lines = _content_lines(diff_text, _literal_cr(diff_text))
@@ -277,7 +305,7 @@ def parse_diff_per_file(diff_text: str) -> list[tuple[str, str]]:
                         path = marker[len("*** Update File:"):].strip()
                 else:
                     section.append(line)
-        return dedup_diffs(diffs)
+        return _group_sections(diffs)
 
     def finish():
         if path is not None:
@@ -329,7 +357,7 @@ def parse_diff_per_file(diff_text: str) -> list[tuple[str, str]]:
         section.append(line)
         i += 1
     finish()
-    return dedup_diffs(diffs)
+    return _group_sections(diffs)
 
 
 # ---------------------------------------------------------------------------
@@ -643,6 +671,14 @@ def apply_patch_to_content(original_content: str | None, patch: str) -> str | No
     edits = read_edit_blocks(patch, single_file=True)
     if edits is not None:
         return apply_edit_blocks(original_content, edits)
+    sections = _repeated_sections(patch)
+    if sections:
+        content = original_content
+        for section in sections:
+            content = "" if _deletion_section(section) else _apply_unified(content, section, exact_positions=False)
+            if content is None:
+                return None
+        return content
     return _apply_unified(original_content, patch, exact_positions=False)
 
 

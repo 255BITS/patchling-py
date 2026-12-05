@@ -387,3 +387,17 @@ async def test_incomplete_model_repair_preserves_original(transport, fake_tiktok
     with pytest.raises(patchling.IncompleteCompletionError, match=reason):
         await patchling.asmartapply(FUZZY, files, api_key="test")
     assert files == ORIGINAL
+
+
+async def test_async_repair_continues_from_prior_section(transport, fake_tiktoken):
+    calls = []
+    def respond(request):
+        calls.append(json.loads(request.content)["messages"][1]["content"])
+        return completion("def f():\n    print('new')\n")
+    transport(respond)
+    first = "--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-def first():\n+def f():\n"
+    last = "--- a/app.py\n+++ b/app.py\n@@ -2 +2 @@\n-    print('new')\n+    return 1\n"
+    initial = {"app.py": "def first():\n    print('old')\n"}
+    result = await patchling.asmartapply(first + FUZZY + last, initial, api_key="offline")
+    assert result["app.py"] == "def f():\n    return 1\n"
+    assert len(calls) == 1 and "def first():" not in calls[0]
