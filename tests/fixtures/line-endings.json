@@ -1,0 +1,89 @@
+[
+  {
+    "id": "one-blank-line",
+    "original": "",
+    "diff": "--- a/f\n+++ b/f\n@@ -0,0 +1 @@\n+\n",
+    "expected": "\n"
+  },
+  {
+    "id": "remove-last-nonempty-line",
+    "original": "\nold\n",
+    "diff": "--- a/f\n+++ b/f\n@@ -2 +1,0 @@\n-old\n",
+    "expected": "\n"
+  },
+  {
+    "id": "replace-crlf",
+    "original": "first\r\nold\r\nlast",
+    "diff": "--- a/f\n+++ b/f\n@@ -2 +2 @@\n-old\n+new\n",
+    "expected": "first\r\nnew\r\nlast"
+  },
+  {
+    "id": "replace-mixed",
+    "original": "first\nold\r\nlast\r",
+    "diff": "--- a/f\n+++ b/f\n@@ -2 +2 @@\n-old\n+new\n",
+    "expected": "first\nnew\r\nlast\r"
+  },
+  {
+    "id": "change-before-unterminated-eof",
+    "original": "old\nlast",
+    "diff": "--- a/f\n+++ b/f\n@@ -1 +1 @@\n-old\n+new\n",
+    "expected": "new\nlast"
+  },
+  {
+    "id": "remove-final-terminator",
+    "original": "old\n",
+    "diff": "--- a/f\n+++ b/f\n@@ -1 +1 @@\n-old\n+new\n\\ No newline at end of file\n",
+    "expected": "new"
+  },
+  {
+    "id": "literal-unicode-line-separator",
+    "original": "first\u2028part\nlast\n",
+    "diff": "--- a/f\n+++ b/f\n@@ -1 +1 @@\n-first\u2028part\n+new\n",
+    "expected": "new\nlast\n"
+  },
+  {
+    "id": "renamed-identifier-in-mixed-file",
+    "original": "bind(uid)\nkeep\r\nremove\rtail",
+    "diff": "--- a/f\n+++ b/f\n@@ -81,3 +81,3 @@\n bind(user_id)\n keep\n-remove\n+use(user_id)\n",
+    "expected": "bind(uid)\nkeep\r\nuse(uid)\rtail",
+    "status": "adapted"
+  },
+  {
+    "id": "unique-replacement-with-stale-context",
+    "original": "current\r\ntarget\r\ntail\n",
+    "diff": "--- a/f\n+++ b/f\n@@\n stale\n-target\n+replacement\n",
+    "expected": "current\r\nreplacement\r\ntail\n",
+    "status": "adapted"
+  },
+  {
+    "id": "context-anchored-insertions",
+    "original": "first\ranchor;\r\nend\n",
+    "diff": "--- a/f\n+++ b/f\n@@\n first\n+early\n anchor\n+late\n end\n",
+    "expected": "first\rearly\ranchor;\r\nlate\r\nend\n",
+    "status": "adapted"
+  },
+  {
+    "id": "git-add-explicit-crlf",
+    "original": "",
+    "expected": "new\r\n",
+    "diff": "--- a/f\n+++ b/f\n@@ -0,0 +1 @@\n+new\r\n"
+  },
+  {
+    "id": "git-convert-crlf-to-lf",
+    "original": "old\r\n",
+    "expected": "old\n",
+    "diff": "--- a/f\n+++ b/f\n@@ -1 +1 @@\n-old\r\n+old\n"
+  },
+  {
+    "id": "git-convert-lf-to-crlf",
+    "original": "old\n",
+    "expected": "old\r\n",
+    "diff": "--- a/f\n+++ b/f\n@@ -1 +1 @@\n-old\n+old\r\n"
+  },
+  {
+    "id": "crlf-framed-patch-against-lf",
+    "original": "old\n",
+    "expected": "new\n",
+    "diff": "--- a/f\r\n+++ b/f\r\n@@ -1 +1 @@\r\n-old\r\n+new\r\n"
+  }
+]
