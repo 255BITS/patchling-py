@@ -252,3 +252,18 @@ def test_header_shaped_lines_inside_a_counted_hunk(work):
             "--- a/list\n+++ b/list\n@@ -1 +1 @@\n-one\n+two\n")
     result = call("apply_patch", diff=diff, files={"note.txt": "-- old operand\n", "list": "one\n"})
     assert result["files"] == {"note.txt": "++ new operand\n", "list": "two\n"}
+
+
+@pytest.mark.parametrize(("original", "body", "expected"), [
+    ("old\r\n", "-old\r\n+new\n", "new\n"),
+    ("old\n", "-old\n+new\r\n", "new\r\n"),
+    ("old\r\n", "-old\n+new\n", "new\r\n"),
+])
+def test_explicit_and_inherited_line_endings(work, original, body, expected):
+    root, call = work
+    name = "note.txt"
+    diff = f"--- a/{name}\n+++ b/{name}\n@@ -1 +1 @@\n{body}"
+    assert call("apply_patch", diff=diff, files={name: original})["files"][name] == expected
+    (root / name).write_bytes(original.encode())
+    call("apply_patch", diff=diff, paths=[name])
+    assert (root / name).read_bytes() == expected.encode()

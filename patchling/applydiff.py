@@ -29,6 +29,20 @@ def _split_lines(text):
     return parts
 
 
+def _literal_cr(patch):
+    # LF-framed Git patches carry literal CR bytes in their body rows.
+    return "\r" in patch and re.search(r"^(?:diff --git |--- |@@)[^\r\n]*\n", patch, re.M) is not None
+
+
+def _content_lines(text, literal_cr):
+    if not literal_cr:
+        return _split_lines(text)
+    lines = text.split("\n")
+    if lines[-1] == "":
+        lines.pop()
+    return lines
+
+
 def extract_diff_blocks(text: str | None) -> list[str]:
     """Extract the bodies of all ```diff fenced code blocks from text.
 
@@ -156,92 +170,6 @@ def apply_diff(project_dir: str | Path, diff_text: str) -> bool:
     """
     log = diagnostic_logger(logging.getLogger(__name__))
 
-    def patched_content(original_lines, patch):
-        new_lines = []
-        current_index = 0
-
-        patch_lines = patch.splitlines()
-        # Regex for a hunk header, e.g., @@ -3,7 +3,6 @@
-        hunk_header_re = re.compile(r"^@@(?: -(\d+)(?:,(\d+))?)?(?: \+(\d+)(?:,(\d+))?)? @@")
-        i = 0
-        while i < len(patch_lines):
-            line = patch_lines[i]
-            if line.lstrip().startswith("@@"):
-                if line.strip() == "@@":
-                    # Handle minimal hunk header without line numbers.
-                    hunk_start_index = 0
-                else:
-                    m = hunk_header_re.match(line.strip())
-                    if not m:
-                        log.info("Invalid hunk header: %s", line)
-                        return None
-                    hunk_start_index = _hunk_offset(m)
-                if hunk_start_index > len(original_lines):
-                    log.info("Hunk start index beyond file length")
-                    return None
-                new_lines.extend(original_lines[current_index:hunk_start_index])
-                current_index = hunk_start_index
-                i += 1
-                # Process the hunk lines until the next hunk header.
-                while i < len(patch_lines) and not patch_lines[i].startswith("@@"):
-                    pline = patch_lines[i]
-                    if pline.startswith(" "):
-                        # Context line must match exactly.
-                        expected = pline[1:]
-                        if current_index >= len(original_lines):
-                            log.info("Context line expected but file ended")
-                            return None
-                        orig_line = original_lines[current_index].rstrip("\n")
-                        if orig_line != expected:
-                            log.info("Context line mismatch. Expected: %s Got: %s", expected, orig_line)
-                            return None
-                        new_lines.append(original_lines[current_index])
-                        current_index += 1
-                    elif pline.startswith("-"):
-                        # Removal line: verify and skip from original.
-                        expected = pline[1:]
-                        if current_index >= len(original_lines):
-                            log.info("Removal line expected but file ended")
-                            return None
-                        orig_line = original_lines[current_index].rstrip("\n")
-                        if orig_line != expected:
-                            log.info("Removal line mismatch. Expected: %s Got: %s", expected, orig_line)
-                            return None
-                        current_index += 1
-                    elif pline.startswith("+"):
-                        # Addition line: add to new_lines.
-                        new_lines.append(pline[1:] + "\n")
-                    else:
-                        try:
-                            expected = pline
-                            if current_index >= len(original_lines):
-                                log.info("We are trying a smart diff, dumb diff failed")
-                                return None
-                            orig_line = original_lines[current_index].rstrip("\n")
-                            if orig_line != expected:
-                                log.info("We are trying a smart diff, dumb diff failed")
-                                return None
-                            new_lines.append(original_lines[current_index])
-                            current_index += 1
-                        except Exception as e:
-                            log.info("We are trying a smart diff, dumb diff failed")
-                            log.info("Exception while applying dumb diff: %s", e)
-                            return None
-
-                    i += 1
-            else:
-                # Skip non-hunk header lines.
-                i += 1
-
-        # Append any remaining lines from the original file.
-        new_lines.extend(original_lines[current_index:])
-        # Write the new content back to the file. Ensure the file ends with a newline
-        # to match typical patch behavior and avoid tooling conflicts.
-        content = "".join(new_lines)
-        if content and not content.endswith("\n"):
-            content += "\n"
-        return content.encode("utf-8")
-
     # Parse the diff into per-file patches.
     file_patches = parse_diff_per_file(diff_text)
     if not file_patches:
@@ -272,10 +200,11 @@ def apply_diff(project_dir: str | Path, diff_text: str) -> bool:
         if is_deletion_patch(patch):
             updated = None
         else:
-            text = (original or b"").decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
-            updated = patched_content(text.splitlines(keepends=True), patch)
-            if updated is None:
+            text = (original or b"").decode("utf-8")
+            result = _apply_unified(text, patch, exact_positions=True)
+            if result is None:
                 return False
+            updated = result.encode("utf-8")
         if updated != original:
             writes.append((target, updated))
 
@@ -324,7 +253,7 @@ def parse_diff_per_file(diff_text: str) -> list[tuple[str, str]]:
         return dedup_diffs((e.path, e.patch) for e in edits)
     diff_text = _prefer_fenced_diff_blocks(diff_text)
 
-    lines = _split_lines(diff_text)
+    lines = _content_lines(diff_text, _literal_cr(diff_text))
     diffs = []
     path = None
     section = []
@@ -594,7 +523,7 @@ def _body_op(pline):
     return ("context", pline)
 
 
-def _parse_hunks_detailed(patch, strict_headers):
+def _parse_hunks_detailed(patch, strict_headers, *, literal_plus=False):
     """Parse hunks, keeping `\\ No newline` markers and `@@` new-line counts.
 
     Returns a list of (hint, ops, new_count) where each op is a
@@ -604,7 +533,7 @@ def _parse_hunks_detailed(patch, strict_headers):
     carries no usable numbers). Returns None when the patch cannot be
     parsed, or `_AMBIGUOUS` for a doubled '+' line.
     """
-    lines = _split_lines(patch)
+    lines = _content_lines(patch, _literal_cr(patch))
     hunks = []
     i = 0
     while i < len(lines):
@@ -639,7 +568,9 @@ def _parse_hunks_detailed(patch, strict_headers):
                 i += 1
                 continue
             if kind == "ambiguous":
-                return _AMBIGUOUS
+                if not literal_plus:
+                    return _AMBIGUOUS
+                kind, text = "add", lines[i][1:]
             ops.append([kind, text, False])
             i += 1
         if ops or strict_headers:
@@ -666,16 +597,23 @@ def _parse_hunks(patch, strict_headers):
     ]
 
 
-def _assemble(original, lines):
-    """Join patched lines, preserving the original's trailing newline.
+def _source_endings(original, literal_cr):
+    if literal_cr:
+        return lambda index: "\n"
+    endings = _LINE_BREAK.findall(original)
 
-    An empty original (a new file) is left without a forced extra newline so
-    a pure-addition hunk round-trips to the added text.
-    """
-    content = "\n".join(lines)
-    if content and original.endswith("\n"):
-        content += "\n"
-    return content
+    def ending(index):
+        if index < len(endings):
+            return endings[index]
+        return endings[-1] if endings else "\n"
+
+    return ending
+
+
+def _join_output(rows, unterminated, literal_cr):
+    if rows and unterminated:
+        rows[-1] = rows[-1][:-1] if literal_cr else rows[-1].rstrip("\r\n")
+    return "".join(rows)
 
 
 def _find_block(lines, block, min_pos, hint):
@@ -705,23 +643,31 @@ def apply_patch_to_content(original_content: str | None, patch: str) -> str | No
     edits = read_edit_blocks(patch, single_file=True)
     if edits is not None:
         return apply_edit_blocks(original_content, edits)
-    parsed = _parse_hunks_detailed(patch, strict_headers=True)
+    return _apply_unified(original_content, patch, exact_positions=False)
+
+
+def _apply_unified(original_content, patch, *, exact_positions):
+    # The disk applier requires the declared position and reads '+' literally.
+    # In-memory smartapply can relocate a hunk and defers ambiguous doubled '+'.
+    parsed = _parse_hunks_detailed(patch, strict_headers=True, literal_plus=exact_positions)
     if parsed is None or parsed is _AMBIGUOUS:
         return None
 
-    lines = _split_lines(original_content)
+    literal_cr = _literal_cr(patch)
+    lines = _content_lines(original_content, literal_cr)
+    ending = _source_endings(original_content, literal_cr)
     # Whether the assembled output ends without a trailing newline is a
     # property of the last line emitted, mirroring applyPatchToFile in the
     # JS sibling: true when that line carries a "\ No newline" marker, or
     # when it is the original's own last line carried over verbatim and the
     # original itself had no trailing newline.
-    original_no_trailing = bool(original_content) and not original_content.endswith(("\n", "\r"))
+    original_no_trailing = bool(original_content) and not original_content.endswith("\n" if literal_cr else ("\n", "\r"))
     new_lines = []
     ends_without_newline = False
 
     def push_original(k):
         nonlocal ends_without_newline
-        new_lines.append(lines[k])
+        new_lines.append(lines[k] + ending(k))
         ends_without_newline = k == len(lines) - 1 and original_no_trailing
 
     cursor = 0
@@ -751,32 +697,46 @@ def apply_patch_to_content(original_content: str | None, patch: str) -> str | No
                     literal_new_count = sum(1 for kind, _text, _nl in ops if kind != "del")
                     if new_count == literal_new_count - 1:
                         ops.pop()
-        block = [text for kind, text, _nl in ops if kind != "add"]
-        pos = _find_block(lines, block, cursor, hint)
+        if exact_positions:
+            if not cursor <= hint <= len(lines):
+                diagnostic_logger(logging.getLogger(__name__)).info("Hunk start index outside remaining file")
+                return None
+            pos = hint
+        else:
+            block = [text for kind, text, _nl in ops if kind != "add"]
+            pos = _find_block(lines, block, cursor, hint)
         if pos is None:
             return None
         for k in range(cursor, pos):
             push_original(k)
-        idx = pos
+        idx = removed_start = pos
+        added = 0
         for kind, text, no_newline in ops:
             if kind == "add":
-                new_lines.append(text)
+                source = min(removed_start + added, idx - 1) if idx > removed_start else max(0, idx - 1)
+                new_lines.append(text + ending(source))
+                added += 1
                 ends_without_newline = bool(no_newline)
                 continue
             if idx >= len(lines) or lines[idx] != text:
+                label = "Context" if kind == "context" else "Removal"
+                actual = lines[idx] if idx < len(lines) else "<EOF>"
+                diagnostic_logger(logging.getLogger(__name__)).info(
+                    "%s line mismatch. Expected: %s Got: %s", label, text, actual
+                )
                 return None
             if kind == "context":
                 push_original(idx)
                 if no_newline:
                     ends_without_newline = True
+                removed_start, added = idx + 1, 0
+            elif added:
+                removed_start, added = idx, 0
             idx += 1
         cursor = idx
     for k in range(cursor, len(lines)):
         push_original(k)
-    content = "\n".join(new_lines)
-    if content and not ends_without_newline:
-        content += "\n"
-    return content
+    return _join_output(new_lines, ends_without_newline, literal_cr)
 
 
 def _shift_indent(text, delta):
@@ -847,11 +807,11 @@ def _align_rename_hunk(positions, eof, ops, delta, hint):
     replacement = []
     for index, (kind, text) in enumerate(shifted):
         if kind == "add":
-            replacement.append((kind, text))
+            replacement.append((kind, text, max(start, end - 1)))
         elif kind == "del":
             end += 1
         elif end in keep[index]:
-            replacement.append((kind, text))
+            replacement.append((kind, text, end))
             end += 1
     return matched, start, end, replacement
 
@@ -861,7 +821,7 @@ def _locate_rename_hunk(lines, ops, cursor, hint):
     has_del = any(kind == "del" for kind, _ in ops)
     if not has_context and not has_del:
         at = min(max(cursor, hint), len(lines))
-        return at, at, ops
+        return at, at, [(kind, text, max(0, at - 1)) for kind, text in ops]
     if not has_del and all(kind == "context" for kind, _ in ops):
         return cursor, cursor, []
 
@@ -899,8 +859,12 @@ def apply_adapted_identifiers(original_content: str | None, patch: str) -> str |
     if not parsed or parsed is _AMBIGUOUS:
         return None
     original = original_content or ""
-    lines = _split_lines(original)
+    literal_cr = _literal_cr(patch)
+    lines = _content_lines(original, literal_cr)
+    ending = _source_endings(original, literal_cr)
+    source_unterminated = not original.endswith("\n" if literal_cr else ("\n", "\r"))
     pieces = []
+    unterminated = False
     cursor = 0
     adapted = False
     for hint, ops in parsed:
@@ -912,18 +876,21 @@ def apply_adapted_identifiers(original_content: str | None, patch: str) -> str |
         mapping = _ident_map_for_lines(
             lines, contexts, start - 40, end + 40, score_line=_rename_anchor_score
         )
-        pieces.extend(lines[cursor:start])
-        for kind, text in replacement:
+        pieces.extend(lines[i] + ending(i) for i in range(cursor, start))
+        if start > cursor:
+            unterminated = start == len(lines) and source_unterminated
+        for kind, text, source in replacement:
             mapped = _apply_ident_map(text, mapping) if kind == "add" else text
             adapted |= mapped != text
-            pieces.append(mapped)
+            pieces.append(mapped + ending(source))
+            unterminated = kind == "context" and source == len(lines) - 1 and source_unterminated
         cursor = end
     if not adapted:
         return None
-    pieces.extend(lines[cursor:])
-    content = "\n".join(pieces)
-    carries_last_line = cursor < len(lines) and not original.endswith(("\r", "\n"))
-    return content + "\n" if content and not carries_last_line else content
+    pieces.extend(lines[i] + ending(i) for i in range(cursor, len(lines)))
+    if cursor < len(lines):
+        unterminated = source_unterminated
+    return _join_output(pieces, unterminated, literal_cr)
 
 
 def _locate_hunk(lines, ops, min_pos):
@@ -1000,7 +967,7 @@ def _locate_hunk(lines, ops, min_pos):
         shifted = translated(text) if text else ""
         if shifted is None:
             return None
-        replacement.append(_apply_ident_map(shifted, mapping))
+        replacement.append((_apply_ident_map(shifted, mapping), min(start + len(replacement), end - 1)))
     return start, end, replacement
 
 
@@ -1049,8 +1016,8 @@ def _apply_context_anchored_adds(lines, ops, min_pos):
     start = cursor = sites[0][0]
     replacement = []
     for boundary, text in sites:
-        replacement.extend(lines[cursor:boundary])
-        replacement.append(text)
+        replacement.extend((lines[i], i) for i in range(cursor, boundary))
+        replacement.append((text, max(0, boundary - 1)))
         cursor = boundary
     return start, cursor, replacement
 
@@ -1084,7 +1051,9 @@ def apply_changes_only(original_content: str | None, patch: str) -> str | None:
     if not parsed or parsed is _AMBIGUOUS:
         return None
 
-    lines = _split_lines(original_content)
+    literal_cr = _literal_cr(patch)
+    lines = _content_lines(original_content, literal_cr)
+    ending = _source_endings(original_content, literal_cr)
     pieces = []
     cursor = 0
     for _hint, ops in parsed:
@@ -1094,11 +1063,12 @@ def apply_changes_only(original_content: str | None, patch: str) -> str | None:
         start, end, replacement = located
         if start < cursor:
             return None
-        pieces.extend(lines[cursor:start])
-        pieces.extend(replacement)
+        pieces.extend(lines[i] + ending(i) for i in range(cursor, start))
+        pieces.extend(text + ending(source) for text, source in replacement)
         cursor = end
-    pieces.extend(lines[cursor:])
-    return _assemble(original_content, pieces)
+    pieces.extend(lines[i] + ending(i) for i in range(cursor, len(lines)))
+    unterminated = not original_content.endswith("\n" if literal_cr else ("\n", "\r"))
+    return _join_output(pieces, unterminated, literal_cr)
 
 
 def _change_spec(patch):

@@ -96,7 +96,7 @@ def smartapply(  # AI-powered patch resolver
 
 **Implementation Notes:**
 - Uses per-file processing with concurrent execution
-- Maintains original file encodings and line endings
+- Deterministic text patches preserve untouched rows and their line endings. Replacements inherit local endings unless an LF-framed Git hunk carries explicit carriage returns. The disk applier also honors Git’s final-newline marker.
 - Handles ambiguous hunks through LLM-powered reconciliation
 
 **Basic Example:**

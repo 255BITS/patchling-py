@@ -37,7 +37,11 @@ class Patch:
 def parse(diff, scope):
     if len(diff.encode("utf-8")) > MAX_BYTES or "\x00" in diff:
         raise ValueError("Expected a text diff within the size limit")
-    lines = diff.replace("\r\n", "\n").strip("\n").split("\n")
+    # Uniform CRLF framing is transport syntax. With LF headers, a CR
+    # carried by a hunk line is part of that file and must reach git apply.
+    if not re.search(r"^(?:diff --git |--- |@@)[^\r\n]*\n", diff, re.M):
+        diff = diff.replace("\r\n", "\n")
+    lines = diff.strip("\n").split("\n")
     if lines[0] == "```diff" and lines[-1] == "```":
         lines = lines[1:-1]
     result = {}
@@ -164,7 +168,7 @@ def apply_one(patch, original):
         raise ValueError(f"File existence does not match patch header: {patch.path!r}")
     if original is not None and "\x00" in original:
         raise ValueError("Binary files are unsupported")
-    crlf = original and "\r\n" in original and "\n" not in original.replace("\r\n", "")
+    crlf = original and "\r" not in patch.body and "\r\n" in original and "\n" not in original.replace("\r\n", "")
     text = original.replace("\r\n", "\n") if crlf else original
     ok, updated = standard(patch, text)
     if not ok:
