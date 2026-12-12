@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+- The built-in clients require a nonblank key for provider requests and never inherit an unrelated `OPENAI_API_KEY`. An explicit empty key disables the configured key for one call. Truncated, canceled and non-text answers cannot become a proposal.
+- Disk writers reject hard links and conflicting targets before writing. Generated edits to existing files must stay within the original CLI selection. Filtering narrows generation only. Unchanged files and local operations are reported separately from writes and model requests.
+- The CLI refuses filter options without `--filter-relevant` and conflicting cache and report paths before sending files.
+- `smartapply` stops new repairs after the first failure. Detailed and disk applies stop new requests after HTTP 401, 402 or 403 while still processing local changes.
+- Confirmation for large scans now precedes paid filtering, including in a filtered preview. The example test agent runs pytest locally and requires `--live` for model assistance.
+- Local matching preserves an explicit identifier replacement when nearby context suggests the reverse rename. A missing old-file marker can be recovered from paired paths and a hunk.
+- Sync and async relevance checks stop new calls on HTTP 401, 402 or 403 and report `rejected_status`. The CLI stops before generation on rejection or entirely uncertain answers. A clear empty selection can still generate a new file from the goal alone.
+- Model repairs must account for additions and deletions in unaligned hunks. Response cleanup keeps single-token opening lines and embedded Markdown examples.
+- MCP filters reject an empty goal. The server retains model indentation and final newlines with Patchling 0.9.6 or later.
+- `patchling-apply --check` validates a local match without writing. `--local-only` applies it without a model. `--dumb` stops on a valid no-op and reports when it falls back to a model.
+- The CLI keeps existing prompt previews, stops on missing inputs and unreadable instructions, and rejects invalid patch files or project roots with an actionable message.
+- Directory scans use Git-style patterns through `pathspec`, skip nested hidden files and symlinks, and respect the caller’s ignore root. Overlapping CLI paths are deduplicated.
+
 ## 0.9.6 — 2026-12-12
 
 ### Changed

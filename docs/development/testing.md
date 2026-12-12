@@ -12,7 +12,7 @@ Tests use local fixtures, stub providers and loopback HTTP servers. The loopback
 ## Focused checks
 
 ```bash
-python -m pytest -q tests/test_cli_review.py tests/test_cli_apply_outcomes.py
+python -m pytest -q tests/test_cli_review.py tests/test_cli_apply_outcomes.py tests/test_cli_transitions.py
 python -m pytest -q tests/test_docs_examples.py tests/test_framework_tools.py
 python -m pytest -q tests/test_relevance.py tests/test_async_api.py
 python examples/usage_example.py

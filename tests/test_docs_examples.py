@@ -80,3 +80,28 @@ def test_check_example_preserves_status_and_source(monkeypatch, capsys, code):
     assert stopped.value.code == code
     assert ("+Tea" in capsys.readouterr().out) == bool(code)
     assert source.read_text() == "tea\n"
+
+
+@pytest.mark.parametrize("flag", ["--liv", "--dry-run"])
+def test_example_rejects_incomplete_flags_without_sending(monkeypatch, flag):
+    monkeypatch.setenv("PATCHLING_LLM_API_KEY", "test-key")
+    monkeypatch.setattr(core, "call_llm", lambda **kw: pytest.fail("unexpected generation"))
+    monkeypatch.setattr(sys, "argv", [str(SAMPLES), flag])
+    with pytest.raises(SystemExit) as stopped:
+        runpy.run_path(str(SAMPLES), run_name="__main__")
+    assert stopped.value.code == 2
+
+
+def test_failed_proposal_keeps_check_status_and_stdout_clean(monkeypatch, capsys):
+    source = Path("a.txt")
+    source.write_text("old")
+    script = EXAMPLES / "01.fix.py"
+    monkeypatch.setattr(sys, "argv", [str(script), "--live", "--file", str(source), "--",
+                                     sys.executable, "-c", "raise SystemExit(7)"])
+    monkeypatch.setenv("PATCHLING_LLM_API_KEY", "test-key")
+    monkeypatch.setattr(core, "call_llm", lambda **kw: {"choices": []})
+    with pytest.raises(SystemExit) as stopped:
+        runpy.run_path(str(script), run_name="__main__")
+    assert stopped.value.code == 7
+    captured = capsys.readouterr()
+    assert not captured.out and "No proposal" in captured.err

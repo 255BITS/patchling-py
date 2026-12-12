@@ -50,4 +50,18 @@ python examples/01.fix.py -- python -m pytest -q tests/test_cli_review.py
 
 Add `--live --file path/to/source.py` before `--` to send selected files and the last 4,000 characters of the output if the check fails. Review the output for sensitive information before enabling this. The script prints the proposed diff on standard output and the check log on standard error. It leaves the proposed edits unapplied.
 
-The more involved [fix-test agent](https://github.com/255BITS/patchling-py/blob/main/agents/fix-test-agent.py) runs pytest on the checkout and can request fixes on failure. It prompts before writing and testing each candidate. Approved writes remain in the checkout even if later checks fail.
+If generation fails or proposes a file outside your selection, the script prints a diagnostic on standard error. Standard output stays empty. The exit status still belongs to the check.
+
+### Review and test a proposed fix
+
+From the source checkout, run the [fix-test agent](https://github.com/255BITS/patchling-py/blob/main/agents/fix-test-agent.py) without arguments for a local pytest run.
+
+```bash
+python agents/fix-test-agent.py
+```
+
+Add `--live` to request a proposed fix if pytest fails. This can send tracked Python files under `patchling/` and `tests/` plus the last 4,000 characters of the test log. Generation and repair can incur charges. Use a disposable checkout and review the actual candidate, including any edits to tests, before approving code that pytest will execute.
+
+- Answer **y** to write the displayed patch and run pytest. Another model request follows only if the new check fails, up to three rounds in total.
+- Press Enter or answer **n** to stop before writing this candidate. An unrecognized patch, a changed target or a provider error also stops the run.
+- Approved edits stay in the checkout if a later check fails or you stop. Inspect `git status --short` and `git diff` before retrying.
