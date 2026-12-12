@@ -27,6 +27,8 @@ python examples/usage_example.py
 
 The example uses a recorded completion. For development dependencies, see [contributing](development/contributing.md).
 
+If the JavaScript checkout `patchling/` sits beside `patchling-py/`, run Python examples from inside `patchling-py/`. With an editable install, running Python from their shared parent can import the JavaScript directory as an empty namespace. If `patchling.__version__` or `smartapply` is missing, run `python -c "import patchling; print(patchling.__file__)"`. A working source install points to `patchling-py/patchling/__init__.py`. If it prints `None`, change directories and start a fresh Python process.
+
 ## Configuration
 
 A clean local patch does not need a key. Generation, relevance checks and provider-assisted repairs send content to the configured provider and may incur charges. Set a key through your shell or secret manager. The following commands show the variable names with placeholders.
