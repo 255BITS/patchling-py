@@ -16,7 +16,7 @@ Start with `patchling "goal" src/` and choose a mode.
 | `--call` | Asks the configured model for a proposal and saves a new `diff.patch` in the current directory |
 | `--apply` | Generates a diff and attempts to write the edits directly to the project |
 
-A plain preview skips diff generation. On macOS and Linux it tries `pbcopy`, `wl-copy` or `xclip` as appropriate. If the clipboard is unavailable, this checkout creates a new `prompt.txt`. Move an existing file first. Older releases can overwrite it.
+A plain preview skips diff generation. On macOS and Linux it tries `pbcopy`, `wl-copy` or `xclip` as appropriate. If the clipboard is unavailable, Patchling 0.9.7 creates a new `prompt.txt`. Move an existing file first. Older releases can overwrite it.
 
 The preview joins the system and user messages as text. It includes the selected sources and Patchling's sample diff, which shows the model the expected format. The sample is not an edit to apply. Some models receive the instructions twice. You can check this with `--model` before sending anything. The preview omits image data and provider-specific message formatting. Version 0.9.6 omits some instructions.
 
@@ -24,11 +24,11 @@ The preview token count estimates the size of that text. After a model call, the
 
 **Two options can use the network even in preview mode.** `--filter-relevant` can make model requests. `--prepend` with a URL fetches that URL. A failed fetch stops the command so that your instructions cannot silently disappear. The optional [token counter](installation.md#optional-token-counting) can download its encoding on first use.
 
-If you omit paths and the input exceeds 10,000 estimated text tokens, this checkout asks once before filtering or generating. This includes a filtered preview. Press Enter to cancel or type `y` to proceed. Cancellation exits successfully without a model request. The estimate covers the unfiltered text prompt. It excludes individual filter requests, images, response tokens and later repairs. Version 0.9.6 can filter files before asking.
+If you omit paths and the input exceeds 10,000 estimated text tokens, Patchling 0.9.7 asks once before filtering or generating. This includes a filtered preview. Press Enter to cancel or type `y` to proceed. Cancellation exits successfully without a model request. The estimate covers the unfiltered text prompt. It excludes individual filter requests, images, response tokens and later repairs. Version 0.9.6 can filter files before asking.
 
 With `--call`, an existing `diff.patch` stops the command before generation. Move that file if you want another proposal. The command returns `1` on an empty response, no parsed file patch or save failure. It prints the proposal if a write fails after generation. Generating a patch does not establish that it applies. Inspect the target paths and contents.
 
-In this checkout, look for `Wrote diff.patch for review` before opening the file. A generation reply can contain only prose. If that happens, the command quotes the reply and leaves the project alone. Check that the goal asks for an edit and that the selected paths contain the code you want to change.
+Look for `Wrote diff.patch for review` before opening the file. A generation reply can contain only prose. If that happens, the command quotes the reply and leaves the project alone. Check that the goal asks for an edit and that the selected paths contain the code you want to change.
 
 ```bash
 patchling "Rename load_config to read_config" src/config.py tests/test_config.py --call
@@ -47,9 +47,9 @@ Files passed explicitly bypass scan exclusions. If you name a link directly, Pat
 
 An existing path like `src/../src` uses the same scan rules as `src`. If a directory link would make `..` lead to a different directory from the shortened name, the command stops before requesting a patch. Check the direct path shown in the message and use it if it selects the files you intended.
 
-Check shell variables before using them as paths. In this checkout a blank argument such as `patchling "edit" "" --call` stops before scanning or sending files. Version 0.9.6 silently skips an empty file argument and can still send the goal. Use `.` to select the current directory explicitly. As with other explicit paths, this skips the large-scan confirmation.
+Check shell variables before using them as paths. In 0.9.7 a blank argument such as `patchling "edit" "" --call` stops before scanning or sending files. Version 0.9.6 silently skips an empty file argument and can still send the goal. Use `.` to select the current directory explicitly. As with other explicit paths, this skips the large-scan confirmation.
 
-A model can propose edits to **other paths**. In this checkout, `--apply` allows new files but stops before repair and writes if a proposal targets an existing file outside the original input selection. Include that file explicitly or use `--call` and review the patch. Version 0.9.6 can send those files for repair and change them. A separately invoked `patchling-apply` reads just the supplied patch and current project. It has no record of your earlier selection.
+A model can propose edits to **other paths**. In 0.9.7, `--apply` allows new files but stops before repair and writes if a proposal targets an existing file outside the original input selection. Include that file explicitly or use `--call` and review the patch. Version 0.9.6 can send those files for repair and change them. A separately invoked `patchling-apply` reads just the supplied patch and current project. It has no record of your earlier selection.
 
 Use `--call` to review edits to files with multiple hard links. Before applying, make an independent copy at the target path. Patchling stops because writing through one name could change the other paths too.
 
@@ -90,7 +90,7 @@ patchling "Add logging to the request handlers" src/ --filter-relevant \
 | `--filter-no-skip-generated` | Disable default exclusions for generated files and lockfiles |
 | `--filter-decisions PATH` | Write per-file decisions as JSON |
 
-Include `--filter-relevant` whenever you pass a filter option. In this checkout the command stops before generation if the flag is missing. Version 0.9.6 can ignore the options and send the unfiltered input, including files matching a skip pattern.
+Include `--filter-relevant` whenever you pass a filter option. In 0.9.7 the command stops before generation if the flag is missing. Version 0.9.6 can ignore the options and send the unfiltered input, including files matching a skip pattern.
 
 Use separate paths for the cache, its lock directory (for example, `cache.json.lock/`) and the decision report. Keep them outside the project. With the same options, later filtered scans skip these paths, including files used to coordinate cache writes.
 
@@ -98,7 +98,7 @@ A run can refresh a previous decision report. If another program creates or chan
 
 If the filter keeps zero files, the CLI says so and generation can still use the goal without source files. This is useful when adding a new file.
 
-In the source checkout, an HTTP 401, 402 or 403 stops new checks. Requests already sent can still be billed. Check the key, model access or balance before retrying. If the account is rejected or every answer is uncertain, `--call` and `--apply` stop before generation and return `1`. Review the decision report or try a different task. Version 0.9.6 can proceed to generation in these situations.
+In 0.9.7, an HTTP 401, 402 or 403 stops new checks. Requests already sent can still be billed. Check the key, model access or balance before retrying. If the account is rejected or every answer is uncertain, `--call` and `--apply` stop before generation and return `1`. Review the decision report or try a different task. Version 0.9.6 can proceed to generation in these situations.
 
 Prompt version 4 uses 1,024 output tokens per check. The default effort is `none` for the exact IDs `xiaomi/mimo-v2.6-flash` and `xiaomi/mimo-v2.6-pro`, and `low` for other IDs. For request details and cache behavior, see [filter_relevant](api.md#filter_relevant).
 

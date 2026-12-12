@@ -5,12 +5,12 @@ Patchling requires Python 3.10 or later. Use a virtual environment to keep proje
 ## Install via pip
 
 ```bash
-python -m pip install patchling
+python -m pip install --upgrade patchling
 patchling --version
 patchling-apply --version
 ```
 
-The [PyPI release history](https://pypi.org/project/patchling/#history) lists published versions. These docs cover the source tree. To see your installed package’s actual defaults, run the following command.
+The [PyPI release history](https://pypi.org/project/patchling/#history) lists published versions. This guide covers 0.9.7. Check for `--check` and `--local-only` in `patchling-apply --help` before using the offline commands. To see your installed package’s actual defaults, run the following command.
 
 ```bash
 python -c "import patchling as p; print(p.__version__, p.DEFAULT_MODEL, p.DEFAULT_FILTER_MODEL)"
@@ -60,7 +60,7 @@ All four roles default to `xiaomi/mimo-v2.6-flash` in this source revision. CLI 
 
 The CLI repair step also accepts `PATCHLING_SMARTAPPLY_API_KEY` and `PATCHLING_SMARTAPPLY_BASE_URL`. Omitted values inherit the corresponding `PATCHLING_LLM_*` settings. When changing providers, ensure each key belongs to its endpoint.
 
-In this checkout, passing `api_key=""` disables the configured key for that call. Built-in clients stop before sending a request if the key is blank or missing. The library only checks this when it needs a provider. In 0.9.6, the OpenAI SDK can fall back to `OPENAI_API_KEY` if the Patchling key is missing. Supply the key for your chosen endpoint explicitly.
+In 0.9.7, passing `api_key=""` disables the configured key for that call. Built-in clients stop before sending a request if the key is blank or missing. The library only checks this when it needs a provider. In 0.9.6, the OpenAI SDK can fall back to `OPENAI_API_KEY` if the Patchling key is missing. Supply the key for your chosen endpoint explicitly.
 
 ## Optional token counting
 

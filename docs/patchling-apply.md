@@ -2,7 +2,7 @@
 
 Use `patchling-apply` (legacy name `gptpatch`) with a proposal you already reviewed. It reads the patch you supply. **Running it without a mode can send file contents to a repair model and write the result immediately.**
 
-This source checkout adds two offline modes. Run `patchling-apply --help` to confirm they are available. If your installed release lacks them, use Git for local checks or [install from source](installation.md#install-from-source).
+Patchling 0.9.7 adds two offline modes. Run `patchling-apply --help` to confirm they are available. If your installed release lacks them, [upgrade Patchling](installation.md#install-via-pip) or use Git for local checks.
 
 ## Pick the application method
 
@@ -18,11 +18,11 @@ This source checkout adds two offline modes. Run `patchling-apply --help` to con
 
 A model repair can differ from a literal translation of the patch. Review the resulting files before keeping them. If a local match fails, compare the patch with the current text before deciding whether to allow a repair.
 
-In this checkout all modes check disk targets first. Use project-relative paths to regular files. Patchling refuses conflicting paths such as a file and its child, targets with multiple hard links, symbolic links as file targets and paths containing `..`. For a hard-linked file, make an independent copy at the intended path before retrying. Multiple sections with the same exact path are applied in order. A successful `--check` tests the current paths and contents. Write permissions, later edits and available disk space can still affect the actual apply.
+In 0.9.7 all modes check disk targets first. Use project-relative paths to regular files. Patchling refuses conflicting paths such as a file and its child, targets with multiple hard links, symbolic links as file targets and paths containing `..`. For a hard-linked file, make an independent copy at the intended path before retrying. Multiple sections with the same exact path are applied in order. A successful `--check` tests the current paths and contents. Write permissions, later edits and available disk space can still affect the actual apply.
 
 ## Usage
 
-Provide a UTF-8 patch file or pass the patch text with `--diff`. The patch file path is relative to your shell’s working directory. `--project-dir` must name an existing directory. For the current directory, omit the option or use `.`. This checkout rejects a blank value. Check the patch first.
+Provide a UTF-8 patch file or pass the patch text with `--diff`. The patch file path is relative to your shell’s working directory. `--project-dir` must name an existing directory. For the current directory, omit the option or use `.`. Patchling 0.9.7 rejects a blank value. Check the patch first.
 
 ```bash
 patchling-apply --check diff.patch --project-dir ./checkout
@@ -49,7 +49,7 @@ See [configuration](installation.md#configuration) for repair credentials and ba
 
 Successful application or a successful check exits `0`. A missing deletion target or an identical file creation can be a valid no-op. The local modes report that no changes are needed and skip model repair. An empty or invalid patch, a refused edit, an unsafe target or a failed write produces a nonzero exit. Check for stale input, incomplete deletion hunks and explicit creates that would replace an existing file.
 
-In this checkout, HTTP 401, 402 or 403 stops new repair requests in the same batch. Fix the key, account access or balance before retrying. Up to eight requests may already be running. Local operations such as deletions can still succeed.
+In 0.9.7, HTTP 401, 402 or 403 stops new repair requests in the same batch. Fix the key, account access or balance before retrying. Up to eight requests may already be running. Local operations such as deletions can still succeed.
 
 The message that a repair reply arrived means Patchling can now validate it. The file can still fail validation or change on disk before the write. Read the final counts and exit status. After a failed apply, inspect the worktree before retrying. Successful changes to other paths can remain. A new run may encounter text that has already changed.
 
