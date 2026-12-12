@@ -1,0 +1,75 @@
+name: Publish tested Patchling 0.9.6 builds on GitHub
+on:
+  push:
+    branches: [codex/github-release-0.9.6-071a58d8]
+    paths: [.github/workflows/release-0-9-6.yml]
+permissions: {}
+jobs:
+  release:
+    if: github.repository == '255BITS/patchling-py' && github.actor == 'mikkel'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Verify the build archive and publish its packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: 255BITS/patchling-py
+          TARGET: 071a58d858a1fa3a806dbe48136a63b98c05746c
+          TAG: v0.9.6
+        run: |
+          set -euo pipefail
+          test "$(gh api repos/$GH_REPO/commits/$TARGET --jq .commit.tree.sha)" = "7e4823e7cd3ac82d26443477010ab02eff535b93"
+          gh api repos/$GH_REPO/actions/artifacts/16588792227/zip > build.zip
+          echo '11657908ffe7b857b25d32aee0a5aaa8191624b87ca9c555abe987d015110deb  build.zip' | sha256sum -c -
+          unzip -q build.zip patchling-0.9.6-py3-none-any.whl patchling-0.9.6.tar.gz
+          sha256sum patchling-0.9.6-py3-none-any.whl patchling-0.9.6.tar.gz | tee SHA256SUMS
+          cat > notes.md <<'NOTES'
+          Safely preview patches with `patchling --call`, reject conflicting file operations, and preserve file formatting in model repairs. Includes updated MiMo defaults, relevance cache handling and runnable offline examples.
+
+          Install the tested build directly from the assets below.
+
+          ```sh
+          python -m pip install https://github.com/255BITS/patchling-py/releases/download/v0.9.6/patchling-0.9.6-py3-none-any.whl
+          ```
+
+          [Python quickstart](https://github.com/255BITS/patchling-py/blob/071a58d858a1fa3a806dbe48136a63b98c05746c/docs/quickstart.md)
+
+          [Changelog](https://github.com/255BITS/patchling-py/blob/071a58d858a1fa3a806dbe48136a63b98c05746c/CHANGELOG.md) · [Source](https://github.com/255BITS/patchling-py/commit/071a58d858a1fa3a806dbe48136a63b98c05746c) · [Build](https://github.com/255BITS/patchling-py/actions/runs/48910096523)
+          NOTES
+          if gh api "repos/$GH_REPO/git/ref/tags/$TAG" --silent 2>/dev/null; then
+            test "$(gh api "repos/$GH_REPO/commits/refs/tags/$TAG" --jq .sha)" = "$TARGET"
+          fi
+          if ! gh release view "$TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
+            gh release create "$TAG" patchling-0.9.6-py3-none-any.whl patchling-0.9.6.tar.gz SHA256SUMS --repo "$GH_REPO" --target "$TARGET" --title 'Patchling 0.9.6 for Python' --notes-file notes.md
+          fi
+          test "$(gh api "repos/$GH_REPO/commits/refs/tags/$TAG" --jq .sha)" = "$TARGET"
+          gh release view "$TAG" --repo "$GH_REPO" --json url,isDraft,isPrerelease --jq 'select(.isDraft == false and .isPrerelease == false) | .url' | grep '^https://'
+  verify:
+    needs: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions: {}
+    steps:
+      - name: Check all public downloads without authentication
+        run: |
+          for file in SHA256SUMS patchling-0.9.6-py3-none-any.whl patchling-0.9.6.tar.gz; do
+            curl --retry 4 --retry-all-errors --max-time 45 -fsSL "https://github.com/255BITS/patchling-py/releases/download/v0.9.6/$file" -o "$file"
+          done
+          sha256sum -c SHA256SUMS
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install the public wheel and exercise the CLI
+        run: |
+          python -m pip install --disable-pip-version-check --quiet ./patchling-0.9.6-py3-none-any.whl
+          python -m pip check
+          test "$(patchling --version)" = 'patchling 0.9.6'
+          python - <<'PY'
+          from patchling import DEFAULT_MODEL, smartapply
+          assert DEFAULT_MODEL == 'xiaomi/mimo-v2.6-flash'
+          assert smartapply('--- a/f\n+++ b/f\n@@ -1 +1 @@\n-old\n+new\n', {'f':'old\n'}) == {'f':'new\n'}
+          print('Verified the public 0.9.6 wheel and CLI')
+          PY
