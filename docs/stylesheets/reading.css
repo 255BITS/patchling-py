@@ -1,0 +1,28 @@
+/* Keep linked commands distinct from ordinary inline code. */
+.md-typeset a, .md-banner a {
+  text-decoration: underline;
+  text-underline-offset: .17em;
+}
+.md-typeset a code {
+  color: #d5baff;
+  text-decoration: inherit;
+}
+.md-typeset a:hover code, .md-typeset a:focus-visible code {
+  color: #fff;
+}
+.md-typeset :is(td, th) code {
+  hyphens: none;
+  overflow-wrap: anywhere;
+}
+
+/* Make the final flag on a command visible even at phone widths. Wrapping
+   changes only the display. The copy button still gets the original text. */
+.md-typeset pre > code {
+  padding-right: 2.4em;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.md-typeset .md-code__button {
+  color: var(--md-default-fg-color--light);
+  opacity: 1;
+}

@@ -75,7 +75,9 @@ patchling "Increase the timeout to 30 seconds" settings.py --call
 git apply --check diff.patch
 ```
 
-Read `diff.patch`. To apply exactly what Git checked, use `git apply diff.patch`. Alternatively, [`patchling-apply diff.patch --dumb`](https://github.com/255BITS/patchling-py/blob/main/docs/patchling-apply.md) tries Patchling’s local applier first and can fall back to a model. Plain `patchling-apply diff.patch` and `patchling "goal" --apply` use the CLI model path for ordinary unified edits and write directly to disk. Passing paths limits generation context. Check the proposed targets separately.
+Read `diff.patch`. To apply exactly what Git checked, use `git apply diff.patch`. This checkout also supports [`patchling-apply --check diff.patch`](docs/patchling-apply.md) to test Patchling’s local matcher, followed by `patchling-apply --local-only diff.patch` to write without a model. Check `patchling-apply --help` for availability in your installation.
+
+`patchling-apply diff.patch --dumb` tries local matching first and can fall back to a model. Plain `patchling-apply diff.patch` and `patchling "goal" --apply` use the CLI model path for ordinary unified edits and write directly to disk. The latter generates a fresh proposal. In this checkout, `--apply` can create new files and edit existing files from your original selection. Version 0.9.6 can also change other existing files. Check the proposed targets separately.
 
 A failing apply exits with status `1` and can leave successful changes on disk. Inspect `git status --short` and `git diff` before retrying. See [CLI options](https://github.com/255BITS/patchling-py/blob/main/docs/cli.md) and [bounded verification](https://github.com/255BITS/patchling-py/blob/main/docs/examples/automation.md). The legacy commands `gptdiff` and `gptpatch` remain available.
 
@@ -123,7 +125,7 @@ For the library, pass `model=`, `api_key=` or `base_url=` to override settings p
 ## Testing and documentation
 
 ```bash
-python -m pip install -e '.[test,docs]' ./mcp-server
+python -m pip install -e '.[test,docs]' -e ./mcp-server
 python -m pytest -q tests/ mcp-server/tests/
 mkdocs build --strict
 ```

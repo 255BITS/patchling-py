@@ -102,7 +102,7 @@ def test_relevance_retains_its_own_retry_budget(endpoint, monkeypatch):
     assert delays == [0.1]
 
 
-@pytest.mark.parametrize("reason", ["length", "content_filter"])
+@pytest.mark.parametrize("reason", ["length", "content_filter", "tool_calls", "cancelled", "error"])
 @pytest.mark.parametrize("streaming", [False, True])
 def test_partial_diff_is_never_returned(endpoint, reason, streaming):
     options, responses, seen = endpoint
@@ -171,13 +171,45 @@ def test_injected_client_logs_and_preserves_lower_level_result(caplog, capsys, f
     assert tokens == [RAW]
     assert usages == [USAGE]
     assert capsys.readouterr().out == ""
-    assert "Diff generated." in caplog.text
+    assert "Generation reply received" in caplog.text
+    assert "Diff generated." not in caplog.text
     assert "Reasoned for" not in caplog.text
 
 
 def test_injected_client_cannot_return_a_truncated_diff():
     with pytest.raises(IncompleteCompletionError, match="length"):
         generate_diff("files", "goal", call_llm=lambda **kwargs: answer("length"))
+
+
+@pytest.mark.parametrize("model,repetitions", [("model", 1), ("google/gemini-pro", 2)])
+def test_cli_preview_matches_request_text(monkeypatch, tmp_path, fake_tiktoken, capsys, model, repetitions):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "x.py").write_bytes(b"foo()\r\n")
+    monkeypatch.setattr(core.shutil, "which", lambda _: None)
+    monkeypatch.setenv("PATCHLING_LLM_API_KEY", "test")
+    seen = []
+
+    def injected(**kwargs):
+        seen.append(kwargs["messages"])
+        response = answer()
+        diff = "--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-foo()\n+bar()\n"
+        response["choices"][0]["message"]["content"] = RAW.replace("example diff\n", diff)
+        return response
+
+    monkeypatch.setattr(core, "call_llm", injected)
+    args = ["patchling", "edit", "x.py", "--model", model, "--prepend", "Keep public names."]
+    monkeypatch.setattr(sys, "argv", args)
+    with pytest.raises(SystemExit) as done:
+        core.main()
+    assert done.value.code == 0 and not seen
+    preview = (tmp_path / "prompt.txt").read_bytes().decode()
+    assert "sample diff" in capsys.readouterr().out
+    assert preview.count("Keep public names.") == repetitions
+    assert preview.count(core.DIFF_TOOL_PROMPT) == repetitions
+    monkeypatch.setattr(sys, "argv", args + ["--call"])
+    assert core.main() == 0
+    assert len(seen) == 1
+    assert preview == "\n".join(message["content"] for message in seen[0])
 
 
 @pytest.mark.parametrize("verbose", [False, True])
@@ -202,15 +234,15 @@ def test_cli_progress_and_default_limit(monkeypatch, tmp_path, capsys, fake_tikt
     assert (tmp_path / "diff.patch").read_bytes() == diff.encode()
     output = capsys.readouterr().out
     assert seen[0]["max_tokens"] == 30000
-    assert re.search(r"Diff creation time: \d+s", output)
-    assert "Swallowed reasoning > Reasoning" in output
+    assert re.search(r"Generation reply received in \d+s\.", output)
+    assert ("Swallowed reasoning > Reasoning" in output) is verbose
+    assert "reported 5 tokens for generation with model." in output
     if verbose:
         assert "Debug: Raw LLM Response\n---\n" + raw + "\n---" in output
         assert "\033[92mSYSTEM PROMPT\033[0m" in output
-        assert "API Usage Details:" in output
+        assert "Reported input and output counts were 2 and 3." in output
     else:
-        assert re.search(r"Generating diff using model '\033\[92mmodel\033\[0m' .* with \d+ input tokens\.\.\.\nDiff generated\.", output)
-        assert "API Usage: 5 tokens" in output
+        assert re.search(r"Requesting a diff from \033\[92mmodel\033\[0m .* with about \d+ text tokens\.\.\.", output)
 
 
 def test_anthropic_required_limit_retry_and_truncation(monkeypatch, capsys):
@@ -243,6 +275,29 @@ def test_anthropic_text_blocks_and_terminal_reason():
             core._anthropic_response({**payload, "stop_reason": reason})
 
 
+def test_a_completed_stream_needs_a_text_choice(endpoint):
+    options, responses, seen = endpoint
+    responses.append((200, stream("stop", parts=()), {}))
+    with pytest.raises(IncompleteCompletionError, match="no assistant text"):
+        generate_diff("files", "goal", on_token=lambda _: None, **options)
+    assert len(seen) == 1
+
+
+@pytest.mark.parametrize("fragment", [
+    {"tool_calls": [{"index": 0}]}, {"function_call": {"name": "example"}}, {"refusal": "declined"},
+])
+def test_tool_and_refusal_fragments_are_not_complete_text(endpoint, fragment):
+    options, responses, seen = endpoint
+    chunks = [{"choices": [{"delta": {"content": RAW}}]}, {"choices": [{"delta": fragment}]}]
+    responses.append((200, "".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + stream("stop", ()), {}))
+    with pytest.raises(IncompleteCompletionError, match="tool call or refusal"):
+        generate_diff("files", "goal", on_token=lambda _: None, **options)
+    assert len(seen) == 1
+    reply = {"choices": [{"message": {"content": RAW, **fragment}}]}
+    with pytest.raises(IncompleteCompletionError, match="tool call or refusal"):
+        generate_diff("files", "goal", call_llm=lambda **kw: reply)
+
+
 def test_late_stream_content_after_a_finished_choice_is_rejected(endpoint):
     options, responses, seen = endpoint
     chunks = [{"choices": [{"delta": {"content": "final"}, "finish_reason": "stop"}]},
@@ -256,7 +311,7 @@ def test_late_stream_content_after_a_finished_choice_is_rejected(endpoint):
     assert len(seen) == 1
 
 
-@pytest.mark.parametrize("reason", ["length", "content_filter"])
+@pytest.mark.parametrize("reason", ["length", "content_filter", "tool_calls", "cancelled", "error"])
 def test_detailed_repair_records_incomplete_response_without_writing(endpoint, fake_tiktoken, reason):
     options, responses, seen = endpoint
     original = {"app.py": "def f():\n    print('old')\n"}
@@ -278,3 +333,11 @@ def test_markdown_context_and_literal_carriage_return_in_generated_diff():
         return {"choices": [{"message": {"content": "```diff\n" + patch + "```"}}]}
 
     assert generate_diff("", "change line endings", call_llm=respond) == patch
+
+
+@pytest.mark.parametrize("reply", [None, {}, {"choices": []}, {"choices": [{"message": {"content": None}}]}])
+def test_missing_assistant_text_is_explained(reply):
+    with pytest.raises(ValueError, match="no assistant text"):
+        generate_diff("files", "goal", call_llm=lambda **kw: reply)
+    with pytest.raises(core.SmartApplyError, match="no assistant text"):
+        core._apply_response(reply, "target.txt", 0)

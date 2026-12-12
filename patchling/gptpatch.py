@@ -14,13 +14,15 @@ import sys
 import argparse
 from pathlib import Path
 from patchling._diagnostics import cli_diagnostics
-from patchling.core import apply_diff, smart_apply_patch, color_code_diff
+from patchling.applydiff import LocalMatchError, _apply_local
+from patchling.core import smart_apply_patch, color_code_diff
 
 def parse_arguments():
     from . import DEFAULT_MODEL, __version__
 
     parser = argparse.ArgumentParser(
-        description="Apply a unified diff to files in a project."
+        allow_abbrev=False,
+        description="Apply a reviewed patch. By default ordinary edits are sent to a model. Use --check or --local-only to stay offline."
     )
     parser.add_argument('--version', action='version', version=f'%(prog)s {__version__}')
     group = parser.add_mutually_exclusive_group(required=True)
@@ -55,8 +57,18 @@ def parse_arguments():
         help="Maximum tokens for the LLM response. When omitted, smartapply sizes the budget to the input so parallel applies do not reserve a flat 30000-token balance."
     )
     parser.add_argument('--verbose', action='store_true', help='Enable verbose output with detailed information')
-    parser.add_argument('--dumb', action='store_true', default=False, help='Try local patch application first. On failure, try smartapply, which may call a model.')
-    return parser.parse_args()
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--check', action='store_true', help='Check the local match without writing or calling a model.')
+    mode.add_argument('--local-only', action='store_true', help='Apply locally. Stop on a mismatch without calling a model.')
+    mode.add_argument('--dumb', action='store_true', help='Try local application first. An unmatched hunk can trigger model calls.')
+    args = parser.parse_args()
+    if not args.project_dir.strip():
+        parser.error("Empty --project-dir. Use '.' for the current directory.")
+    if args.applymodel is not None and not args.applymodel.strip():
+        parser.error("--model needs a value.")
+    if args.max_tokens is not None and args.max_tokens <= 0:
+        parser.error("--max_tokens must be positive.")
+    return args
 
 def main():
     args = parse_arguments()
@@ -66,32 +78,52 @@ def main():
         diff_text = args.diff
     else:
         diff_path = Path(args.diff_file)
-        if not diff_path.exists():
-            print(f"Error: Diff file '{args.diff_file}' does not exist.")
+        try:
+            # LF-framed Git patches can carry literal CR bytes in hunk payloads.
+            diff_text = diff_path.read_bytes().decode("utf-8")
+        except (OSError, UnicodeError) as exc:
+            print(f"Cannot read UTF-8 patch {diff_path}: {exc}")
             return 1
-        # LF-framed Git patches can carry literal CR bytes in hunk payloads.
-        with diff_path.open(encoding="utf8", newline="") as stream:
-            diff_text = stream.read()
 
-    project_dir = args.project_dir
+    project_dir = Path(args.project_dir)
+    if not project_dir.is_dir():
+        print(f"Project directory does not exist or is not a directory: {project_dir}")
+        return 1
 
     if args.verbose:
         print("\n\033[1;34mDiff to be applied:\033[0m")
         print(color_code_diff(diff_text))
         print("")
 
-    if args.dumb:
-        with cli_diagnostics(args.verbose):
-            success = apply_diff(project_dir, diff_text)
-        if success:
-            print("\033[1;32m✅ Diff applied successfully.\033[0m")
-            return 0
+    if args.check or args.local_only or args.dumb:
+        try:
+            with cli_diagnostics(args.verbose):
+                changed = _apply_local(project_dir, diff_text, check=args.check)
+        except LocalMatchError as exc:
+            if not args.dumb:
+                print(f"Local check failed. {exc} No files written.")
+                return 1
+            print(f"{exc} Trying smart apply, which may call a model.")
+        except ValueError as exc:
+            print(f"Patch refused. {exc} No files written.")
+            return 1
+        except OSError as exc:
+            print(f"Local application failed. {exc}")
+            if not args.check:
+                print("Inspect the project before retrying. Some files may have changed.")
+            return 1
         else:
-            print("\033[1;31m❌ Failed to apply diff using git apply. Attempting smart apply.\033[0m")
-            outcome = smart_apply_patch(project_dir, diff_text, "", args)
-    else:
-        outcome = smart_apply_patch(project_dir, diff_text, "", args)
+            if not changed:
+                print("Patch matched. No changes needed.")
+            elif args.check:
+                print("Patch matches locally. No files written.")
+            else:
+                print("Patch applied locally.")
+            return 0
+    outcome = smart_apply_patch(project_dir, diff_text, "", args)
+    if args.beep:
+        print("\a")
     return 0 if outcome.ok else 1
-        
+
 if __name__ == "__main__":
     sys.exit(main())

@@ -3,16 +3,18 @@
 From a [development checkout](contributing.md), install the test extras and run the Python and MCP suites together.
 
 ```bash
-python -m pip install -e '.[test]' ./mcp-server
+python -m pip install -e '.[test]' -e ./mcp-server
 python -m pytest -q tests/ mcp-server/tests/
 ```
+
+Both installs are editable. If a test still exercises an earlier server version, run the install command again in the environment used by pytest. Restart any running MCP server to load code changes.
 
 Tests use local fixtures, stub providers and loopback HTTP servers. The loopback tests need permission to bind local sockets. Leave `LIVE_LLM` unset to avoid paid inference. When explicitly enabled with `LIVE_LLM=1`, the relevance live test uses the configured endpoint and key.
 
 ## Focused checks
 
 ```bash
-python -m pytest -q tests/test_cli_review.py tests/test_cli_apply_outcomes.py
+python -m pytest -q tests/test_cli_review.py tests/test_cli_apply_outcomes.py tests/test_cli_transitions.py
 python -m pytest -q tests/test_docs_examples.py tests/test_framework_tools.py
 python -m pytest -q tests/test_relevance.py tests/test_async_api.py
 python examples/usage_example.py

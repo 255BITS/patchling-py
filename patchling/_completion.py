@@ -23,9 +23,27 @@ def field(obj, name, default=None):
     return getattr(obj, name, default)
 
 
-def check_finish_reason(reason):
-    if reason in ("length", "content_filter"):
+def check_finish_reason(reason, part=None):
+    if field(part, "tool_calls") or field(part, "function_call") or field(part, "refusal"):
+        raise IncompleteCompletionError("The model returned a tool call or refusal instead of a complete text response.")
+    if reason in ("length", "max_tokens"):
+        raise IncompleteCompletionError(
+            f"The reply hit the output limit ({reason}). Try a smaller edit or increase the token limit."
+        )
+    if reason in ("content_filter", "refusal", "error", "cancelled", "canceled", "tool_calls", "function_call"):
         raise IncompleteCompletionError(f"LLM completion was incomplete (finish_reason: {reason}).")
+
+
+def assistant_text(response):
+    """Read a completed text choice from either the SDK or an injected client."""
+    choices = field(response, "choices")
+    choice = choices[0] if isinstance(choices, (list, tuple)) and choices else None
+    message = field(choice, "message")
+    check_finish_reason(field(choice, "finish_reason"), message)
+    text = field(message, "content")
+    if not isinstance(text, str):
+        raise ValueError("The model returned no assistant text. Check the model and chat endpoint.")
+    return text
 
 
 def completion(content, usage, finish_reason):
@@ -46,19 +64,24 @@ class _StreamCompletion:
         if not chunk.choices:
             return
         choice = chunk.choices[0]
+        check_finish_reason(choice.finish_reason, choice.delta)
         text = getattr(choice.delta, "content", None)
+        if text is not None and not isinstance(text, str):
+            raise IncompleteCompletionError("Invalid text in LLM stream.")
         if self.finish_reason is not None and text:
             raise IncompleteCompletionError("Received content after the final choice.")
         if choice.finish_reason is not None:
-            check_finish_reason(choice.finish_reason)
             self.finish_reason = choice.finish_reason
-        if text:
+        if text is not None:
             self.parts.append(text)
+        if text:
             on_token(text)
 
     def result(self):
         if self.finish_reason is None:
             raise IncompleteCompletionError("LLM stream ended before a terminal completion event.")
+        if not self.parts:
+            raise IncompleteCompletionError("The model stream returned no assistant text.")
         return completion("".join(self.parts), self.usage, self.finish_reason)
 
 

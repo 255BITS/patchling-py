@@ -1,6 +1,8 @@
 # Apply an existing patch
 
-Use `patchling-apply` (legacy name `gptpatch`) to apply a proposal you already reviewed. This command can change files immediately. It does not ask the generation model for a new diff.
+Use `patchling-apply` (legacy name `gptpatch`) with a proposal you already reviewed. It reads the patch you supply. **Running it without a mode can send file contents to a repair model and write the result immediately.**
+
+This source checkout adds two offline modes. Run `patchling-apply --help` to confirm they are available. If your installed release lacks them, use Git for local checks or [install from source](installation.md#install-from-source).
 
 ## Pick the application method
 
@@ -8,18 +10,28 @@ Use `patchling-apply` (legacy name `gptpatch`) to apply a proposal you already r
 | --- | --- | --- |
 | `git apply --check diff.patch` | Local | Checks Git compatibility without writing |
 | `git apply diff.patch` | Local | Applies the reviewed Git patch |
+| `patchling-apply --check diff.patch` | Local | Tests Patchling’s matcher without writing |
+| `patchling-apply --local-only diff.patch` | Local | Validates all edits before writing. Stops on a mismatch |
 | `patchling.apply_diff(directory, diff)` in Python | Local | Validates local matches, then writes changes |
-| `patchling-apply --dumb diff.patch` | Tries the local Python matcher first. May contact the repair model if it returns false, including on no change | Can write to disk through either path |
+| `patchling-apply --dumb diff.patch` | Tries local application first. An unmatched unified hunk can trigger model calls | Can write through either path |
 | `patchling-apply diff.patch` | Uses the CLI model path for ordinary unified edits. Deletions and SEARCH/REPLACE run locally | Writes successful paths independently |
 
-`--dumb` can still use the network. For strictly local application use `git apply` or [`apply_diff`](api.md#working-on-disk). Review any repaired result because it can differ from a literal translation of the patch.
+A model repair can differ from a literal translation of the patch. Review the resulting files before keeping them. If a local match fails, compare the patch with the current text before deciding whether to allow a repair.
+
+In this checkout all modes check disk targets first. Use project-relative paths to regular files. Patchling refuses conflicting paths such as a file and its child, targets with multiple hard links, symbolic links as file targets and paths containing `..`. For a hard-linked file, make an independent copy at the intended path before retrying. Multiple sections with the same exact path are applied in order. A successful `--check` tests the current paths and contents. Write permissions, later edits and available disk space can still affect the actual apply.
 
 ## Usage
 
-Provide a UTF-8 patch file or pass the patch text with `--diff`. The patch file path is interpreted relative to your shell’s working directory. `--project-dir` sets the root where edits are made.
+Provide a UTF-8 patch file or pass the patch text with `--diff`. The patch file path is relative to your shell’s working directory. `--project-dir` must name an existing directory. For the current directory, omit the option or use `.`. This checkout rejects a blank value. Check the patch first.
 
 ```bash
-patchling-apply diff.patch --project-dir ./checkout --dumb
+patchling-apply --check diff.patch --project-dir ./checkout
+```
+
+After a successful check, run the following command only if you want to change that directory. It checks the current text again.
+
+```bash
+patchling-apply --local-only diff.patch --project-dir ./checkout
 ```
 
 | Option | Behavior |
@@ -35,9 +47,11 @@ See [configuration](installation.md#configuration) for repair credentials and ba
 
 ## Exit status and recovery
 
-Successful application exits `0`. Deleting a missing path succeeds as a no-op. An empty or invalid patch, a refused edit, an unsafe target or a failed write produces a nonzero exit. The apply summary reports per-file failures. Check for stale input, incomplete deletion hunks and explicit creates that would replace an existing file.
+Successful application or a successful check exits `0`. A missing deletion target or an identical file creation can be a valid no-op. The local modes report that no changes are needed and skip model repair. An empty or invalid patch, a refused edit, an unsafe target or a failed write produces a nonzero exit. Check for stale input, incomplete deletion hunks and explicit creates that would replace an existing file.
 
-After a failed apply, inspect the worktree before retrying. Successful changes to other paths can remain. A new run may encounter text that has already changed.
+In this checkout, HTTP 401, 402 or 403 stops new repair requests in the same batch. Fix the key, account access or balance before retrying. Up to eight requests may already be running. Local operations such as deletions can still succeed.
+
+The message that a repair reply arrived means Patchling can now validate it. The file can still fail validation or change on disk before the write. Read the final counts and exit status. After a failed apply, inspect the worktree before retrying. Successful changes to other paths can remain. A new run may encounter text that has already changed.
 
 ```bash
 git status --short

@@ -27,6 +27,8 @@ python examples/usage_example.py
 
 The example uses a recorded completion. For development dependencies, see [contributing](development/contributing.md).
 
+If the JavaScript checkout `patchling/` sits beside `patchling-py/`, run Python examples from inside `patchling-py/`. With an editable install, running Python from their shared parent can import the JavaScript directory as an empty namespace. If `patchling.__version__` or `smartapply` is missing, run `python -c "import patchling; print(patchling.__file__)"`. A working source install points to `patchling-py/patchling/__init__.py`. If it prints `None`, change directories and start a fresh Python process.
+
 ## Configuration
 
 A clean local patch does not need a key. Generation, relevance checks and provider-assisted repairs send content to the configured provider and may incur charges. Set a key through your shell or secret manager. The following commands show the variable names with placeholders.
@@ -57,6 +59,8 @@ By default the endpoint is [NanoGPT](https://nano-gpt.com/api) at `https://nano-
 All four roles default to `xiaomi/mimo-v2.6-flash` in this source revision. CLI repair and relevance each have their own setting. Changing `PATCHLING_MODEL` alone leaves those defaults intact. See the [recorded model comparison](https://github.com/255BITS/patchling-py#choosing-a-model).
 
 The CLI repair step also accepts `PATCHLING_SMARTAPPLY_API_KEY` and `PATCHLING_SMARTAPPLY_BASE_URL`. Omitted values inherit the corresponding `PATCHLING_LLM_*` settings. When changing providers, ensure each key belongs to its endpoint.
+
+In this checkout, passing `api_key=""` disables the configured key for that call. Built-in clients stop before sending a request if the key is blank or missing. The library only checks this when it needs a provider. In 0.9.6, the OpenAI SDK can fall back to `OPENAI_API_KEY` if the Patchling key is missing. Supply the key for your chosen endpoint explicitly.
 
 ## Optional token counting
 

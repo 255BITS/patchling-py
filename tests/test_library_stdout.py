@@ -18,6 +18,7 @@ RAW = "> Reasoning\nReasoned for 1 seconds\n<think><name>think</name><content>pl
 
 @pytest.fixture
 def provider(monkeypatch):
+    monkeypatch.setenv("PATCHLING_LLM_API_KEY", "fixture")
     response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=RAW))])
     completions = SimpleNamespace(create=lambda **_: response)
     monkeypatch.setattr(core, "OpenAI", lambda **_: SimpleNamespace(chat=SimpleNamespace(completions=completions)))
@@ -45,7 +46,7 @@ def test_public_model_fallback_is_quiet(provider, monkeypatch, capsys, caplog, v
     assert detailed.results[0].status == "llm"
     assert ORIGINAL["app.py"] == "def f():\n    print('old')\n"
     assert capsys.readouterr().out == ""
-    assert "Smartapply" in caplog.text
+    assert "Repair reply for app.py received" in caplog.text
 
 
 @pytest.mark.parametrize("verbose", [False, True])
@@ -60,9 +61,10 @@ def test_apply_cli_keeps_model_diagnostics(provider, monkeypatch, tmp_path, caps
     assert gptpatch.main() == 0
     output = capsys.readouterr().out
     assert "Removal line mismatch." in output
-    assert ("Smartapply time:" if verbose else "Smartapply completed in") in output
-    assert "Swallowed reasoning > Reasoning" in output
-    assert "Swallowed thoughts plan" in output
+    assert "Repair reply for app.py received" in output
+    assert output.index("Repair reply") < output.index("Updated app.py") < output.index("Apply finished")
+    assert ("Swallowed reasoning > Reasoning" in output) is verbose
+    assert ("Swallowed thoughts plan" in output) is verbose
     assert (tmp_path / "app.py").read_text() == UPDATED
 
 

@@ -74,7 +74,7 @@ main()
     prompt = (tmp_path / "prompt.txt").read_text(encoding="utf-8")
     assert "abc😀e" in prompt
     assert f"Including {2:5d} tokens" in result.stdout
-    assert f"Total tokens: {(len(prompt) + 3) // 4:5d}" in result.stdout
+    assert f"Preview contains about {(len(prompt) + 3) // 4} text tokens." in result.stdout
 
 
 def test_cold_offline_encoding_uses_estimate_once(monkeypatch):

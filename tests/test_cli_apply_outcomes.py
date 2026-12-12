@@ -37,6 +37,27 @@ def offline_provider(monkeypatch):
     monkeypatch.setattr(core, "call_llm_for_apply_with_think_tool_available", unexpected)
 
 
+def test_cli_stops_new_repairs_after_account_rejection(monkeypatch, tmp_path):
+    sent = []
+
+    def rejected(path, *args, **kwargs):
+        sent.append(path)
+        error = RuntimeError("insufficient balance")
+        error.status_code = 402
+        raise error
+
+    monkeypatch.setattr(core, "_DEFAULT_APPLY_CONCURRENCY", 1)
+    monkeypatch.setattr(core, "call_llm_for_apply_with_think_tool_available", rejected)
+    for name in ("a", "b", "c"):
+        (tmp_path / name).write_text("old\n")
+    result = core.smart_apply_patch(tmp_path, change("a") + change("b") + deletion("c"), "", options())
+    assert sent == ["a"]
+    assert not result.ok and result.succeeded == ("c",)
+    assert "HTTP 402" in result.failures["b"]
+    assert (tmp_path / "b").read_text() == "old\n"
+    assert not (tmp_path / "c").exists()
+
+
 def invoke(monkeypatch, tmp_path, entrypoint, diff, extra=(), generation_models=None):
     """Run the real parser and command while completion/tokenization are mocked."""
     if entrypoint == "apply":
@@ -79,9 +100,9 @@ def test_helper_reports_successes_and_failure_details(tmp_path, monkeypatch, cap
     assert (tmp_path / "good.txt").read_text() == "updated\n"
     assert (tmp_path / "bad.txt").read_text() == "old\n"
     output = capsys.readouterr().out
-    assert "with failures for 1 files" in output
-    assert "Smartapply successfully applied changes" not in output
-    assert "Successful file changes may remain" in output
+    assert "Apply failed. 1 changed, 0 unchanged, 1 failed." in output
+    assert "Apply finished" not in output
+    assert "Successful changes are still on disk." in output
 
 
 @pytest.mark.parametrize("entrypoint", ["apply", "generate"])
@@ -99,7 +120,28 @@ def test_both_clis_return_failure_after_partial_apply(tmp_path, monkeypatch, fak
     assert (tmp_path / "good.txt").read_text() == "updated\n"
     assert (tmp_path / "bad.txt").read_text() == "old\n"
     if entrypoint == "generate":
-        assert "API Usage: 5 tokens" in capsys.readouterr().out
+        output = capsys.readouterr().out
+        assert "reported 5 tokens for generation" in output
+        assert "filtering or file repairs are separate requests" in output
+        assert output.index("reported 5 tokens") < output.index("Apply failed.")
+
+
+@pytest.mark.parametrize("entrypoint", ["apply", "generate"])
+@pytest.mark.parametrize("invalid", [False, True])
+def test_once_only_completion_alert(monkeypatch, tmp_path, fake_tiktoken, capsys, entrypoint, invalid):
+    (tmp_path / "gone.txt").write_text("old\n")
+    diff = "not a patch" if invalid else deletion("gone.txt")
+    if entrypoint == "generate":
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(sys, "argv", ["patchling", "edit", "gone.txt", "--apply"])
+        monkeypatch.setattr(core, "call_llm_for_diff", lambda *a, **kw: ("", diff, 2, 3, 5))
+        status = core.main()
+    else:
+        monkeypatch.setattr(sys, "argv", ["patchling-apply", "--diff", diff, "--project-dir", str(tmp_path)])
+        status = apply_cli.main()
+    assert status == int(invalid)
+    assert capsys.readouterr().out.count("\a") == 1
+    assert (tmp_path / "gone.txt").exists() is invalid
 
 
 @pytest.mark.parametrize("entrypoint", ["apply", "generate"])
@@ -125,6 +167,55 @@ def test_helper_reports_deleted_and_already_absent_files(tmp_path):
     assert result.ok
     assert result.succeeded == ("gone.txt",)
     assert result.skipped == ("missing.txt",)
+
+
+@pytest.mark.parametrize("diff", [
+    "--- /dev/null\n+++ b/kept.txt\n@@ -0,0 +1 @@\n+old\n",
+    "kept.txt\n```text\nold\n```",
+])
+def test_unchanged_is_not_a_write_or_a_model_request(tmp_path, capsys, diff):
+    (tmp_path / "kept.txt").write_bytes(b"old\n")
+    result = core.smart_apply_patch(tmp_path, diff, "", options())
+    assert result.ok and result.skipped == ("kept.txt",) and not result.succeeded
+    out = capsys.readouterr().out
+    assert "0 files changed" in out and "using model" not in out
+
+
+@pytest.mark.parametrize("extra", [change("other.txt"), deletion("other.txt"), "other.txt\n```text\nnew\n```"])
+def test_generated_apply_refuses_existing_unselected_inputs(tmp_path, monkeypatch, extra, capsys):
+    monkeypatch.chdir(tmp_path)
+    Path("selected.txt").write_text("old\n")
+    Path("other.txt").write_text("private\n")
+    monkeypatch.setattr(sys, "argv", ["patchling", "edit", "selected.txt", "--apply", "--nobeep"])
+    monkeypatch.setattr(core, "call_llm_for_diff", lambda *a, **k: ("", extra, 2, 3, 5))
+    assert core.main() == 1
+    assert Path("other.txt").read_text() == "private\n"
+    out = capsys.readouterr().out
+    assert "outside the selected inputs" in out and "using model" not in out
+
+
+def test_generated_patch_can_create_or_edit_a_selected_normalized_path(tmp_path, monkeypatch):
+    (tmp_path / "selected.txt").write_bytes(b"old\n")
+    monkeypatch.setattr(core, "_model_repair", lambda *a, **kw: "updated\n")
+    diff = change("./selected.txt") + "--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1 @@\n+updated\n"
+    result = core.smart_apply_patch(tmp_path, diff, "", options(), {"selected.txt": "old\n"})
+    assert result.ok and len(result.succeeded) == 2
+    assert (tmp_path / "new.txt").read_bytes() == (tmp_path / "selected.txt").read_bytes() == b"updated\n"
+
+
+def test_target_alias_collision_stops_before_any_model_request(tmp_path):
+    (tmp_path / "kept.txt").write_text("old\n")
+    result = core.smart_apply_patch(tmp_path, change("kept.txt") + change("./kept.txt"), "", options())
+    assert not result.ok and "same file" in result.error
+    assert (tmp_path / "kept.txt").read_text() == "old\n"
+
+
+def test_generation_refuses_unselected_hard_link_alias(tmp_path):
+    (tmp_path / "kept.txt").write_bytes(b"old\n")
+    os.link(tmp_path / "kept.txt", tmp_path / "alias.txt")
+    result = core.smart_apply_patch(tmp_path, change("kept.txt"), "", options(), {"kept.txt": "old\n"})
+    assert not result.ok and "hard links" in result.error
+    assert (tmp_path / "alias.txt").read_bytes() == b"old\n"
 
 
 def test_deletion_io_error_fails_the_aggregate(tmp_path, monkeypatch):
@@ -234,13 +325,13 @@ def test_dumb_success_avoids_smart_apply(tmp_path, monkeypatch):
 
 def test_dumb_failure_propagates_smart_apply_failure(tmp_path, monkeypatch):
     (tmp_path / "file.txt").write_text("old\n")
-    monkeypatch.setattr(apply_cli, "apply_diff", lambda *_a: False)
+    # Exercise a real mismatch, including the boundary between local and model application.
 
     def refused(*args, **kwargs):
         raise core.SmartApplyError("refused")
 
     monkeypatch.setattr(core, "call_llm_for_apply_with_think_tool_available", refused)
-    assert invoke(monkeypatch, tmp_path, "apply", change("file.txt"), ["--dumb"]) == 1
+    assert invoke(monkeypatch, tmp_path, "apply", change("file.txt", old="stale"), ["--dumb"]) == 1
 
 
 @pytest.mark.parametrize("entrypoint", ["apply", "generate"])
@@ -274,7 +365,8 @@ sys.exit(main())
                             cwd=tmp_path, env=env, capture_output=True, text=True)
     assert result.returncode == 1, result.stderr
     assert "subprocess refusal" in result.stdout
-    assert "with failures for 1 files" in result.stdout
+    assert "Apply failed. 0 changed, 0 unchanged, 1 failed." in result.stdout
+    assert "Successful changes" not in result.stdout
     assert "Traceback" not in result.stderr
     assert target.read_text() == "old\n"
 

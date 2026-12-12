@@ -9,7 +9,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from patchling import DEFAULT_MODEL, SmartApplyError, core
+from patchling import DEFAULT_MODEL, IncompleteCompletionError, SmartApplyError, core
 from patchling.applydiff import (
     apply_changes_only,
     apply_patch_to_content,
@@ -112,18 +112,28 @@ def parse(diff, scope):
 
 
 def model_options():
-    key = os.environ.get("PATCHLING_LLM_API_KEY")
+    key = os.environ.get("PATCHLING_LLM_API_KEY", "").strip()
     if not key:
         raise ValueError("This operation requires PATCHLING_LLM_API_KEY in the server environment")
     return {"api_key": key, "base_url": os.environ.get("PATCHLING_LLM_BASE_URL")}
 
 
+def check_provider_access(status):
+    if status in (401, 402, 403):
+        action = "Check the account balance." if status == 402 else "Check the server key and model access."
+        raise ValueError(f"The provider rejected this request (HTTP {status}). {action}") from None
+
+
 def call_provider(function, *args, **kwargs):
     try:
         return function(*args, **kwargs)
+    except IncompleteCompletionError:
+        raise ValueError("The model reply was incomplete. Check the output limit or try a smaller edit.") from None
     except Exception as exc:  # noqa: BLE001
         # Provider exceptions may contain echoed inputs or authorization headers.
-        raise ValueError(f"Patchling provider request failed ({type(exc).__name__})") from None
+        status = getattr(exc, "status_code", None) or getattr(getattr(exc, "response", None), "status_code", None)
+        check_provider_access(status)
+        raise ValueError("Patchling provider request failed. Check the server endpoint and model.") from None
 
 
 def standard(patch, original):
@@ -192,6 +202,7 @@ def apply_one(patch, original):
                 text,
                 patch.body,
                 model,
+                preserve_whitespace=True,
                 **options,
             )
             updated = core.strip_bad_output(raw, text)

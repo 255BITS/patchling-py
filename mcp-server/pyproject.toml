@@ -10,10 +10,14 @@ readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
 classifiers = ["Operating System :: POSIX"]
-dependencies = ["patchling>=0.9.4,<1", "mcp>=1.28,<2", "anyio>=4,<5"]
+dependencies = ["patchling>=0.9.6,<1", "mcp>=1.28,<2", "anyio>=4,<5"]
 
 [project.scripts]
 patchling-mcp = "patchling_mcp.server:main"
 
 [project.urls]
 Source = "https://github.com/255BITS/patchling-py/tree/main/mcp-server"
+
+[tool.uv]
+# Rebuild a local "uvx --from" installation after server code changes.
+cache-keys = [{ file = "pyproject.toml" }, { file = "README.md" }, { file = "src/patchling_mcp/*.py" }]

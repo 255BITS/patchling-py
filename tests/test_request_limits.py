@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from patchling import filter_relevant, generate_diff, smartapply
+from patchling import filter_relevant, generate_diff, smartapply, smartapply_detailed
 from patchling import core
 
 
@@ -49,6 +49,32 @@ def test_smartapply_bounds_sixty_model_calls(monkeypatch, options, limit):
     assert peak == limit
     assert seen == files.keys()
     assert all(text == ORIGINAL for text in files.values())
+
+
+@pytest.mark.parametrize("status", [401, 402, 403, 400])
+def test_repair_after_provider_refusal(monkeypatch, status):
+    sent = []
+    error = RuntimeError("provider refusal")
+    error.status_code = status
+
+    def fail(path, *args, **kwargs):
+        sent.append(path)
+        raise error
+
+    files = {"a": ORIGINAL, "b": ORIGINAL, "c": "old\n"}
+    diff = fuzzy_diff(["a", "b"]) + "--- a/c\n+++ b/c\n@@ -1 +1 @@\n-old\n+new\n"
+    monkeypatch.setattr(core, "call_llm_for_apply_with_think_tool_available", fail)
+    with pytest.raises(RuntimeError) as result:
+        smartapply(diff, files, concurrency=1)
+    assert result.value is error
+    assert sent == ["a"]
+    sent.clear()
+    detail = smartapply_detailed(diff, files, concurrency=1)
+    assert sent == (["a", "b"] if status == 400 else ["a"])
+    assert detail.files == {**files, "c": "new\n"}
+    assert [item.status for item in detail.results] == ["failed", "failed", "clean"]
+    if status != 400:
+        assert f"HTTP {status}" in detail.results[1].error
 
 
 @pytest.mark.parametrize("concurrency", [0, -1, 1.5, True])

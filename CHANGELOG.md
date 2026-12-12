@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+- Directory scans such as `src/../src` keep the expected files. If shortening an input path across a directory link would name a different directory, the CLI and scanner request a direct path.
+- The CLI preview now includes the same text instructions as generation. The CLI distinguishes model replies from saved proposals and completed writes. It separates preview estimates, reported generation usage and cached filter decisions. A failed apply lists how many files changed, stayed the same or failed.
+- A disk cache opened with a relative path stays in the original working directory. Saving after switching projects no longer redirects the write.
+- Agent tools distinguish a missing model proposal from an invalid supplied patch. OpenAI and Claude tool replies explain how to recover without quoting provider errors.
+- The built-in clients require a nonblank key for provider requests and never inherit an unrelated `OPENAI_API_KEY`. An explicit empty key disables the configured key for one call. Truncated, canceled and non-text answers cannot become a proposal.
+- Disk writers reject hard links and conflicting targets before writing. Generated edits to existing files must stay within the original CLI selection. Filtering narrows generation only. Unchanged files and local operations are reported separately from writes and model requests.
+- The CLI refuses blank input paths, filter options without `--filter-relevant` and conflicting cache and report paths before sending files. It preserves reports changed during a request. CLI and benchmark scans skip the configured cache lock directory. `load_project_files` accepts `exclude_paths` for specific files or directories.
+- `smartapply` stops new repairs after the first failure. Detailed and disk applies stop new requests after HTTP 401, 402 or 403 while still processing local changes.
+- Confirmation for large scans now precedes paid filtering, including in a filtered preview. The example test agent runs pytest locally and requires `--live` for model assistance.
+- Local matching preserves an explicit identifier replacement when nearby context suggests the reverse rename. A missing old-file marker can be recovered from paired paths and a hunk.
+- Sync and async relevance checks stop new calls on HTTP 401, 402 or 403 and report `rejected_status`. The CLI stops before generation on rejection or entirely uncertain answers. A clear empty selection can still generate a new file from the goal alone.
+- Model repairs must account for additions and deletions in unaligned hunks. Response cleanup keeps single-token opening lines and embedded Markdown examples.
+- MCP filters reject an empty goal. The server checks for a blank key before a request and explains incomplete replies and account rejections. It retains model indentation and final newlines with Patchling 0.9.6 or later.
+- `patchling-apply --check` validates a local match without writing. `--local-only` applies it without a model. `--dumb` stops on a valid no-op and reports when it falls back to a model.
+- The CLI keeps existing prompt previews, stops on missing inputs and unreadable instructions, and rejects invalid patch files or project roots with an actionable message.
+- Directory scans use Git-style patterns through `pathspec`, skip nested hidden files and symlinks, and respect the caller’s ignore root. Overlapping CLI paths are deduplicated.
+
 ## 0.9.6 — 2026-12-12
 
 ### Changed

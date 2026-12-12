@@ -66,6 +66,6 @@ def test_cli_prepend(tmp_path, monkeypatch, fake_tiktoken, source):
     assert result.value.code == 0
     assert (tmp_path / "prompt.txt").read_text().startswith(text + "\nOutput a full unified git diff")
     if source == "url":
-        fetch.assert_called_once_with(value)
+        fetch.assert_called_once_with(value, timeout=30)
     else:
         fetch.assert_not_called()

@@ -1,5 +1,6 @@
 """Mocked unit tests for the opt-in relevance filter. No network."""
 
+import asyncio
 import hashlib
 import json
 import sys
@@ -12,10 +13,29 @@ import pytest
 from patchling import build_environment, count_tokens, filter_relevant
 from patchling.core import main, parse_arguments
 from patchling.relevance import (
+    FilterRelevantResult,
     RelevanceCache,
+    RelevanceDecision,
     format_filter_summary,
     parse_relevance_answer,
 )
+
+
+def test_filter_summary_distinguishes_missing_usage_from_no_request():
+    cached = RelevanceDecision("a", "yes", cached=True, tokens=17)
+    skipped = RelevanceDecision("b", "no", skipped_reason="ignored")
+    unreported = RelevanceDecision("c", "no", skipped_reason="truncated", raw="no")
+    reported = RelevanceDecision("d", "no", tokens=7)
+
+    def summary(*items):
+        return format_filter_summary(FilterRelevantResult({"a": "example"}, items, "test"))
+
+    local = summary(cached, skipped)
+    assert "no model requests" in local and "Reused 1 cached decision." in local
+    assert "token count unavailable" in summary(cached, unreported)
+    assert "7 tokens reported (partial count)" in summary(cached, reported, unreported)
+    assert "7 tokens reported" in summary(cached, skipped, reported)
+    assert "partial count" not in summary(cached, skipped, reported)
 
 
 class _Message:
@@ -694,6 +714,42 @@ class _StatusError(Exception):
     def __init__(self, message, status_code):
         super().__init__(message)
         self.status_code = status_code
+
+
+@pytest.mark.parametrize("status", [401, 402, 403])
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_account_rejection_keeps_unchecked_files_and_allows_retry(status, asynchronous):
+    from patchling import afilter_relevant
+
+    files = {"a": "alpha", "b": "bravo", "c": "charlie"}
+    calls = []
+    cache = RelevanceCache()
+
+    def call(**kwargs):
+        calls.append(kwargs["api_key"])
+        if kwargs["api_key"] == "old":
+            raise _StatusError("access denied", status)
+        return _Response("no")
+
+    async def acall(**kwargs):
+        return call(**kwargs)
+
+    def run(key):
+        options = dict(api_key=key, concurrency=1, cache=cache)
+        if asynchronous:
+            return asyncio.run(afilter_relevant(files, "edit", call_llm=acall, **options))
+        return filter_relevant(files, "edit", call_llm=call, **options)
+
+    first = run("old")
+    assert calls == ["old"]
+    assert first.files == files
+    assert first.to_dict()["rejected_status"] == status
+    assert len(first.failed_open) == 3
+    assert "Not sent" in first.decisions[1].error
+    second = run("new")
+    assert calls == ["old", "new", "new", "new"]
+    assert second.files == {}
+    assert second.rejected_status is None
 
 
 def test_models_share_the_token_budget_and_choose_effort_by_id():

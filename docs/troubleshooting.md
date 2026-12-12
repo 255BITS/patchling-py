@@ -6,6 +6,8 @@ A command without `--call` or `--apply` previews the prompt. Check the terminal 
 
 If `diff.patch` exists, move it before generating another patch. The CLI checks for an existing file before contacting the model. A save failure after generation prints the proposed diff and returns a failure status. Use a directory where you can create and link files.
 
+If a preview says it cannot replace `prompt.txt`, move the old preview and try again. Treat previews as private because they can contain your selected source files.
+
 The library extracts fenced `diff` blocks. A provider may return only prose or an empty block. Confirm `parse_diff_per_file(diff)` has the expected targets. Never apply a partial response after `IncompleteCompletionError`.
 
 ## A model call failed

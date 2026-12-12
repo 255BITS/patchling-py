@@ -69,4 +69,6 @@ git apply --check diff.patch
 
 The first command copies a preview to the clipboard or writes `prompt.txt`. The second generates a new `diff.patch` without editing source files. The Git command checks whether the patch applies. Review the file before using `git apply diff.patch`.
 
-If Git rejects a reviewed patch, inspect the mismatched lines. [`patchling-apply --dumb diff.patch`](patchling-apply.md) tries Patchling’s local matcher and can use a model on failure. It writes to the project. Check `git status --short` for new or deleted files and `git diff` for changes to tracked files. Run your own tests before accepting the result.
+If Git rejects a reviewed patch, inspect the mismatched lines. This checkout also provides [`patchling-apply --check diff.patch`](patchling-apply.md) to test Patchling’s local matcher without writing. If that passes and you approve the edit, `patchling-apply --local-only diff.patch` runs the same matcher and writes the result without contacting a model. Use `patchling-apply --help` to check your installed options.
+
+Check `git status --short` for new or deleted files and `git diff` for changes to tracked files. Run your own tests before accepting the result. Running `patchling "goal" --apply` at this point would generate a fresh proposal.

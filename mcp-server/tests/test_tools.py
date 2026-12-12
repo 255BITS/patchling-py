@@ -189,6 +189,66 @@ def test_relevance_provider_errors_fail_closed(work, monkeypatch):
         call("filter_relevant", goal="a goal", paths=["note.txt"])
 
 
+@pytest.mark.parametrize("tool", ["generate_and_apply", "filter_relevant"])
+def test_blank_key_never_dispatches_a_request(work, monkeypatch, tool):
+    root, call = work
+    monkeypatch.setenv("PATCHLING_LLM_API_KEY", "  ")
+
+    def unexpected_request(*args, **kwargs):
+        pytest.fail("A blank key should stop before a request")
+
+    monkeypatch.setattr(server.patchling, "generate_diff", unexpected_request)
+    monkeypatch.setattr(server.patchling, "filter_relevant", unexpected_request)
+    with pytest.raises(ToolError, match="PATCHLING_LLM_API_KEY"):
+        call(tool, goal="edit", paths=["note.txt"])
+    assert (root / "note.txt").read_text() == "old\n"
+
+
+@pytest.mark.parametrize("status, hint", [(401, "access"), (402, "balance"), (403, "access")])
+def test_rejection_gives_a_recovery_step_and_keeps_current_files(work, monkeypatch, status, hint):
+    root, call = work
+    monkeypatch.setenv("PATCHLING_LLM_API_KEY", " fixture ")
+
+    def reject(*args, **kwargs):
+        assert kwargs["api_key"] == "fixture"
+        error = RuntimeError("private provider response")
+        error.response = SimpleNamespace(status_code=status)
+        raise error
+
+    monkeypatch.setattr(server.patchling, "generate_diff", reject)
+    monkeypatch.setattr(
+        server.patchling,
+        "filter_relevant",
+        lambda *a, **kw: SimpleNamespace(errors=["private provider response"], rejected_status=status),
+    )
+    for name in ("filter_relevant", "generate_and_apply"):
+        with pytest.raises(ToolError, match=rf"HTTP {status}.*{hint}") as failure:
+            call(name, goal="edit", paths=["note.txt"])
+        assert "private" not in str(failure.value)
+        assert (root / "note.txt").read_text() == "old\n"
+
+
+def test_missing_or_interrupted_output_never_commits_and_can_be_retried(work, monkeypatch):
+    root, call = work
+    monkeypatch.setenv("PATCHLING_LLM_API_KEY", "fixture")
+    outcomes = iter(["", server.patchling.IncompleteCompletionError("private text"), DIFF])
+
+    def generate(*args, **kwargs):
+        result = next(outcomes)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    monkeypatch.setattr(server.patchling, "generate_diff", generate)
+    for hint in ("model returned no file patch", "reply was incomplete"):
+        with pytest.raises(ToolError, match=hint) as failure:
+            call("generate_and_apply", goal="edit", paths=["note.txt"])
+        assert "private" not in str(failure.value)
+        assert (root / "note.txt").read_text() == "old\n"
+    assert call("generate_and_apply", goal="edit", paths=["note.txt"])["changed"] == ["note.txt"]
+    assert (root / "note.txt").read_text() == "new\n"
+
+
 def test_restore_after_write_failure(work, monkeypatch):
     root, call = work
     (root / "other").write_text("old\n")
@@ -267,3 +327,24 @@ def test_explicit_and_inherited_line_endings(work, original, body, expected):
     (root / name).write_bytes(original.encode())
     call("apply_patch", diff=diff, paths=[name])
     assert (root / name).read_bytes() == expected.encode()
+
+
+@pytest.mark.parametrize("tool", ["generate_and_apply", "filter_relevant"])
+def test_blank_goal_stops_before_provider_or_workspace_changes(work, tool):
+    root, call = work
+    with pytest.raises(ToolError, match="non-empty goal"):
+        call(tool, goal=" \t", paths=["note.txt"])
+    assert (root / "note.txt").read_text() == "old\n"
+
+
+def test_model_preserves_leading_spaces_and_final_newline(work, monkeypatch):
+    _, call = work
+    monkeypatch.setenv("PATCHLING_LLM_API_KEY", "fixture")
+    monkeypatch.setattr(patches, "apply_patch_to_content", lambda *a: None)
+    monkeypatch.setattr(patches, "apply_changes_only", lambda *a: None)
+    monkeypatch.setattr(patches.core, "call_llm_for_apply", lambda *a, **kw: "    new\n")
+    diff = DIFF.replace("-old", "-    old").replace("+new", "+    new")
+    # Route the response through the real reasoning and whitespace cleanup.
+    monkeypatch.setattr(patches, "standard", lambda *a: (False, None))
+    result = call("apply_patch", diff=diff, files={"note.txt": "    old\n"})
+    assert result["files"] == {"note.txt": "    new\n"}
