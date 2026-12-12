@@ -125,7 +125,7 @@ For the library, pass `model=`, `api_key=` or `base_url=` to override settings p
 ## Testing and documentation
 
 ```bash
-python -m pip install -e '.[test,docs]' ./mcp-server
+python -m pip install -e '.[test,docs]' -e ./mcp-server
 python -m pytest -q tests/ mcp-server/tests/
 mkdocs build --strict
 ```

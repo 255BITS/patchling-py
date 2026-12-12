@@ -15,7 +15,7 @@ from mcp.types import ToolAnnotations
 
 import patchling
 
-from .patches import call_provider, model_options, plan
+from .patches import call_provider, check_provider_access, model_options, plan
 from .workspace import MAX_BYTES, check_scope, commit, open_root, snapshot
 
 
@@ -56,6 +56,8 @@ def create_server(root_fd):
                 model=os.getenv("PATCHLING_MODEL"),
                 **options,
             )
+            if not diff.strip():
+                raise ValueError("The model returned no file patch. Check the goal and selected paths.")
         changes = plan(diff, files)
         result = {"changed": list(changes)}
         if paths is None:
@@ -96,8 +98,10 @@ def create_server(root_fd):
             model=os.getenv("PATCHLING_FILTER_MODEL"),
             **options,
         )
+        # The published 0.9.6 client does not report a separate rejection status.
+        check_provider_access(getattr(result, "rejected_status", None))
         if result.errors:
-            raise ValueError("Relevance classification failed for one or more selected files")
+            raise ValueError("Relevance classification failed. Check the server key, balance and filter model.")
         return {"paths": list(result.files)}
 
     @server.tool(

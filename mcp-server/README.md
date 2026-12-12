@@ -14,6 +14,14 @@ Use a checkout of [patchling-py](https://github.com/255BITS/patchling-py) and `u
 uvx --from /abs/patchling-py/mcp-server patchling-mcp --help
 ```
 
+This uses the server from the checkout and resolves its Patchling library dependency from the package index. To use the library from the same checkout, add `--with-editable /abs/patchling-py` before `--from` in the client commands below. Try the full command first.
+
+```sh
+uvx --with-editable /abs/patchling-py --from /abs/patchling-py/mcp-server patchling-mcp --root /abs/project
+```
+
+The server now waits for a client on standard input. Press Ctrl+C to stop the manual run before connecting your client. Restart the server after editing the checkout. Its build cache tracks changes to the server's Python files.
+
 For **Claude Code**, run this in the project.
 
 ```sh
@@ -65,6 +73,12 @@ Select exact relative file names, including any intended new files. Their parent
 Git applies standard hunks in a private scratch directory. On a context mismatch Patchling tries its deterministic appliers, then its model-assisted rewrite with output checks. For model use, provide `PATCHLING_LLM_API_KEY` in the server process environment through your client's local configuration. `PATCHLING_LLM_BASE_URL`, `PATCHLING_MODEL`, `PATCHLING_SMARTAPPLY_MODEL`, and `PATCHLING_FILTER_MODEL` configure the provider and models. A configured key allows an ambiguous `apply_patch` call to send the affected file and hunk to the provider. Review the selected paths before approving a tool call.
 
 The server accepts unified text diffs with paired file headers, including creations and deletions. It refuses path escapes, symlinks, hard-linked files, Git metadata directories, renames, and mode-only changes. Each call accepts up to 128 paths and 16 MiB of selected UTF-8 text. Before writing, the server checks for intervening edits and stages replacements. Replacements are atomic per file. Use a workspace controlled by the operator.
+
+## Recover from a failed request
+
+A blank key stops a model request locally. After a 401 or 403, check the server key and model access. A 402 calls for a balance check. Keep keys in the server environment. Restart the server after changing that environment. The 0.9.6 relevance filter reports a general classification error when a provider rejects a request. The updated library can identify the rejection status.
+
+If the model returns no patch, check the goal and selected paths. For a truncated reply, reduce the edit size or check the model's output limit. These failures happen before the server writes files. Read the current files before retrying, especially if an editor was open during the call.
 
 ## Inspect locally
 

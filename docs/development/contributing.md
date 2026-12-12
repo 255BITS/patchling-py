@@ -9,7 +9,7 @@ git clone https://github.com/255BITS/patchling-py.git
 cd patchling-py
 python -m venv .venv
 source .venv/bin/activate
-python -m pip install -e '.[test,docs]' ./mcp-server
+python -m pip install -e '.[test,docs]' -e ./mcp-server
 python -m pytest -q tests/ mcp-server/tests/
 mkdocs build --strict
 ```

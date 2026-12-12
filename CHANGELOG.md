@@ -11,7 +11,7 @@
 - Local matching preserves an explicit identifier replacement when nearby context suggests the reverse rename. A missing old-file marker can be recovered from paired paths and a hunk.
 - Sync and async relevance checks stop new calls on HTTP 401, 402 or 403 and report `rejected_status`. The CLI stops before generation on rejection or entirely uncertain answers. A clear empty selection can still generate a new file from the goal alone.
 - Model repairs must account for additions and deletions in unaligned hunks. Response cleanup keeps single-token opening lines and embedded Markdown examples.
-- MCP filters reject an empty goal. The server retains model indentation and final newlines with Patchling 0.9.6 or later.
+- MCP filters reject an empty goal. The server checks for a blank key before a request and explains incomplete replies and account rejections. It retains model indentation and final newlines with Patchling 0.9.6 or later.
 - `patchling-apply --check` validates a local match without writing. `--local-only` applies it without a model. `--dumb` stops on a valid no-op and reports when it falls back to a model.
 - The CLI keeps existing prompt previews, stops on missing inputs and unreadable instructions, and rejects invalid patch files or project roots with an actionable message.
 - Directory scans use Git-style patterns through `pathspec`, skip nested hidden files and symlinks, and respect the caller’s ignore root. Overlapping CLI paths are deduplicated.
