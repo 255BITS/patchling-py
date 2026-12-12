@@ -132,8 +132,10 @@ jobs:
               raise SystemExit('The tested distribution directory is empty')
           url = f'https://pypi.org/pypi/patchling/{quote(version, safe="")}/json'
           missing = expected.keys()
-          for wait in (0, 2, 2, 2, 2):
-              time.sleep(wait)
+          # The version endpoint can lag behind a successful upload by several minutes.
+          for attempt in range(31):
+              if attempt:
+                  time.sleep(10)
               try:
                   with urlopen(url, timeout=10) as response:
                       release = json.load(response)
@@ -178,7 +180,18 @@ jobs:
         run: |
           python -m venv "$RUNNER_TEMP/venv"
           source "$RUNNER_TEMP/venv/bin/activate"
-          python -m pip --isolated install --no-cache-dir --index-url https://pypi.org/simple "patchling==$VERSION"
+          # A runner's simple index can still be stale after the JSON check passes.
+          # Retry only when pip cannot yet see this exact Patchling version.
+          set -o pipefail
+          for attempt in {1..31}; do
+            if python -m pip --isolated install --no-cache-dir --index-url https://pypi.org/simple "patchling==$VERSION" 2>&1 | tee "$RUNNER_TEMP/pip.log"; then
+              break
+            fi
+            if [[ $attempt == 31 ]] || ! grep -Fxq "ERROR: No matching distribution found for patchling==$VERSION" "$RUNNER_TEMP/pip.log"; then
+              exit 1
+            fi
+            sleep 10
+          done
           python -m pip check
           actual=$(patchling --version)
           echo "$actual"
