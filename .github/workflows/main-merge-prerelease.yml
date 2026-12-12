@@ -1,19 +1,19 @@
 name: Main merge prerelease
 
 on:
-  pull_request_target:
+  push:
     branches: [main]
-    types: [closed]
 
 permissions: {}
 
 jobs:
   publish:
-    if: github.event.pull_request.merged == true
+    if: github.repository == '255BITS/patchling-py' && !github.event.deleted
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: write
+      pull-requests: read
     steps:
       # Use only merge metadata from GitHub. Never check out or run PR code here.
       - name: Publish the merged source
@@ -21,11 +21,24 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
+          MERGE_SHA: ${{ github.sha }}
         run: |
-          if [[ ! "$MERGE_SHA" =~ ^[0-9a-f]{40}$ || ! "$PR_NUMBER" =~ ^[0-9]+$ ]]; then
-            echo "GitHub did not provide a valid merged commit and PR number." >&2
+          # A push can arrive before GitHub finishes indexing the merged PR.
+          # A direct push or a commit merely included in a PR gets no release.
+          for delay in 0 2 5; do
+            sleep "$delay"
+            PR_NUMBER=$(gh api "repos/$GH_REPO/commits/$MERGE_SHA/pulls" |
+              jq -r --arg repo "$GH_REPO" --arg sha "$MERGE_SHA" '
+                .[] | select(.merged_at and .merge_commit_sha == $sha
+                  and .base.repo.full_name == $repo and .base.ref == "main") | .number')
+            if [[ -n "$PR_NUMBER" ]]; then break; fi
+          done
+          if [[ -z "$PR_NUMBER" ]]; then
+            echo "No pull request merged into main at $MERGE_SHA. Skipping prerelease."
+            exit 0
+          fi
+          if [[ ! "$PR_NUMBER" =~ ^[0-9]+$ ]]; then
+            echo "Expected one merged pull request for $MERGE_SHA." >&2
             exit 1
           fi
 
