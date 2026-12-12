@@ -10,6 +10,7 @@ from pathlib import Path
 import codecs
 import difflib
 import logging
+import os
 import re
 import stat
 from collections import Counter, defaultdict
@@ -222,6 +223,8 @@ def _check_file_operation(original, patch, *, exact_positions=False):
 
 def _disk_targets(project_dir, paths, *, original_files=None):
     """Check that distinct edits can be applied to distinct regular files."""
+    if not os.fspath(project_dir).strip():
+        raise PatchError("Empty project directory. Use '.' for the current directory.")
     targets = {}
     names = {}
     inodes = {}

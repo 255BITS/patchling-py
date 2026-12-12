@@ -60,7 +60,7 @@ from .applydiff import (
 from .prompts import APPLY_REGION_PROMPT, APPLY_REMINDER, APPLY_SYSTEM_PROMPT, DIFF_TOOL_PROMPT, model_user_prompt
 from .repair_window import arepair_with_windows, repair_with_windows
 from .env import DEFAULT_BASE_URL, DEFAULT_MODEL, get_env
-from .relevance import _http_status, count_tokens
+from .relevance import RelevanceCache, _http_status, count_tokens
 
 logger = logging.getLogger(__name__)
 VERBOSE = False
@@ -127,14 +127,23 @@ def color_code_diff(diff_text: str) -> str:
 
     return '\n'.join(colorized_lines)
 
-def load_project_files(project_dir: str | Path, cwd: str | Path) -> list[tuple[str, str]]:
+def load_project_files(project_dir: str | Path, cwd: str | Path, *, exclude_paths=()) -> list[tuple[str, str]]:
     """Scan UTF-8 files using the ignore rules in cwd, independent of the process cwd.
 
     Return absolute paths in reproducible order. Directory traversal skips symlinks
     so it cannot silently include an unrelated tree or follow a cycle.
+    Excluded paths are files or whole directories, relative to the process cwd
+    unless absolute. Skip them before reading, even if an ignore rule includes them.
     """
+    if not os.fspath(project_dir).strip() or not os.fspath(cwd).strip():
+        raise ValueError("Specify a project directory and ignore root. Use '.' for the current directory.")
     log = diagnostic_logger(logger)
     root, base = Path(project_dir).absolute(), Path(cwd).absolute()
+    if isinstance(exclude_paths, (str, os.PathLike)):
+        exclude_paths = [exclude_paths]
+    excluded = {Path(path).resolve() for path in exclude_paths}
+    if excluded and any(root.resolve().is_relative_to(path) for path in excluded):
+        return []
     patterns = [".*", "diff.patch", "prompt.txt", "*.pdf", "*.docx", "*.orig", "*.rej", "*.diff"]
     for name in (".gitignore", ".gptignore"):
         source = base / name
@@ -146,7 +155,7 @@ def load_project_files(project_dir: str | Path, cwd: str | Path) -> list[tuple[s
 
     def scan(directory):
         for item in sorted(directory.iterdir()):
-            if item.is_symlink() or item.name == ".git":
+            if item.is_symlink() or item.name == ".git" or (excluded and item.resolve() in excluded):
                 continue
             is_dir = item.is_dir()
             relative = item.relative_to(base).as_posix() + ("/" if is_dir else "")
@@ -1129,14 +1138,15 @@ def parse_arguments():
     parser = argparse.ArgumentParser(allow_abbrev=False,
                                      description='Preview a prompt, generate a diff for review, or apply it to the project.')
     parser.add_argument('--version', action='version', version=f'%(prog)s {__version__}')
-    parser.add_argument('prompt', type=str, help='Prompt that runs on the codebase.')
+    parser.add_argument('prompt', type=str, help='Describe the change you want.')
     parser.add_argument('--apply', action='store_true', help='Generate a diff and apply it to disk. Takes precedence over --call.')
     parser.add_argument('--prepend', type=str, default=None, help='Prepend instructions from text, a local file, or an HTTP(S) URL')
 
     parser.add_argument('--nobeep', action='store_false', dest='beep', default=True, help='Disable completion notification beep')
     parser.add_argument('--call', action='store_true',
                         help='Generate a diff and save it to a new diff.patch for review. Without --call or --apply, preview the prompt on the clipboard or in prompt.txt.')
-    parser.add_argument('files', nargs='*', default=[], help='Specify additional files or directories to include.')
+    parser.add_argument('files', nargs='*', default=[],
+                        help='Select files or directories. Omitting paths scans the current directory. Explicit files bypass ignore rules.')
     parser.add_argument('--temperature', type=float, default=1.0, help='Temperature parameter for model creativity (0.0 to 2.0)')
     parser.add_argument(
         '--max_tokens', type=int, default=None,
@@ -1147,14 +1157,16 @@ def parse_arguments():
         '--applymodel', type=str, default=None,
         help=f'Model for applying the diff (default: $PATCHLING_SMARTAPPLY_MODEL or {DEFAULT_MODEL}).')
 
-    parser.add_argument('--image', action='append', default=[], help='Path to an image file to include in the request. Can be provided multiple times.')
+    parser.add_argument('--image', action='append', default=[],
+                        help='Attach an image to generation. Repeat for more images. The text preview omits attachments.')
 
     parser.add_argument('--nowarn', action='store_true', help='Skip confirmation before filtering or generating with over 10,000 estimated text tokens and no explicit paths.')
     parser.add_argument('--anthropic_budget_tokens', type=int, default=None, help='Budget tokens for Anthropic extended thinking')
-    parser.add_argument('--verbose', action='store_true', help='Enable verbose output with detailed information')
+    parser.add_argument('--verbose', action='store_true', help='Show diagnostics which can include prompts and model replies.')
     parser.add_argument(
         '--filter-relevant', action='store_true',
-        help='Ask a model which files are relevant before generating a diff. Unclear answers keep the file.')
+        help='Ask a model to select files for the prompt. Even a preview can send source text and cost money. '
+             'An unclear answer keeps the file. Repair can still use files omitted from the prompt.')
     parser.add_argument(
         '--filter-model', type=str, default=None,
         help='Model for --filter-relevant (default: $PATCHLING_FILTER_MODEL or xiaomi/mimo-v2.6-flash).')
@@ -1194,6 +1206,8 @@ def parse_arguments():
     args = parse_fn()
     if not args.prompt.strip():
         parser.error("Enter a nonempty goal.")
+    if any(not name.strip() for name in args.files):
+        parser.error("Empty input path. Specify a file or directory, or use '.' for the current directory.")
     if args.max_tokens is not None and args.max_tokens <= 0:
         parser.error("--max_tokens must be positive.")
     if not 0 <= args.temperature <= 2:
@@ -1604,8 +1618,8 @@ def save_files(files_dict: dict[str, str], target_directory: str | Path) -> None
                            and values are the corresponding file contents.
         target_directory (str or Path): The directory where files will be saved.
     """
-    target_directory = Path(target_directory)
     targets = _disk_targets(target_directory, files_dict)
+    target_directory = Path(target_directory)
     # Create the target directory if it doesn't exist.
     target_directory.mkdir(parents=True, exist_ok=True)
     
@@ -1621,13 +1635,13 @@ def save_files(files_dict: dict[str, str], target_directory: str | Path) -> None
             f.write(content)
         logger.info("Saved: %s", full_path)
 
-def _apply_relevance_filter(project_files, task, args):
+def _apply_relevance_filter(project_files, task, args, *, previous_report=None):
     """Narrow the generation prompt, retaining inconclusive answers.
 
     Decisions use working-directory-relative paths, just like the prompt.
     The caller keeps the original snapshot for stale checks and repair.
     """
-    from .relevance import dump_decisions, filter_relevant, format_filter_summary
+    from .relevance import filter_relevant, format_filter_summary
 
     files_dict = {}
     order = []
@@ -1639,7 +1653,7 @@ def _apply_relevance_filter(project_files, task, args):
     options = dict(
         model=args.filter_model,
         concurrency=args.filter_concurrency,
-        cache=args.filter_cache,
+        cache=_cli_cache(args.filter_cache),
         on_oversize=args.filter_oversize,
         on_binary=args.filter_binary,
     )
@@ -1668,8 +1682,10 @@ def _apply_relevance_filter(project_files, task, args):
     if not result.rejected_status:
         print(format_filter_summary(result, verbose=getattr(args, "verbose", False)))
     if getattr(args, "filter_decisions", None):
-        dump_decisions(result, args.filter_decisions)
-        print(f"Wrote relevance decisions to {args.filter_decisions}")
+        report = Path(args.filter_decisions)
+        report.parent.mkdir(parents=True, exist_ok=True)
+        _publish_text(report, json.dumps(result.to_dict(), indent=2) + "\n", previous=previous_report)
+        print(f"Wrote relevance decisions to {report}")
 
     if result.rejected_status:
         action = "Check your balance." if result.rejected_status == 402 else "Check your key and model access."
@@ -1693,21 +1709,27 @@ def _save_review_diff(path: Path, diff_text: str) -> None:
     """Publish the complete patch without replacing a concurrent writer's file."""
     if not parse_diff_per_file(diff_text):
         raise ValueError("the response contains no file patches")
-    _save_new_text(path, diff_text)
+    _publish_text(path, diff_text)
 
 
-def _save_new_text(path: Path, text: str) -> None:
-    """Publish a complete, private UTF-8 file only if the path is still unused."""
+def _publish_text(path: Path, text: str, *, previous: bytes | None = None) -> None:
+    """Publish a complete, private UTF-8 file. Only refresh a known, unchanged report."""
     staged = tempfile.NamedTemporaryFile(dir=path.parent, prefix=".patchling-", delete=False)
     try:
         with staged:
             staged.write(text.encode("utf-8"))
-        os.link(staged.name, path)
+        if previous is None:
+            os.link(staged.name, path)
+        else:
+            if path.is_symlink() or not path.is_file() or path.stat().st_nlink > 1 or path.read_bytes() != previous:
+                raise ValueError(f"{path} changed while filtering. Choose a new --filter-decisions path.")
+            os.replace(staged.name, path)
     finally:
         Path(staged.name).unlink(missing_ok=True)
 
 
 def _check_filter_output(path, option, *, cache=False):
+    """Return cache entries for merging or the exact decision report for a later comparison."""
     if path.is_symlink():
         raise ValueError(f"{option} cannot replace a symbolic link: {path}")
     if not path.exists():
@@ -1719,8 +1741,9 @@ def _check_filter_output(path, option, *, cache=False):
         return
     if not path.is_file() or path.stat().st_nlink > 1:
         raise ValueError(f"{option} requires a separate regular file: {path}")
+    previous = path.read_bytes()
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(previous.decode("utf-8"))
     except (UnicodeError, json.JSONDecodeError):
         data = None
     valid = isinstance(data, dict) and (
@@ -1730,42 +1753,70 @@ def _check_filter_output(path, option, *, cache=False):
     )
     if not valid:
         raise ValueError(f"{option} would overwrite an unrelated file: {path}. Choose another path.")
+    return data["entries"] if cache else previous
 
 
-def _filter_outputs(args) -> set[Path]:
-    """Keep previous reports out of their own inputs and refuse unrelated destinations."""
-    outputs = set()
-    if not args.filter_relevant:
-        return outputs
-    for name, value in (("--filter-cache", args.filter_cache), ("--filter-decisions", args.filter_decisions)):
+class _CliCache(RelevanceCache):
+    @staticmethod
+    def _entries_for_merge(target):
+        # The destination may have changed during the request. Validate it
+        # again under the shared write lock, preserving other writers' entries.
+        return _check_filter_output(Path(target), "Cache", cache=True) or {}
+
+
+def _cli_cache(value):
+    return _CliCache(value) if value else value
+
+
+def _filter_artifacts(files, *, cache=None, reserved=()):
+    """Keep filter inputs and outputs separate, including the shared cache lock directory."""
+    paths = set()
+    if cache:
+        lock = Path(str(Path(cache).resolve()) + ".lock")
+        if lock.is_symlink() or (lock.exists() and not lock.is_dir()):
+            raise ValueError(f"The cache needs a separate lock directory at {lock}. Choose another cache path.")
+        paths.add(lock.resolve())
+    for value in [cache, *files]:
         if not value:
             continue
-        path = Path(value)
-        resolved = path.resolve()
-        reserved = outputs | {Path("diff.patch").resolve(), Path("prompt.txt").resolve()}
-        if any(resolved.is_relative_to(other) or other.is_relative_to(resolved) for other in reserved):
-            raise ValueError(f"{name} needs a separate output file: {path}")
-        _check_filter_output(path, name, cache=name == "--filter-cache")
-        outputs.add(resolved)
-    return outputs
+        resolved = Path(value).resolve()
+        if any(resolved.is_relative_to(other) or other.is_relative_to(resolved) for other in paths):
+            raise ValueError(f"Choose separate paths for filter files and the cache lock directory. Conflict at {value}.")
+        paths.add(resolved)
+    for name in reserved:
+        fixed = Path(name).resolve()
+        if any(path.is_relative_to(fixed) or fixed.is_relative_to(path) for path in paths):
+            raise ValueError(f"Choose a filter output separate from {name}.")
+    return paths
 
 
-def _cli_project_files(args, root):
-    outputs = _filter_outputs(args)
+def _filter_outputs(args):
+    if not args.filter_relevant:
+        return set(), None
+    paths = _filter_artifacts([args.filter_decisions], cache=args.filter_cache, reserved=("diff.patch", "prompt.txt"))
+    if args.filter_cache:
+        _check_filter_output(Path(args.filter_cache), "--filter-cache", cache=True)
+    previous = None
+    if args.filter_decisions:
+        previous = _check_filter_output(Path(args.filter_decisions), "--filter-decisions")
+    return paths, previous
+
+
+def _cli_project_files(args, root, outputs):
     files = {}
+    scan_options = {"exclude_paths": outputs} if outputs else {}
     for name in args.files or [root]:
         path = Path(name)
+        if outputs and any(path.resolve().is_relative_to(output) for output in outputs):
+            raise ValueError(f"A filter output is also an input: {path}. Choose another output.")
         if path.is_file():
-            if path.resolve() in outputs:
-                raise ValueError(f"A filter output is also an input: {path}. Choose another output.")
             try:
                 files[absolute_to_relative(path)] = path.read_bytes().decode("utf-8")
             except UnicodeDecodeError as exc:
                 raise ValueError(f"Expected a UTF-8 text file: {path}") from exc
         elif path.is_dir():
-            for file, text in load_project_files(path, root):
-                if not outputs or Path(file).resolve() not in outputs:
-                    files[absolute_to_relative(file)] = text
+            for file, text in load_project_files(path, root, **scan_options):
+                files[absolute_to_relative(file)] = text
         else:
             raise ValueError(f"Input file or directory not found: {path}")
     return list(files.items())
@@ -1805,7 +1856,7 @@ def _save_preview(prompt):
             return f"clipboard ({command[0]})"
         except (OSError, subprocess.SubprocessError) as exc:
             print(f"Clipboard write failed: {exc}. Trying prompt.txt.")
-    _save_new_text(Path("prompt.txt"), prompt)
+    _publish_text(Path("prompt.txt"), prompt)
     return "prompt.txt"
 
 
@@ -1844,7 +1895,8 @@ def main():
 
     try:
         with cli_diagnostics(args.verbose):
-            original_project_files = _cli_project_files(args, project_dir)
+            outputs, previous_report = _filter_outputs(args)
+            original_project_files = _cli_project_files(args, project_dir, outputs)
         encoded_images = load_images(args.image)
         prepend = _cli_prepend(args.prepend)
     except (OSError, ValueError, RuntimeError) as exc:
@@ -1872,9 +1924,12 @@ def main():
     project_files = original_project_files
     if args.filter_relevant:
         try:
-            project_files = _apply_relevance_filter(project_files, user_prompt, args)
+            project_files = _apply_relevance_filter(project_files, user_prompt, args, previous_report=previous_report)
         except ValueError as exc:
             print(f"Filter stopped. No diff requested. {exc}")
+            return 1
+        except FileExistsError:
+            print(f"{args.filter_decisions} appeared while filtering. Choose a new --filter-decisions path. No diff requested.")
             return 1
         except OSError as exc:
             print(f"Could not save the relevance decisions: {exc}")

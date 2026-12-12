@@ -2,7 +2,7 @@
 
 Compare `filter_relevant` with sending every file in a repository to `generate_diff`.
 
-Supply a repository, a task in plain language and a hand-labeled list of relevant files. The scanner uses the CLI’s `.gitignore` and `.gptignore` rules. It leaves out the specified labels, saved decisions, cache and output report. Keep these files outside the project so other scans cannot include them.
+Supply a repository, a task in plain language and a hand-labeled list of relevant files. Use `--repo .` to scan the current directory. The runner rejects an empty path. The scanner uses the CLI’s `.gitignore` and `.gptignore` rules. It leaves out the specified labels, saved decisions, cache, cache lock directory and output report. Give each a separate path outside the project so other scans cannot include them.
 
 The script reports precision, recall, and F1. Paths in the label list that the scan did not see are listed separately and are not counted as false negatives. Every other file is treated as not relevant, so an extra `yes` is a false positive.
 

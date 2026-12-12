@@ -18,6 +18,36 @@ def record(raw):
     return {"decision": "yes", "raw": raw}
 
 
+def test_relative_cache_stays_in_the_original_project(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    other = tmp_path / "other"
+    other.mkdir()
+    draft = other / "cache.json"
+    draft.write_text("unrelated")
+    cache = RelevanceCache("cache.json")
+    monkeypatch.chdir(other)
+    cache.put("new", record("second"))
+    cache.flush()
+    assert draft.read_text() == "unrelated"
+    assert RelevanceCache(tmp_path / "cache.json").get("new") == record("second")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX directory link traversal")
+def test_link_and_parent_resolve_the_same_for_read_and_flush(tmp_path):
+    (tmp_path / "project/nested").mkdir(parents=True)
+    (tmp_path / "linked").symlink_to("project/nested", target_is_directory=True)
+    draft = tmp_path / "cache.json"
+    draft.write_text("unrelated")
+    requested = tmp_path / "project/cache.json"
+    requested.write_text(json.dumps({"version": 1, "entries": {"old": record("first")}}))
+    cache = RelevanceCache(tmp_path / "linked/../cache.json")
+    assert cache.get("old") == record("first")
+    cache.put("new", record("second"))
+    cache.flush()
+    assert draft.read_text() == "unrelated"
+    assert RelevanceCache(requested).get("new") == record("second")
+
+
 def test_claim_metadata_rejects_ambiguous_owner_values():
     owner = {"version": 1, "hostname": "host", "pid_scope": "linux:pid:[1]",
              "pid": 1, "ticket": 1, "token": "a" * 32}

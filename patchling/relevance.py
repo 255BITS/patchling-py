@@ -378,6 +378,11 @@ class RelevanceCache:
 
     def __init__(self, path: Optional[os.PathLike | str] = None):
         self.path = os.fspath(path) if path else None
+        if self.path:
+            # Bind the directory before loading. A later chdir must not redirect
+            # the merge. Resolve parent links before interpreting any '..'.
+            parent, name = os.path.split(self.path)
+            self.path = os.path.join(os.path.realpath(parent), name)
         self._entries: dict = {}
         self._dirty: dict = {}
         self._lock = threading.Lock()
@@ -426,6 +431,9 @@ class RelevanceCache:
             self._entries[key] = dict(record)
             self._dirty[key] = self._entries[key]
 
+    # The CLI additionally checks that the current file is still a cache.
+    _entries_for_merge = staticmethod(_cache_entries_on_disk)
+
     def flush(self) -> None:
         """Merge dirty entries into the latest version-1 file; failures stay retryable."""
         if not self.path:
@@ -433,13 +441,13 @@ class RelevanceCache:
         with self._lock:
             if not self._dirty:
                 return
-            target = os.path.abspath(self.path)
+            target = self.path
             directory = os.path.dirname(target) or "."
             tmp = None
             try:
                 os.makedirs(directory, exist_ok=True)
                 with _cache_write_lock(target):
-                    entries = _cache_entries_on_disk(target)
+                    entries = self._entries_for_merge(target)
                     entries.update(self._dirty)
                     fd, tmp = tempfile.mkstemp(dir=directory, prefix=".relevance-cache-", suffix=".tmp")
                     with os.fdopen(fd, "w", encoding="utf-8") as handle:

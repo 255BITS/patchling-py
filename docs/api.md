@@ -215,8 +215,8 @@ In this checkout, `result.rejected_status` records HTTP 401, 402 or 403. These r
 
 | Function | Behavior |
 | --- | --- |
-| `load_project_files(project_dir, cwd)` | Returns a list of path/text pairs. Directory scanning uses patterns in `cwd/.gitignore` and `cwd/.gptignore` plus built-in exclusions |
-| `save_files(files_dict, target_directory)` | Writes each supplied relative path as UTF-8 and creates directories as needed. Existing targets are overwritten. Omitted paths remain on disk. This checkout checks for path conflicts, symbolic links as file targets and multiple hard links before writing |
+| `load_project_files(project_dir, cwd)` | Returns a list of path/text pairs. Directory scanning uses patterns in `cwd/.gitignore` and `cwd/.gptignore` plus built-in exclusions. In this checkout, pass `exclude_paths=[absolute_path, ...]` to omit specific files or directories before reading. Relative exclusions use the process working directory |
+| `save_files(files_dict, target_directory)` | Writes each supplied relative path as UTF-8 and creates directories as needed. Existing targets are overwritten. Omitted paths remain on disk. This checkout checks for a blank directory, path conflicts, symbolic links as file targets and multiple hard links before writing |
 | `apply_diff(project_dir, diff_text)` | Tries a local patch directly on disk with no model. Returns `True` when at least one path changed or `False` on no change or a rejected patch. I/O errors can raise |
 
 The disk applier checks hunk positions and validates edits before starting writes. A filesystem failure during writes can still leave partial changes. Use [a disposable directory](examples/basic.md#write-a-reviewed-snapshot) for review. The CLI has [different repair behavior](patchling-apply.md).

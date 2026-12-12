@@ -2,10 +2,11 @@
 
 ## Unreleased
 
+- A disk cache opened with a relative path stays in the original working directory. Saving after switching projects no longer redirects the write.
 - Agent tools distinguish a missing model proposal from an invalid supplied patch. OpenAI and Claude tool replies explain how to recover without quoting provider errors.
 - The built-in clients require a nonblank key for provider requests and never inherit an unrelated `OPENAI_API_KEY`. An explicit empty key disables the configured key for one call. Truncated, canceled and non-text answers cannot become a proposal.
 - Disk writers reject hard links and conflicting targets before writing. Generated edits to existing files must stay within the original CLI selection. Filtering narrows generation only. Unchanged files and local operations are reported separately from writes and model requests.
-- The CLI refuses filter options without `--filter-relevant` and conflicting cache and report paths before sending files.
+- The CLI refuses blank input paths, filter options without `--filter-relevant` and conflicting cache and report paths before sending files. It preserves reports changed during a request. CLI and benchmark scans skip the configured cache lock directory. `load_project_files` accepts `exclude_paths` for specific files or directories.
 - `smartapply` stops new repairs after the first failure. Detailed and disk applies stop new requests after HTTP 401, 402 or 403 while still processing local changes.
 - Confirmation for large scans now precedes paid filtering, including in a filtered preview. The example test agent runs pytest locally and requires `--live` for model assistance.
 - Local matching preserves an explicit identifier replacement when nearby context suggests the reverse rename. A missing old-file marker can be recovered from paired paths and a hunk.

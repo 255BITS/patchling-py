@@ -39,6 +39,8 @@ With no paths, Patchling scans the current directory. A directory scan skips sym
 
 Files passed explicitly bypass scan exclusions. A missing path or an explicitly named file that cannot be read as UTF-8 stops the command. Overlapping paths contribute each file once. Inspect the preview, especially for credentials and private text.
 
+Check shell variables before using them as paths. In this checkout a blank argument such as `patchling "edit" "" --call` stops before scanning or sending files. Version 0.9.6 silently skips an empty file argument and can still send the goal. Use `.` to select the current directory explicitly. As with other explicit paths, this skips the large-scan confirmation.
+
 A model can propose edits to **other paths**. In this checkout, `--apply` allows new files but stops before repair and writes if a proposal targets an existing file outside the original input selection. Include that file explicitly or use `--call` and review the patch. Version 0.9.6 can send those files for repair and change them. A separately invoked `patchling-apply` reads just the supplied patch and current project. It has no record of your earlier selection.
 
 Use `--call` to review edits to files with multiple hard links. Before applying, make an independent copy at the target path. Patchling stops because writing through one name could change the other paths too.
@@ -80,7 +82,9 @@ patchling "Add logging to the request handlers" src/ --filter-relevant \
 
 Include `--filter-relevant` whenever you pass a filter option. In this checkout the command stops before generation if the flag is missing. Version 0.9.6 can ignore the options and send the unfiltered input, including files matching a skip pattern.
 
-Use separate paths for the cache and decision report. Neither output can be a parent of the other. Subsequent filtered runs with the same options skip these files during scanning. Keep them outside the project to exclude them from other scans too.
+Use separate paths for the cache, its lock directory (for example, `cache.json.lock/`) and the decision report. Keep them outside the project. With the same options, later filtered scans skip these paths, including files used to coordinate cache writes.
+
+A run can refresh a previous decision report. If another program creates or changes the report while the filter runs, the CLI stops before generation. Check that file and choose a fresh `--filter-decisions` path before retrying. The filter may already have made requests. A failed cache write warns and lets the run continue, so the next run may repeat checks.
 
 If the filter keeps zero files, the CLI says so and generation can still use the goal without source files. This is useful when adding a new file.
 

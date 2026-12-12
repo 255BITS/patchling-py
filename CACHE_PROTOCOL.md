@@ -13,6 +13,12 @@ For conflicting keys, the last serialized flush wins. An old clean snapshot
 never overwrites a newer record or resurrects records after the file is cleared.
 A failed flush retains unsaved records so the same instance can retry.
 
+In this checkout, a relative cache path uses the working directory where
+you constructed the cache. Changing directories before a read or flush
+does not move the file. Create a new cache when switching projects. If
+multiple processes share a cache, give them the same absolute path and
+reserve the adjacent `.lock` directory for their claims.
+
 ## Reasoning effort
 
 Both filters and their cache key helpers choose `none` for

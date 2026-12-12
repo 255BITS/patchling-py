@@ -388,3 +388,15 @@ def test_live_filter_refuses_to_overwrite_existing_inputs(tmp_path, monkeypatch)
     for flag in ("--output", "--cache"):
         assert run.main(["--repo", ".", "--task", "edit", "--labels", "labels.txt", flag, "a"]) == 2
         assert Path("a").read_text() == "before\n"
+    for cache, output in [("out", "out/report"), ("out/cache", "out"), ("out", "out.lock")]:
+        assert run.main(["--repo", ".", "--task", "edit", "--labels", "labels.txt",
+                         "--cache", cache, "--output", output]) == 2
+        assert not Path("out").exists()
+
+
+@pytest.mark.parametrize("name", ["repo", "labels", "filter-model", "diff-model", "apply-model", "cache", "output"])
+def test_blank_options_do_not_start_a_benchmark(name):
+    run = _bench_run()
+    with pytest.raises(SystemExit) as exit:
+        run.parse_args(["--repo", ".", "--labels", "labels.txt", "--task", "edit", "--" + name, ""])
+    assert exit.value.code == 2

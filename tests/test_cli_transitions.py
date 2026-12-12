@@ -1,6 +1,7 @@
 """Exercise the boundaries between selecting inputs, previewing, checking and writing."""
 
 from http.client import IncompleteRead
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -32,6 +33,52 @@ def cli(monkeypatch, *args, apply=False):
         return gptpatch.main() if apply else core.main()
     except SystemExit as exc:
         return exc.code
+
+
+@pytest.mark.parametrize("empty", ["", "  "])
+def test_blank_path_never_substitutes_the_working_directory(empty, monkeypatch):
+    Path("note.txt").write_text("before\n")
+    Path("other.txt").write_text("outside the intended selection")
+    monkeypatch.setenv("PATCHLING_LLM_API_KEY", "test")
+    scan = Mock(side_effect=AssertionError("unexpected directory scan"))
+    monkeypatch.setattr(core, "load_project_files", scan)
+    assert cli(monkeypatch, "edit", "note.txt", empty, "--call") == 2
+    assert cli(monkeypatch, "edit", empty, "--filter-relevant") == 2
+    assert cli(monkeypatch, "--local-only", "--project-dir", empty, "--diff", EDIT, apply=True) == 2
+    scan.assert_not_called()
+    core.call_llm_for_diff.assert_not_called()
+    assert not apply_diff(empty, EDIT)
+    with pytest.raises(ValueError, match="directory"):
+        core.save_files({"note.txt": "after\n"}, empty)
+    with pytest.raises(ValueError, match="directory"):
+        load_project_files(empty, ".")
+    assert Path("note.txt").read_text() == "before\n"
+    assert cli(monkeypatch, "--local-only", "--project-dir", ".", "--diff", EDIT, apply=True) == 0
+    assert Path("note.txt").read_text() == "after\n"
+
+
+def test_preview_help_explains_cost_and_file_selection(monkeypatch, capsys):
+    assert cli(monkeypatch, "--help") == 0
+    help_text = " ".join(capsys.readouterr().out.split())
+    assert "Omitting paths scans the current directory" in help_text
+    assert "Even a preview can send source text" in help_text
+    assert "Repair can still use files omitted from the prompt" in help_text
+
+
+def test_exclusions_are_skipped_before_reading(workspace, monkeypatch):
+    Path("notes").mkdir()
+    Path("notes/hidden").write_text("do not send")
+    Path("keep").write_text("send")
+    real_read = Path.read_bytes
+
+    def read(path):
+        assert path.name != "hidden"
+        return real_read(path)
+
+    monkeypatch.setattr(Path, "read_bytes", read)
+    for excluded in ("notes", workspace / "notes", ["notes/hidden"]):
+        assert load_project_files(".", ".", exclude_paths=excluded) == [(str(workspace / "keep"), "send")]
+    assert load_project_files("notes", ".", exclude_paths=["notes"]) == []
 
 
 @pytest.mark.parametrize("reply,reason", [("unknown", "uncertain"), (401, "HTTP 401")])
@@ -186,6 +233,8 @@ def test_clipboard_failure_cannot_overwrite_previous_preview(monkeypatch):
 
 def test_previous_reports_are_excluded_from_the_next_filter(monkeypatch):
     Path("cache.json").write_text('{"version":1,"entries":{}}')
+    Path("cache.json.lock").mkdir()
+    Path("cache.json.lock/claim.json").write_text("bookkeeping")
     Path("report.json").write_text('{"files":[],"decisions":[]}')
     Path("source").write_text("alpha")
     capture = Mock(return_value=[])
@@ -193,6 +242,52 @@ def test_previous_reports_are_excluded_from_the_next_filter(monkeypatch):
     assert cli(monkeypatch, "goal", "--filter-relevant", "--filter-cache", "cache.json",
                "--filter-decisions", "report.json") == 0
     assert capture.call_args.args[0] == [("source", "alpha")]
+
+
+@pytest.mark.parametrize("path", ["cache.lock", "cache.lock/decisions.json", "cache/decisions"])
+def test_filter_does_not_send_before_detecting_cache_conflicts(monkeypatch, path):
+    Path("note.txt").write_text("before\n")
+    classify = Mock()
+    monkeypatch.setattr(core, "_apply_relevance_filter", classify)
+    assert cli(monkeypatch, "edit", "--filter-relevant", "--filter-cache", "cache",
+               "--filter-decisions", path) == 1
+    assert not Path("cache").exists() and not Path("cache.lock").exists()
+    classify.assert_not_called()
+
+
+@pytest.mark.parametrize("previous", [None, '{"files":[],"decisions":[]}'])
+def test_filter_cannot_overwrite_a_later_draft(monkeypatch, previous):
+    Path("note.txt").write_text("before\n")
+    report = Path("report.json")
+    if previous is not None:
+        report.write_text(previous)
+    monkeypatch.setenv("PATCHLING_LLM_API_KEY", "test")
+
+    def answer(**kwargs):
+        report.write_text('{"files":["another project"],"decisions":[]}')
+        return {"choices": [{"message": {"content": "yes"}}]}
+
+    monkeypatch.setattr(core, "call_llm", answer)
+    assert cli(monkeypatch, "edit", "note.txt", "--filter-relevant",
+               "--filter-decisions", str(report), "--call") == 1
+    core.call_llm_for_diff.assert_not_called()
+    assert json.loads(report.read_text())["files"] == ["another project"]
+    assert not list(Path(".").glob(".patchling-*"))
+    monkeypatch.setattr(core, "call_llm", lambda **kwargs: {"choices": [{"message": {"content": "yes"}}]})
+    assert cli(monkeypatch, "edit", "note.txt", "--filter-relevant", "--filter-decisions", str(report)) == 0
+    assert json.loads(report.read_text())["files"] == ["note.txt"]
+
+
+def test_cli_cache_merges_other_writers_but_preserves_unrelated_files():
+    path = Path("cache.json")
+    cache = core._cli_cache(path)
+    cache.put("new", {"decision": "yes"})
+    path.write_text("manual notes")
+    cache.flush()
+    assert path.read_text() == "manual notes"
+    path.write_text('{"version":1,"entries":{"concurrent":{"decision":"no"}}}')
+    cache.flush()
+    assert json.loads(path.read_text())["entries"] == {"new": {"decision": "yes"}, "concurrent": {"decision": "no"}}
 
 
 def test_check_then_apply_then_noop(monkeypatch, capsys):
@@ -274,7 +369,7 @@ def test_large_scan_confirmed_only_once(monkeypatch, args, expected):
     monkeypatch.setenv("PATCHLING_LLM_API_KEY", "fixture")
     answer = Mock(return_value="yes")
     monkeypatch.setattr("builtins.input", answer)
-    monkeypatch.setattr(core, "_apply_relevance_filter", lambda files, *_: files)
+    monkeypatch.setattr(core, "_apply_relevance_filter", lambda files, *_, **kwargs: files)
     monkeypatch.setattr(core, "call_llm_for_diff", Mock(return_value=("", CREATE, 1, 1, 2)))
     assert cli(monkeypatch, "goal", *args, "--filter-relevant", "--call") == 0
     assert answer.call_count == expected

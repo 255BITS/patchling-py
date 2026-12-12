@@ -62,6 +62,8 @@ def parse_arguments():
     mode.add_argument('--local-only', action='store_true', help='Apply locally. Stop on a mismatch without calling a model.')
     mode.add_argument('--dumb', action='store_true', help='Try local application first. An unmatched hunk can trigger model calls.')
     args = parser.parse_args()
+    if not args.project_dir.strip():
+        parser.error("Empty --project-dir. Use '.' for the current directory.")
     if args.applymodel is not None and not args.applymodel.strip():
         parser.error("--model needs a value.")
     if args.max_tokens is not None and args.max_tokens <= 0:

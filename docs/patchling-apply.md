@@ -22,7 +22,7 @@ In this checkout all modes check disk targets first. Use project-relative paths 
 
 ## Usage
 
-Provide a UTF-8 patch file or pass the patch text with `--diff`. The patch file path is relative to your shell’s working directory. `--project-dir` must name an existing directory. Check the patch first.
+Provide a UTF-8 patch file or pass the patch text with `--diff`. The patch file path is relative to your shell’s working directory. `--project-dir` must name an existing directory. For the current directory, omit the option or use `.`. This checkout rejects a blank value. Check the patch first.
 
 ```bash
 patchling-apply --check diff.patch --project-dir ./checkout

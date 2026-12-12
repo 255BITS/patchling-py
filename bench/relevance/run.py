@@ -37,12 +37,11 @@ DEFAULT_DIFF_INPUT_PRICE = 1.25
 DEFAULT_DIFF_OUTPUT_PRICE = 10.0
 
 
-def load_repo_files(repo: str) -> dict:
+def load_repo_files(repo: str, *, exclude_paths=()) -> dict:
     """Scan the supplied root with the CLI's ignore rules."""
     from patchling import load_project_files
 
-    repo = os.path.abspath(repo)
-    pairs = load_project_files(repo, repo)
+    pairs = load_project_files(repo, repo, exclude_paths=exclude_paths)
     files = {}
     for path, content in pairs:
         rel = os.path.relpath(path, repo).replace(os.sep, "/")
@@ -388,6 +387,10 @@ def parse_args(argv=None):
     args = parser.parse_args(argv)
     if not args.task.strip() or args.concurrency < 1:
         parser.error("Supply a non-empty task and a positive concurrency.")
+    for name in ("repo", "labels", "cache", "output", "decisions", "filter_model", "diff_model", "apply_model"):
+        value = getattr(args, name)
+        if value is not None and not value.strip():
+            parser.error(f"--{name.replace('_', '-')} needs a nonempty value.")
     if any(not math.isfinite(v) or v < 0 for k, v in vars(args).items() if k.endswith("_price")):
         parser.error("Prices must be finite, non-negative numbers.")
     if args.decisions is not None and args.cache is not None:
@@ -396,25 +399,21 @@ def parse_args(argv=None):
 
 
 def prepare_inputs(args):
-    from patchling.core import _check_filter_output
+    from patchling.core import _check_filter_output, _filter_artifacts
 
     root = Path(args.repo).resolve()
     if not root.is_dir():
         raise ValueError(f"Repository directory not found: {args.repo}")
     with open(args.labels, "r", encoding="utf-8") as handle:
         relevant = metrics.parse_label_list(handle.read(), filename=args.labels)
-    paths = [Path(value) for value in (args.labels, args.decisions, args.output, args.cache) if value is not None]
-    reserved = {path.resolve() for path in paths}
-    if len(reserved) != len(paths):
-        raise ValueError("Choose separate paths for labels, saved decisions, the cache and the report.")
+    reserved = _filter_artifacts([args.labels, args.decisions, args.output], cache=args.cache)
     if args.cache is not None:
         _check_filter_output(Path(args.cache), "--cache", cache=True)
-        Path(args.cache).parent.mkdir(exist_ok=True, parents=True)
     if args.output is not None:
-        if os.path.lexists(args.output) or not args.output:
+        if os.path.lexists(args.output):
             raise ValueError(f"Choose a new --output path. Refusing to overwrite {args.output}.")
         Path(args.output).parent.mkdir(exist_ok=True, parents=True)
-    files = {path: content for path, content in load_repo_files(args.repo).items() if root / path not in reserved}
+    files = load_repo_files(args.repo, exclude_paths=reserved)
     if not files:
         raise ValueError("The repository scan found no source files to compare.")
     saved = load_saved_decisions(args.decisions, files, args.task) if args.decisions is not None else None
@@ -443,7 +442,7 @@ def main(argv=None) -> int:
         return 2
     api_key = os.getenv("PATCHLING_LLM_API_KEY")
     from patchling import filter_relevant, resolve_base_url
-    from patchling.core import resolve_model
+    from patchling.core import _cli_cache, resolve_model
     base_url = resolve_base_url()
 
     if saved is not None:
@@ -452,7 +451,7 @@ def main(argv=None) -> int:
     else:
         try:
             result = filter_relevant(
-                files, args.task, model=args.filter_model, concurrency=args.concurrency, cache=args.cache,
+                files, args.task, model=args.filter_model, concurrency=args.concurrency, cache=_cli_cache(args.cache),
                 api_key=api_key, base_url=base_url,
             )
         except Exception as exc:
@@ -507,9 +506,9 @@ def main(argv=None) -> int:
     text = format_report(report)
     print(text)
     if args.output:
-        from patchling.core import _save_new_text
+        from patchling.core import _publish_text
         try:
-            _save_new_text(Path(args.output), json.dumps(report, indent=2) + "\n")
+            _publish_text(Path(args.output), json.dumps(report, indent=2) + "\n")
         except OSError as exc:
             print(f"Could not save the benchmark. {exc}", file=sys.stderr)
             return 1
