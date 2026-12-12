@@ -16,13 +16,19 @@ Start with `patchling "goal" src/` and choose a mode.
 | `--call` | Asks the configured model for a proposal and saves a new `diff.patch` in the current directory |
 | `--apply` | Generates a diff and attempts to write the edits directly to the project |
 
-A plain preview skips diff generation. On macOS and Linux it tries `pbcopy`, `wl-copy` or `xclip` as appropriate. If the clipboard is unavailable, this checkout creates a new `prompt.txt`. Move an existing file first. Older releases can overwrite it. The preview includes selected source text and omits provider-specific formatting and image data.
+A plain preview skips diff generation. On macOS and Linux it tries `pbcopy`, `wl-copy` or `xclip` as appropriate. If the clipboard is unavailable, this checkout creates a new `prompt.txt`. Move an existing file first. Older releases can overwrite it.
+
+The preview joins the system and user messages as text. It includes the selected sources and Patchling's sample diff, which shows the model the expected format. The sample is not an edit to apply. Some models receive the instructions twice. You can check this with `--model` before sending anything. The preview omits image data and provider-specific message formatting. Version 0.9.6 omits some instructions.
+
+The preview token count estimates the size of that text. After a model call, the generation count comes from the provider and covers only that reply and its input. Filtering and file repairs can add charges. If the provider omits counts, check its usage records before retrying.
 
 **Two options can use the network even in preview mode.** `--filter-relevant` can make model requests. `--prepend` with a URL fetches that URL. A failed fetch stops the command so that your instructions cannot silently disappear. The optional [token counter](installation.md#optional-token-counting) can download its encoding on first use.
 
-If you omit paths and the input exceeds 10,000 estimated text tokens, this checkout asks once before filtering or generating. This includes a filtered preview. Press Enter to cancel or type `y` to proceed. Cancellation exits successfully without a model request. The estimate excludes images, response tokens and later repairs. Version 0.9.6 can filter files before asking.
+If you omit paths and the input exceeds 10,000 estimated text tokens, this checkout asks once before filtering or generating. This includes a filtered preview. Press Enter to cancel or type `y` to proceed. Cancellation exits successfully without a model request. The estimate covers the unfiltered text prompt. It excludes individual filter requests, images, response tokens and later repairs. Version 0.9.6 can filter files before asking.
 
 With `--call`, an existing `diff.patch` stops the command before generation. Move that file if you want another proposal. The command returns `1` on an empty response, no parsed file patch or save failure. It prints the proposal if a write fails after generation. Generating a patch does not establish that it applies. Inspect the target paths and contents.
+
+In this checkout, look for `Wrote diff.patch for review` before opening the file. A generation reply can contain only prose. If that happens, the command quotes the reply and leaves the project alone. Check that the goal asks for an edit and that the selected paths contain the code you want to change.
 
 ```bash
 patchling "Rename load_config to read_config" src/config.py tests/test_config.py --call
@@ -61,6 +67,8 @@ Use `--call` to review edits to files with multiple hard links. Before applying,
 ## Relevance filter
 
 `--filter-relevant` asks a model to select files for generation. It can send every eligible path and its content or preview to that model. The filter can increase total cost. A malformed answer or exhausted request keeps the file. Check the decisions to see why a file was kept.
+
+The filter summary counts reused decisions separately. A fully cached pass needs no new filter requests. A partial token count includes only the checks with reported usage. Even when every filter decision comes from the cache, `--call` and `--apply` still request a new proposal.
 
 **Filtering narrows the generation prompt only.** A generated patch can still name a skipped or dropped file. If it was in your original selection, `--apply` can send its contents to the repair model and write the result. To limit what you share, select explicit input paths and use `--call` to review the proposal before applying it.
 

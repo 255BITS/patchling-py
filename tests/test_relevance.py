@@ -13,10 +13,29 @@ import pytest
 from patchling import build_environment, count_tokens, filter_relevant
 from patchling.core import main, parse_arguments
 from patchling.relevance import (
+    FilterRelevantResult,
     RelevanceCache,
+    RelevanceDecision,
     format_filter_summary,
     parse_relevance_answer,
 )
+
+
+def test_filter_summary_distinguishes_missing_usage_from_no_request():
+    cached = RelevanceDecision("a", "yes", cached=True, tokens=17)
+    skipped = RelevanceDecision("b", "no", skipped_reason="ignored")
+    unreported = RelevanceDecision("c", "no", skipped_reason="truncated", raw="no")
+    reported = RelevanceDecision("d", "no", tokens=7)
+
+    def summary(*items):
+        return format_filter_summary(FilterRelevantResult({"a": "example"}, items, "test"))
+
+    local = summary(cached, skipped)
+    assert "no model requests" in local and "Reused 1 cached decision." in local
+    assert "token count unavailable" in summary(cached, unreported)
+    assert "7 tokens reported (partial count)" in summary(cached, reported, unreported)
+    assert "7 tokens reported" in summary(cached, skipped, reported)
+    assert "partial count" not in summary(cached, skipped, reported)
 
 
 class _Message:

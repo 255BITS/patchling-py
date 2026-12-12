@@ -100,9 +100,9 @@ def test_helper_reports_successes_and_failure_details(tmp_path, monkeypatch, cap
     assert (tmp_path / "good.txt").read_text() == "updated\n"
     assert (tmp_path / "bad.txt").read_text() == "old\n"
     output = capsys.readouterr().out
-    assert "with failures for 1 file:" in output
-    assert "Smartapply successfully applied changes" not in output
-    assert "Successful file changes may remain" in output
+    assert "Apply failed. 1 changed, 0 unchanged, 1 failed." in output
+    assert "Apply finished" not in output
+    assert "Successful changes are still on disk." in output
 
 
 @pytest.mark.parametrize("entrypoint", ["apply", "generate"])
@@ -120,7 +120,28 @@ def test_both_clis_return_failure_after_partial_apply(tmp_path, monkeypatch, fak
     assert (tmp_path / "good.txt").read_text() == "updated\n"
     assert (tmp_path / "bad.txt").read_text() == "old\n"
     if entrypoint == "generate":
-        assert "API Usage: 5 tokens" in capsys.readouterr().out
+        output = capsys.readouterr().out
+        assert "reported 5 tokens for generation" in output
+        assert "filtering or file repairs are separate requests" in output
+        assert output.index("reported 5 tokens") < output.index("Apply failed.")
+
+
+@pytest.mark.parametrize("entrypoint", ["apply", "generate"])
+@pytest.mark.parametrize("invalid", [False, True])
+def test_once_only_completion_alert(monkeypatch, tmp_path, fake_tiktoken, capsys, entrypoint, invalid):
+    (tmp_path / "gone.txt").write_text("old\n")
+    diff = "not a patch" if invalid else deletion("gone.txt")
+    if entrypoint == "generate":
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(sys, "argv", ["patchling", "edit", "gone.txt", "--apply"])
+        monkeypatch.setattr(core, "call_llm_for_diff", lambda *a, **kw: ("", diff, 2, 3, 5))
+        status = core.main()
+    else:
+        monkeypatch.setattr(sys, "argv", ["patchling-apply", "--diff", diff, "--project-dir", str(tmp_path)])
+        status = apply_cli.main()
+    assert status == int(invalid)
+    assert capsys.readouterr().out.count("\a") == 1
+    assert (tmp_path / "gone.txt").exists() is invalid
 
 
 @pytest.mark.parametrize("entrypoint", ["apply", "generate"])
@@ -344,7 +365,8 @@ sys.exit(main())
                             cwd=tmp_path, env=env, capture_output=True, text=True)
     assert result.returncode == 1, result.stderr
     assert "subprocess refusal" in result.stdout
-    assert "with failures for 1 file:" in result.stdout
+    assert "Apply failed. 0 changed, 0 unchanged, 1 failed." in result.stdout
+    assert "Successful changes" not in result.stdout
     assert "Traceback" not in result.stderr
     assert target.read_text() == "old\n"
 

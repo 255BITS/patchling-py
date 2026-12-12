@@ -65,6 +65,7 @@ from .relevance import RelevanceCache, _http_status, count_tokens
 logger = logging.getLogger(__name__)
 VERBOSE = False
 _DEFAULT_APPLY_CONCURRENCY = 8
+_DIFF_INSTRUCTION = 'Output a full unified git diff into a "```diff" block.'
 diff_context = contextvars.ContextVar('diffcontent', default=[])
 
 def create_diff_toolbox():
@@ -93,7 +94,7 @@ def create_think_toolbox():
     
     def think(content: str):
         log = diagnostic_logger(logger)
-        log.log(logging.DEBUG if log is logger else logging.INFO, "Swallowed thoughts %s", content)
+        log.debug("Swallowed thoughts %s", content)
 
     toolbox.add_tool(
         name="think",
@@ -540,13 +541,18 @@ def call_llm_for_diff(
     return _parse_diff_response(response, start_time, on_usage, _cli_logger)
 
 
+def _diff_prompts(system_prompt, user_prompt, model):
+    """Share the exact text instructions between a CLI preview and a request."""
+    system_prompt += "\n" + DIFF_TOOL_PROMPT
+    return system_prompt, model_user_prompt(model, system_prompt, user_prompt)
+
+
 def _diff_request(system_prompt, user_prompt, files_content, model, base_url, images,
                   temperature, max_tokens, budget_tokens, on_token, timeout, _cli_logger=None):
     log = _cli_logger or logger
     green, blue, reset = ("\033[92m", "\033[94m", "\033[0m") if _cli_logger else ("", "", "")
 
-    system_prompt += "\n" + DIFF_TOOL_PROMPT
-    user_prompt = model_user_prompt(model, system_prompt, user_prompt)
+    system_prompt, user_prompt = _diff_prompts(system_prompt, user_prompt, model)
 
     user_content = user_prompt + "\n" + files_content
     if images:
@@ -568,7 +574,7 @@ def _diff_request(system_prompt, user_prompt, files_content, model, base_url, im
     elif log.isEnabledFor(logging.INFO):
         input_content = system_prompt + "\n" + user_prompt + "\n" + files_content
         token_count = _count_prompt_tokens(input_content)
-        log.info("Generating diff using model '%s%s%s' from '%s%s%s' with %d input tokens...",
+        log.info("Requesting a diff from %s%s%s at %s%s%s with about %d text tokens...",
                  green, model, reset, blue, domain_for_url(base_url), reset, token_count)
 
     request = dict(model=model, messages=messages, max_tokens=max_tokens,
@@ -585,9 +591,6 @@ def _parse_diff_response(response, start_time, on_usage, _cli_logger=None):
     full_response = _completion.assistant_text(response).strip()
     if log.isEnabledFor(logging.DEBUG):
         log.debug("Debug: Raw LLM Response\n---\n%s\n---", full_response)
-    else:
-        log.info("Diff generated.")
-
     usage = _completion.field(response, "usage")
     prompt_tokens = _completion.field(usage, "prompt_tokens") or _completion.field(usage, "input_tokens") or 0
     completion_tokens = _completion.field(usage, "completion_tokens") or _completion.field(usage, "output_tokens") or 0
@@ -599,11 +602,12 @@ def _parse_diff_response(response, start_time, on_usage, _cli_logger=None):
 
     minutes, seconds = divmod(int(time.monotonic() - start_time), 60)
     time_str = f"{minutes}m {seconds}s" if minutes else f"{seconds}s"
-    log.info("Diff creation time: %s", time_str)
+    # A complete reply may still be prose, or contain an unusable proposal.
+    log.info("Generation reply received in %s.", time_str)
 
     full_response, reasoning = swallow_reasoning(full_response)
     if reasoning:
-        log.log(logging.INFO if _cli_logger else logging.DEBUG, "Swallowed reasoning %s", reasoning)
+        log.debug("Swallowed reasoning %s", reasoning)
 
     # Toolbox 1.x no longer exports MarkdownParser. Use the same fence
     # extractor as our appliers, preserving block order and newline handling.
@@ -772,8 +776,7 @@ def _generation_inputs(model, prepend, anthropic_budget_tokens, legacy_file):
         )
 
     prefix = prepend + "\n" if prepend else ""
-    diff_tag = "```diff"
-    system_prompt = prefix + f'Output a full unified git diff into a "{diff_tag}" block.'
+    system_prompt = prefix + _DIFF_INSTRUCTION
 
     budget = int(anthropic_budget_tokens) if anthropic_budget_tokens is not None else None
     return system_prompt, model, budget
@@ -1306,7 +1309,7 @@ def _strip_apply_reasoning(full_response, preserve_whitespace):
     full_response, reasoning = swallow_reasoning(full_response, preserve_whitespace=preserve_whitespace)
     if reasoning and len(reasoning) > 0:
         log = diagnostic_logger(logger)
-        log.log(logging.DEBUG if log is logger else logging.INFO, "Swallowed reasoning %s", reasoning)
+        log.debug("Swallowed reasoning %s", reasoning)
     notool_response = ""
     events = parser.parse(full_response)
     appended_content = ""
@@ -1420,10 +1423,8 @@ def _apply_response(response, file_path, start_time):
     minutes, seconds = divmod(int(elapsed), 60)
     time_str = f"{minutes}m {seconds}s" if minutes else f"{seconds}s"
     log = diagnostic_logger(logger)
-    if log.isEnabledFor(logging.DEBUG):
-        log.debug("Smartapply time: %s\n%s", time_str, "-" * 40)
-    else:
-        log.info("Smartapply completed in %s", time_str)
+    # The caller still needs to validate the reply and recheck the file.
+    log.info("Repair reply for %s received in %s.", file_path, time_str)
     return full_response
 
 def build_environment_from_filelist(file_list, cwd):
@@ -1482,8 +1483,6 @@ def smart_apply_patch(project_dir, diff_text, user_prompt, args, original_files=
     if len(parsed_diffs) == 0:
         message = "There were no entries in this diff. The LLM may have returned something invalid."
         print(colorize_warning_warning(message))
-        if args.beep:
-            print("\a")
         return SmartApplyResult(error=message)
     noun = "file" if len(parsed_diffs) == 1 else "files"
     print(f"Applying patch to {len(parsed_diffs)} {noun}.")
@@ -1592,16 +1591,14 @@ def smart_apply_patch(project_dir, diff_text, user_prompt, args, original_files=
     minutes, seconds = divmod(int(elapsed), 60)
     time_str = f"{minutes}m {seconds}s" if minutes else f"{seconds}s"
     if failures:
-        failed = "file" if len(failures) == 1 else "files"
-        print(f"\033[1;31mSmart apply completed in {time_str} with failures for {len(failures)} {failed}:\033[0m")
-        for file, message in sorted(failures.items()):
-            print(f"  - {file}: {message}")
-        print("Successful file changes may remain; inspect the project before retrying.")
+        print(f"\033[1;31mApply failed. {len(success_files)} changed, {len(skipped_files)} unchanged, "
+              f"{len(failures)} failed.\033[0m")
+        if success_files:
+            print("Successful changes are still on disk.")
+        print("Inspect the project before retrying.")
     else:
         written = "file" if len(success_files) == 1 else "files"
-        print(f"\033[1;32mSmart apply completed successfully in {time_str}: {len(success_files)} {written} changed, {len(skipped_files)} unchanged or already absent.\033[0m")
-    if args.beep:
-        print("\a")
+        print(f"\033[1;32mApply finished in {time_str}. {len(success_files)} {written} changed, {len(skipped_files)} unchanged or already absent.\033[0m")
     return SmartApplyResult(
         succeeded=tuple(sorted(success_files)),
         skipped=tuple(sorted(skipped_files)),
@@ -1672,7 +1669,7 @@ def _apply_relevance_filter(project_files, task, args, *, previous_report=None):
     if args.filter_max_tokens is not None:
         options["max_tokens"] = None if args.filter_max_tokens <= 0 else args.filter_max_tokens
 
-    print(f"Relevance filter: checking {len(files_dict)} files...")
+    print(f"Relevance filter: checking {len(files_dict)} {'file' if len(files_dict) == 1 else 'files'}...")
     try:
         result = filter_relevant(files_dict, task, **options)
     except Exception as exc:
@@ -1903,15 +1900,22 @@ def main():
         print(f"Could not prepare the prompt: {exc}")
         return 1
 
-    system_prompt = prepend + "Output a full unified git diff into a ```diff block(diff --git ...)"
-    prompt_prefix = f"{system_prompt}\n\n{user_prompt}\n\n"
+    system_prompt = prepend + _DIFF_INSTRUCTION
+    if args.model is None:
+        args.model = resolve_model(None)
+    prompt_prefix = "\n".join(_diff_prompts(system_prompt, user_prompt, args.model)) + "\n"
     # The filter itself can send every input, even during a preview.
     if not args.nowarn and not args.files and (args.filter_relevant or args.call or args.apply):
         token_count = _count_prompt_tokens(prompt_prefix + _cli_files_content(original_project_files))
         if token_count > 10000:
-            action = "filtering" if args.filter_relevant else "generation"
-            print(f"This is a larger request ({token_count} estimated text tokens before {action}). "
-                  "Disable this warning with --nowarn. Send it? [y/N]")
+            print(f"Directory scan selected about {token_count} text tokens including instructions.")
+            if args.filter_relevant:
+                print("Filtering can send each selected file to a model.")
+            if args.apply:
+                print("Generation and repair can incur charges. This command can change files on disk.")
+            elif args.call:
+                print("Generation can incur charges. This command saves a proposal for review.")
+            print("Send it? [y/N]")
             try:
                 confirmation = input().strip().lower()
             except EOFError:
@@ -1936,8 +1940,6 @@ def main():
             return 1
 
     files_content = _cli_files_content(project_files, verbose=VERBOSE)
-    if args.model is None:
-        args.model = resolve_model(None)
 
     if not args.call and not args.apply:
         full_prompt = prompt_prefix + files_content
@@ -1950,7 +1952,8 @@ def main():
         except OSError as exc:
             print(f"Could not save the preview: {exc}")
             return 1
-        print(f"Total tokens: {token_count:5d}")
+        print(f"Preview contains about {token_count} text tokens.")
+        print("The sample diff is part of the instructions. No proposal requested.")
         print(f"Wrote text preview to {destination}.")
         if encoded_images:
             print(f"Image attachments omitted from preview: {len(encoded_images)}.")
@@ -1973,17 +1976,29 @@ def main():
         print(f"Diff generation failed. No proposal saved or applied. {exc}")
         return 1
 
+    if total_tokens:
+        print(f"The provider reported {total_tokens} tokens for generation with {args.model}.")
+        if VERBOSE:
+            print(f"Reported input and output counts were {prompt_tokens} and {completion_tokens}.")
+    else:
+        print("Generation token count unavailable. See provider usage for charges.")
+    if args.filter_relevant or args.apply:
+        print("Any filtering or file repairs are separate requests.")
+
     exit_status = 0
     if not diff_text.strip():
-        print(f"\033[1;33mWarning: No valid diff data was generated. This could be due to an unclear prompt or an invalid LLM response.\033[0m")
-        print("Suggested action: Refine your prompt or check the full response below for clues.")
-        print("Full LLM response:\n---\n" + full_text + "\n---")
+        print("No diff returned. No proposal saved or applied.")
+        print("Check the goal and selected files before trying again.")
+        if full_text:
+            print("Model reply")
+            for line in full_text.splitlines():
+                print(f"  > {line}")
         if args.beep:
             print("\a")
         return 1
 
-    elif args.apply:
-        print("\nAttempting apply with the following diff:")
+    if args.apply:
+        print("\nApplying the generated patch to disk.")
         print(color_code_diff(diff_text))
         original_map = {
             absolute_to_relative(file): content
@@ -2007,16 +2022,6 @@ def main():
     if args.beep:
         print("\a")
 
-    green = "\033[92m"
-    reset = "\033[0m"
-    if VERBOSE:
-        print("API Usage Details:")
-        print(f"- Prompt tokens: {prompt_tokens}")
-        print(f"- Completion tokens: {completion_tokens}")
-        print(f"- Total tokens: {total_tokens}")
-        print(f"- Model used: {green}{args.model}{reset}")
-    else:
-        print(f"API Usage: {total_tokens} tokens, Model used: {green}{args.model}{reset}")
     return exit_status
 
 def swallow_reasoning(full_response: str, preserve_whitespace: bool = False) -> tuple[str, str]:

@@ -140,7 +140,8 @@ class RelevanceDecision:
     ``decision`` is ``"yes"`` (send the file on to generate_diff / smartapply)
     or ``"no"``. ``reason`` is a short explanation; ``raw`` is the model text
     before parsing, when a model was called. ``tokens`` is the total token
-    count of that call (0 when no call was made). ``cached`` is true when the
+    count reported for that call (0 if missing or no call was made).
+    ``cached`` is true when the
     judgment was reused. ``skipped_reason`` is set when the file was not sent
     in full (``binary``, ``oversize``, ``truncated``, or ``ignored``).
     ``error`` is set when the call failed or the answer was empty or
@@ -1606,13 +1607,23 @@ def format_filter_summary(result: FilterRelevantResult, verbose: bool = False) -
     total = len(result.decisions)
     kept = len(result.files)
     failed_open_count = len(result.failed_open)
-    line = (
-        f"Relevance filter ({result.model}): kept {kept}/{total} files, "
-        f"{result.billed_tokens} tokens"
-    )
+    noun = "file" if total == 1 else "files"
+    line = f"Relevance filter ({result.model}): kept {kept}/{total} {noun}"
+    reused = sum(d.cached for d in result.decisions)
+    live = [d for d in result.decisions if not d.cached and d.skipped_reason in (None, "truncated")]
+    if not live:
+        line += ", no model requests"
+    elif not result.billed_tokens:
+        line += ", token count unavailable"
+    else:
+        line += f", {result.billed_tokens} tokens reported"
+        if any(not d.tokens for d in live):
+            line += " (partial count)"
     if failed_open_count:
         line += f", {failed_open_count} failed open"
     lines = [line]
+    if reused:
+        lines.append(f"Reused {reused} cached {'decision' if reused == 1 else 'decisions'}.")
     for decision in result.decisions:
         if decision.error or decision.failed_open:
             lines.append(

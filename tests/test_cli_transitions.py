@@ -65,6 +65,21 @@ def test_preview_help_explains_cost_and_file_selection(monkeypatch, capsys):
     assert "Repair can still use files omitted from the prompt" in help_text
 
 
+@pytest.mark.parametrize("mode", ["--call", "--apply"])
+def test_prose_reply_without_usage_is_not_a_free_proposal(monkeypatch, capsys, mode):
+    Path("note.txt").write_text("before\n")
+    monkeypatch.setenv("PATCHLING_LLM_API_KEY", "test")
+    core.call_llm_for_diff.side_effect = None
+    core.call_llm_for_diff.return_value = ("No changes.", "", 0, 0, 0)
+    assert cli(monkeypatch, "edit", "note.txt", mode) == 1
+    out = capsys.readouterr().out
+    assert "Generation token count unavailable" in out and "0 tokens" not in out
+    assert "No diff returned. No proposal saved or applied." in out
+    assert "> No changes." in out and "Diff generated." not in out and "\a" not in out
+    assert not Path("diff.patch").exists() and Path("note.txt").read_text() == "before\n"
+    core.smart_apply_patch.assert_not_called()
+
+
 def test_exclusions_are_skipped_before_reading(workspace, monkeypatch):
     Path("notes").mkdir()
     Path("notes/hidden").write_text("do not send")
@@ -357,7 +372,10 @@ def test_large_scan_confirms_before_filtering(monkeypatch, mode, capsys):
     monkeypatch.setattr(core, "_apply_relevance_filter", classify)
     assert cli(monkeypatch, "goal", "--filter-relevant", *mode) == 0
     answer.assert_called_once()
-    assert "Request canceled" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "Request canceled" in output and "Filtering can send" in output
+    assert ("change files on disk" in output) is ("--apply" in mode)
+    assert ("saves a proposal" in output) is ("--call" in mode)
     classify.assert_not_called()
     core.call_llm_for_diff.assert_not_called()
     assert not Path("prompt.txt").exists() and not Path("diff.patch").exists()

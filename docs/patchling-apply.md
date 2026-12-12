@@ -51,7 +51,7 @@ Successful application or a successful check exits `0`. A missing deletion targe
 
 In this checkout, HTTP 401, 402 or 403 stops new repair requests in the same batch. Fix the key, account access or balance before retrying. Up to eight requests may already be running. Local operations such as deletions can still succeed.
 
-After a failed apply, inspect the worktree before retrying. Successful changes to other paths can remain. A new run may encounter text that has already changed.
+The message that a repair reply arrived means Patchling can now validate it. The file can still fail validation or change on disk before the write. Read the final counts and exit status. After a failed apply, inspect the worktree before retrying. Successful changes to other paths can remain. A new run may encounter text that has already changed.
 
 ```bash
 git status --short

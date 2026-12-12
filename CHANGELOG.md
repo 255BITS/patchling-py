@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The CLI preview now includes the same text instructions as generation. The CLI distinguishes model replies from saved proposals and completed writes. It separates preview estimates, reported generation usage and cached filter decisions. A failed apply lists how many files changed, stayed the same or failed.
 - A disk cache opened with a relative path stays in the original working directory. Saving after switching projects no longer redirects the write.
 - Agent tools distinguish a missing model proposal from an invalid supplied patch. OpenAI and Claude tool replies explain how to recover without quoting provider errors.
 - The built-in clients require a nonblank key for provider requests and never inherit an unrelated `OPENAI_API_KEY`. An explicit empty key disables the configured key for one call. Truncated, canceled and non-text answers cannot become a proposal.

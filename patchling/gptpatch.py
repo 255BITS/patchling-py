@@ -121,6 +121,8 @@ def main():
                 print("Patch applied locally.")
             return 0
     outcome = smart_apply_patch(project_dir, diff_text, "", args)
+    if args.beep:
+        print("\a")
     return 0 if outcome.ok else 1
 
 if __name__ == "__main__":
