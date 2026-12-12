@@ -90,6 +90,12 @@ def read_edit_blocks(text: str, single_file=False) -> list[EditBlock] | None:
         body = i + 1
         while body < end and not lines[body].strip():
             body += 1
+        # A one-word introduction (e.g. "Patch") can look like a path.
+        # An explicit diff fence with patch headers takes priority unless
+        # the caller deliberately quoted a whole-file destination.
+        if (close == "```" and info == "diff" and body < end and _LEGACY.match(lines[body])
+                and not (i and lines[i - 1].startswith("`"))):
+            return [] if edits else None
         path = label
         info_parts = info.split(maxsplit=1)
         info_path = info_parts[1] if len(info_parts) == 2 else info if re.search(r"[./]", info) else ""

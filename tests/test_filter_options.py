@@ -37,7 +37,6 @@ _ARROW_NAME = re.compile(r"->\s*([A-Za-z_][A-Za-z0-9_]*)")
 # Vendored JS snake_case keys whose camelCase option has no filter_relevant parameter.
 JS_ONLY_UNSUPPORTED = {
     "on_decision": "onDecision",
-    "reasoning_effort": "reasoningEffort",
 }
 
 
@@ -125,8 +124,8 @@ def test_camel_case_options_raise_before_any_model_call():
 def test_python_and_js_option_maps_are_exact_inverses():
     """Vendored JS map stays literal. JS-only keys are unsupported.
 
-    ``sleep`` has no camelCase spelling. ``on_decision`` and
-    ``reasoning_effort`` name JS options with no ``filter_relevant``
+    ``sleep`` has no camelCase spelling. ``on_decision``
+    names a JS option with no ``filter_relevant``
     parameter, so the Python message must not invent a kwarg.
     ``retry_base_ms`` is a second JS spelling of ``retryBaseMs``; the
     Python parameter behind that name is ``retry_backoff``. Every other

@@ -1,0 +1,82 @@
+"""Run the documented Python examples with no external providers or project writes."""
+
+from pathlib import Path
+import re
+import runpy
+import sys
+
+import pytest
+from pytest_socket import disable_socket, enable_socket
+
+from patchling import core
+
+ROOT = Path(__file__).resolve().parents[1]
+EXAMPLES = ROOT / "examples"
+SAMPLES = EXAMPLES / "usage_example.py"
+PYTHON_FENCE = re.compile(r"^```python\n(.*?)^```$", re.M | re.S)
+
+
+@pytest.fixture(autouse=True)
+def offline(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    disable_socket(allow_unix_socket=True)
+    try:
+        yield
+    finally:
+        enable_socket()
+
+
+@pytest.mark.parametrize("page", [
+    "README.md", "docs/index.md", "docs/quickstart.md", "docs/api.md",
+    "docs/examples/basic.md", "docs/examples/advanced.md", "docs/examples/automation.md",
+])
+def test_python_snippets(page, monkeypatch):
+    """Run each page in order, including the explicitly provider-backed snippets."""
+    def complete(**request):
+        if "File: calc.py" in request["messages"][-1]["content"]:
+            text = "```diff\n--- a/calc.py\n+++ b/calc.py\n@@ -1 +1 @@\n-def calc():\n+def calculate():\n```"
+            return {"choices": [{"message": {"content": text}}]}
+        return runpy.run_path(str(SAMPLES))["recorded_completion"](**request)
+
+    monkeypatch.setattr(core, "call_llm", complete)
+    monkeypatch.setattr("builtins.input", lambda _: "y")
+    snippets = PYTHON_FENCE.findall((ROOT / page).read_text(encoding="utf-8"))
+    assert snippets
+    namespace = {}
+    for snippet in snippets:
+        exec(compile(snippet, page, "exec"), namespace)
+
+
+@pytest.mark.parametrize("live", [False, True])
+def test_usage_example(monkeypatch, capsys, tmp_path, live):
+    if live:
+        monkeypatch.setenv("PATCHLING_LLM_API_KEY", "test-key")
+        monkeypatch.setattr(core, "call_llm", runpy.run_path(str(SAMPLES))["recorded_completion"])
+    monkeypatch.setattr(sys, "argv", [str(SAMPLES)] + (["--live"] if live else []))
+    runpy.run_path(str(SAMPLES), run_name="__main__")
+    assert "Verified both edits in memory" in capsys.readouterr().out
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("code", [0, 1])
+def test_check_example_preserves_status_and_source(monkeypatch, capsys, code):
+    script = EXAMPLES / "01.fix.py"
+    source = Path("title.txt")
+    source.write_text("tea\n")
+    monkeypatch.setattr(sys, "argv", [
+        str(script), "--live", "--file", str(source), "--", sys.executable, "-c", f"raise SystemExit({code})"
+    ])
+    monkeypatch.setenv("PATCHLING_LLM_API_KEY", "test-key")
+
+    def complete(**request):
+        assert code == 1
+        assert "File: title.txt" in request["messages"][-1]["content"]
+        text = "```diff\n--- a/title.txt\n+++ b/title.txt\n@@ -1 +1 @@\n-tea\n+Tea\n```"
+        return {"choices": [{"message": {"content": text}}]}
+
+    monkeypatch.setattr(core, "call_llm", complete)
+    with pytest.raises(SystemExit) as stopped:
+        runpy.run_path(str(script), run_name="__main__")
+    assert stopped.value.code == code
+    assert ("+Tea" in capsys.readouterr().out) == bool(code)
+    assert source.read_text() == "tea\n"

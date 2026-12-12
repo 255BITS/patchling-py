@@ -41,7 +41,7 @@ def test_public_model_fallback_is_quiet(provider, monkeypatch, capsys, caplog, v
     with caplog.at_level(logging.DEBUG, logger="patchling"):
         updated = patchling.smartapply(FUZZY, ORIGINAL, max_tokens=128)
         detailed = patchling.smartapply_detailed(FUZZY, ORIGINAL, max_tokens=128)
-    assert updated == detailed.files == {"app.py": UPDATED.rstrip("\n")}
+    assert updated == detailed.files == {"app.py": UPDATED}
     assert detailed.results[0].status == "llm"
     assert ORIGINAL["app.py"] == "def f():\n    print('old')\n"
     assert capsys.readouterr().out == ""
@@ -64,3 +64,11 @@ def test_apply_cli_keeps_model_diagnostics(provider, monkeypatch, tmp_path, caps
     assert "Swallowed reasoning > Reasoning" in output
     assert "Swallowed thoughts plan" in output
     assert (tmp_path / "app.py").read_text() == UPDATED
+
+
+@pytest.mark.parametrize("ending", ["\n", "\r", "\r\n"])
+def test_repair_removes_only_wrapper_separators(ending):
+    source = ending + "    text  " + ending * 2
+    wrappers = "> Reasoning\nsteps\nReasoned for 1 seconds" + ending + "  <think>more</think>" + ending
+    assert core._strip_apply_reasoning(wrappers + source, preserve_whitespace=True) == source
+    assert core._strip_apply_reasoning(source + "<think>unfinished", preserve_whitespace=True) == source

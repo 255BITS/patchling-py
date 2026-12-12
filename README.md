@@ -1,145 +1,87 @@
-# Patchling
+# Patchling for Python
 
-> _Formerly **gptdiff**. Same library, same API — `pip install patchling` (the `gptdiff` package still resolves during the transition)._
+Generate a unified diff from a goal, review it, and apply it to a dictionary of text files. If you already have a patch, start with `smartapply`. It tries local matching first and can ask a model to resolve a difficult hunk.
 
-**Natural-language code transformation, as a library.** Hand Patchling a dict of files and a plain-English goal; get back a unified diff — and, via `smartapply`, the transformed files. It's a bounded primitive you embed inside your own software systems, not an open-ended coding agent.
+[Quickstart](https://github.com/255BITS/patchling-py/blob/main/docs/quickstart.md) · [Python API](https://github.com/255BITS/patchling-py/blob/main/docs/api.md) · [CLI](https://github.com/255BITS/patchling-py/blob/main/docs/cli.md) · [Examples](https://github.com/255BITS/patchling-py/tree/main/examples/) · [Documentation site](https://gptdiff.255labs.xyz/)
+
+## Try a patch without a key
+
+Install the published package with `python -m pip install patchling` on Python 3.10+. For the behavior documented on this branch, run `python -m pip install -e .` from the checkout. Releases can lag behind the source.
+
+This exact edit runs locally. The original dictionary stays available for comparison.
 
 ```python
-from patchling import generate_diff, smartapply, build_environment
+from patchling import smartapply
 
-files = {"main.py": "def old_name():\n    print('Need renaming')\n"}
-
-diff = generate_diff(build_environment(files), "Rename old_name to new_name")
+files = {"settings.py": "TIMEOUT = 10\n"}
+diff = """--- a/settings.py
++++ b/settings.py
+@@ -1 +1 @@
+-TIMEOUT = 10
++TIMEOUT = 30
+"""
 updated = smartapply(diff, files)
-
-print(updated["main.py"])
+assert updated["settings.py"] == "TIMEOUT = 30\n"
+assert files["settings.py"] == "TIMEOUT = 10\n"
 ```
 
-Files in, files out. No filesystem access required, no agent harness. The hard part — applying an LLM-generated diff that `git apply` would reject — is what `smartapply` solves: per-file, AI-assisted patch resolution that survives fuzzy hunks, renames, new files, and deletions.
+From the checkout, run `python examples/usage_example.py` to see a two-file edit with a recorded model response. It exercises diff extraction, path checks and application, then verifies both results without network access.
 
-🌐 Project home: [patchling.app](https://patchling.app) — try it live in your browser · 📚 Full documentation at [gptdiff.255labs.xyz](https://gptdiff.255labs.xyz/)
+## Generate a patch
 
-[![Open in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/255BITS/patchling-examples/blob/master/notebooks/catalog.ipynb)
-
-Try the Python API with a NanoGPT key. The notebook edits a three-file book catalog in memory and runs the relevance filter over 200 files.
-
-Prefer the browser? The same primitive ships on npm as **[patchling for JS](https://github.com/255BITS/patchling)**
-(`generateDiff` + `smartapply`, zero-dependency ESM) — try the **[live demos →](https://255bits.github.io/patchling-examples/)**.
-
----
-
-## The Patchling family
-
-The same primitive exists for every runtime, and it powers a real product:
-
-| Project | What it is |
-|---------|------------|
-| **patchling for Python** (this repo) | Python library + CLI tools — [PyPI](https://pypi.org/project/patchling/) |
-| **[patchling for JS](https://github.com/255BITS/patchling)** | Zero-dependency ESM package for browser and Node — `generateDiff` + `smartapply` on in-memory file maps — [npm](https://www.npmjs.com/package/patchling) |
-| **[patchling.app](https://patchling.app)** | Project homepage with a live in-browser demo of the whole diff → smartapply loop |
-| **[nanoodle.com](https://nanoodle.com)** | Visual AI workflow editor built on patchling — no server, no signup, bring your own key. See the primitive working in production |
-| **[Live demos](https://255bits.github.io/patchling-examples/)** | Browser examples: LLM-edited games, 3D scenes, stream overlays, AI characters |
-
-Building for the browser? Start with [patchling for JS](https://github.com/255BITS/patchling). Building a Python backend, pipeline, or your own agent? You're in the right repo.
-
----
-
-## MCP server
-
-Use Patchling from Claude Code, Cursor, or Codex over stdio. The [MCP server README](mcp-server/README.md) covers installation, workspace scoping, and all three tools.
-
-## Quick Start
-
-### 1. Install
-
-```bash
-pip install patchling
-```
-
-Verify the installed CLI version with `patchling --version` or `patchling-apply --version`.
-
-### 2. Set your API key
-
-Works with any OpenAI-compatible endpoint. Get a key at [nano-gpt.com/api](https://nano-gpt.com/api), or point `PATCHLING_LLM_BASE_URL` at your own provider.
-
-```bash
-# Linux/macOS
-export PATCHLING_LLM_API_KEY='your-api-key'
-
-# Windows
-set PATCHLING_LLM_API_KEY=your-api-key
-```
-
-### 3. Transform files in your code
+Set `PATCHLING_LLM_API_KEY` for [NanoGPT](https://nano-gpt.com/api) or configure an OpenAI-compatible endpoint with `PATCHLING_LLM_BASE_URL` and its own model ID. This example sends both files and the goal to the provider. Keep credentials and private files out of the input.
 
 ```python
-from patchling import generate_diff, smartapply, build_environment
+from patchling import build_environment, generate_diff, parse_diff_per_file, smartapply
 
-files = {
-    "models.py": "class User:\n    name = CharField()",
-    "tests/test_models.py": "def test_user():\n    User(name='Test').save()",
-}
-
-diff = generate_diff(
-    build_environment(files),
-    "Rename the 'name' field to 'username' across all layers",
-)
-files = smartapply(diff, files)
+files = {"settings.py": "TIMEOUT = 10\n", "README.md": "Timeout: 10 seconds\n"}
+goal = "Increase the timeout to 30 seconds in settings.py and README.md."
+diff = generate_diff(build_environment(files), goal, timeout=60)
+print(diff)
+if {path for path, _ in parse_diff_per_file(diff)} != files.keys():
+    raise ValueError("Expected edits to both files and no other paths")
+if input("Apply in memory? [y/N] ").strip().lower() == "y":
+    candidate = smartapply(diff, files, timeout=60)
+    print(candidate)
 ```
 
-The diff is plain unified-diff text — log it, review it, gate it behind approval, or apply it immediately. That's the point: your system stays in control of what changes and when.
+A repair can send a file or excerpt and the patch to the provider. Review the **resulting text** as well as the proposal before writing anything. The [runnable example](https://github.com/255BITS/patchling-py/blob/main/examples/usage_example.py) uses a real provider when you pass `--live`.
 
-See [examples/usage_example.py](examples/usage_example.py) for a runnable version.
+## Choose an API
 
----
+| Task | Entry point |
+| --- | --- |
+| Limit the generation prompt | `build_environment(files, token_budget=32_000, on_over_budget="error")` |
+| Select relevant files with a model | `filter_relevant(files, goal)` returns selected files and per-file decisions |
+| Generate a proposal | `generate_diff(environment, goal)` returns the contents of fenced diff blocks |
+| Apply a proposal in memory | `smartapply(diff, files)` returns a new map or raises on failure |
+| Inspect successes and failures separately | `smartapply_detailed(diff, files)` keeps failed paths at their original state |
+| Use asynchronous model calls | `agenerate_diff`, `asmartapply` and `afilter_relevant` |
+| Retry with feedback, up to a round limit | `transform(files, goal, verify=check, max_rounds=3)` |
+| Apply to disk without a model | `apply_diff(project_dir, diff)` validates local matches before writing |
+| Read or write a snapshot | `load_project_files(project_dir, cwd)` returns a list of path/text pairs. `save_files(files, directory)` writes supplied relative paths and leaves omitted files alone |
 
-Use Patchling as an agent tool with the **OpenAI Agents SDK**, **Claude Agent SDK**, or **LangChain**. Each adapter can propose an edit from a goal or apply a supplied diff to an in-memory snapshot. [Setup and runnable offline examples](examples/integrations/README.md)
+Each section for a path sees the preceding result. Explicit creation cannot replace a populated file with different text. A deletion hunk must match the entire original. File renames, copies and binary Git patches are unsupported. For exact SEARCH/REPLACE edits, see [basic examples](https://github.com/255BITS/patchling-py/blob/main/docs/examples/basic.md). For provider failures and refusals, see the [API reference](https://github.com/255BITS/patchling-py/blob/main/docs/api.md).
 
-## Core API
+The relevance filter sends each eligible file or preview to the provider. A failed check keeps that file in the selection. Filtering may cost more tokens overall. On [one Flask task](https://github.com/255BITS/patchling-py/tree/main/bench/relevance/#flask-routes-fixture), prompt version 3 kept all 3 edit targets in 19 of 224 files, using 1.031× the tokens of the full-tree prompt. Apply to the **full** original map to keep omitted paths. Read the [cache protocol](https://github.com/255BITS/patchling-py/blob/main/CACHE_PROTOCOL.md) before sharing a cache with older Python or Node clients.
 
-- `generate_diff(environment: str, goal: str, model: str = ...) -> str` — generates a unified diff implementing the goal. `model` defaults to the `PATCHLING_MODEL` env var.
-- `smartapply(diff_text: str, files: dict[str, str], model: str = ...) -> dict[str, str]` — applies a diff with AI-powered conflict resolution. Handles new files, deletions, and hunks that standard patching rejects. Returns a new dict; input is not mutated.
-- `build_environment(files: dict[str, str]) -> str` — serializes a files dict into the environment string `generate_diff` expects. Pass `filter_relevant=True` and `task=` to drop files a cheap model marks irrelevant first. Use `on_token_estimate` to receive the estimated size. The builder warns above `token_budget` (default 128,000 tokens), or raises with `on_over_budget="error"`.
-- `filter_relevant(files, task, model=..., concurrency=..., cache=...) -> FilterRelevantResult` — opt-in relevance filter for large directories. Each file is sent, with the task, to a cheap OpenAI-compatible model that answers yes/no. Only the `yes` files are returned for `generate_diff` and `smartapply`. The default model is `xiaomi/mimo-v2.6-flash`. The JS counterpart is `filterRelevant`. On one Flask CLI task (2026-12-03, Flask `182ce3d`), prompt version 3 at patchling-py `7d8231a` kept 19 of 224 files, including all 3 edit targets (100% recall and 15.8% precision). The filter used 341,519 tokens, 1.031× the 331,234-token full-tree prompt. [Labels, decisions, and method](bench/relevance/#flask-routes-fixture).
-- `load_project_files(path, cwd) -> dict` / `save_files(files, base_dir)` — optional filesystem helpers for when you *do* want to read/write a real project (respects `.gitignore` and `.gptignore`).
+## Review changes from the terminal
 
-Full signatures, error handling, and edge cases: [API Reference](https://gptdiff.255labs.xyz/api/).
+Run these commands separately from the project root. Check the selected files before calling a model. The first command places a preview on the clipboard or in `prompt.txt`. The second needs a key and creates a new `diff.patch`. It refuses to overwrite an earlier proposal.
 
-**Aider edit blocks.** Pass a relative path on its own line, followed by a fenced SEARCH/REPLACE block or the complete file in a code fence. Wrap paths containing spaces in backticks.
-
-    src/config.py
-    ```python
-    <<<<<<< SEARCH
-    timeout = 10
-    =======
-    timeout = 30
-    >>>>>>> REPLACE
-    ```
-
-Blocks for a file run in order. SEARCH matches whole lines exactly first, then allows a uniform indentation shift and trailing spaces or tabs. A missing or ambiguous match raises `SmartApplyError`. An empty SEARCH creates a missing or empty file. A whole-file block replaces the named file with the exact text between its fences, including its final line ending.
-
-**Pipeline example** — sequential transformations over an in-memory codebase:
-
-```python
-from patchling import generate_diff, smartapply, build_environment
-
-files = load_your_codebase()  # dict of {path: content}
-
-for task in [
-    "Add python type annotations",
-    "Convert string formatting to f-strings",
-    "Update deprecated API calls",
-]:
-    files = smartapply(generate_diff(build_environment(files), task), files)
+```bash
+patchling "Increase the timeout to 30 seconds" settings.py
+patchling "Increase the timeout to 30 seconds" settings.py --call
+git apply --check diff.patch
 ```
 
-This is the pattern [nanoodle.com](https://nanoodle.com) runs in the browser (via [patchling](https://github.com/255BITS/patchling)): each workflow node is a bounded diff→apply step over an in-memory file map, and the app never touches a server.
+Read `diff.patch`. To apply exactly what Git checked, use `git apply diff.patch`. Alternatively, [`patchling-apply diff.patch --dumb`](https://github.com/255BITS/patchling-py/blob/main/docs/patchling-apply.md) tries Patchling’s local applier first and can fall back to a model. Plain `patchling-apply diff.patch` and `patchling "goal" --apply` use the CLI model path for ordinary unified edits and write directly to disk. Passing paths limits generation context. Check the proposed targets separately.
 
----
+A failing apply exits with status `1` and can leave successful changes on disk. Inspect `git status --short` and `git diff` before retrying. See [CLI options](https://github.com/255BITS/patchling-py/blob/main/docs/cli.md) and [bounded verification](https://github.com/255BITS/patchling-py/blob/main/docs/examples/automation.md). The legacy commands `gptdiff` and `gptpatch` remain available.
 
 ## Choosing a Model
 
-The following run used the JavaScript implementation of Patchling. Each model received the same 30 small code, JSON, SVG and Markdown edits. A pass required the complete file map to match the expected result after generation and any repair.
+The source default is `xiaomi/mimo-v2.6-flash`. It matched the expected file map on all 30 small tasks in the recorded JavaScript run below and had the lowest list-price total among the four models that passed all 30. This snapshot covers code, JSON, SVG and Markdown edits. It does not predict accuracy or billing for your project.
 
 Patchling JS · NanoGPT transformations · 2026-12-03 UTC
 
@@ -158,135 +100,35 @@ Patchling JS · NanoGPT transformations · 2026-12-03 UTC
 
 [Method and rerun instructions](https://github.com/255BITS/patchling/tree/main/benchmark/models) · [Per-task measurements](https://github.com/255BITS/patchling/blob/main/benchmark/models/results/2026-12-03.jsonl)
 
-Use `--model` to select a compatible generation model in the Python CLI.
-
-```bash
-export PATCHLING_MODEL='deepseek/deepseek-v4.1-flash-1017'
-export PATCHLING_SMARTAPPLY_MODEL='openai/gpt-5-mini'
-```
-
 ### Environment variables
 
-| Variable | Purpose | Default |
-|----------|---------|---------|
-| `PATCHLING_LLM_API_KEY` | API key (required) | — |
-| `PATCHLING_MODEL` | Model for diff generation | `deepseek/deepseek-v4.1-flash-1017` (`DEFAULT_MODEL`) |
-| `PATCHLING_SMARTAPPLY_MODEL` | CLI apply model: `patchling --applymodel` or `patchling-apply --model` overrides it | `openai/gpt-4.1-mini`. Never falls back to `PATCHLING_MODEL` |
+| Variable | Used for | Default |
+| --- | --- | --- |
+| `PATCHLING_LLM_API_KEY` | Model requests | Supply a provider key |
 | `PATCHLING_LLM_BASE_URL` | OpenAI-compatible endpoint | `https://nano-gpt.com/api/v1/` |
-| `PATCHLING_FILTER_MODEL` | Cheap model for `filter_relevant` | `xiaomi/mimo-v2.6-flash` |
+| `PATCHLING_MODEL` | Library generation and repair, CLI generation | `xiaomi/mimo-v2.6-flash` |
+| `PATCHLING_FILTER_MODEL` | Relevance checks | `xiaomi/mimo-v2.6-flash` |
+| `PATCHLING_SMARTAPPLY_MODEL` | CLI repair only | `xiaomi/mimo-v2.6-flash`, independent of `PATCHLING_MODEL` |
+| `PATCHLING_SMARTAPPLY_API_KEY` / `PATCHLING_SMARTAPPLY_BASE_URL` | CLI repair credentials and endpoint | Corresponding `PATCHLING_LLM_*` settings |
 
-> Legacy `GPTDIFF_` spellings of these variables (from the project's gptdiff
-> days) still work as aliases: each is consulted when its `PATCHLING_` name is
-> unset, and `PATCHLING_` wins when both are set.
+For the library, pass `model=`, `api_key=` or `base_url=` to override settings per call. CLI generation accepts `--model`. CLI repair accepts `patchling --applymodel` or `patchling-apply --model`. Legacy `GPTDIFF_` names still work when the corresponding `PATCHLING_` name is absent.
 
----
+## Other runtimes and integrations
 
-## Command-Line Tools
+- [JavaScript](https://github.com/255BITS/patchling) for browser and Node, and [Rust](https://github.com/255BITS/patchling/tree/main/rust) for the native in-memory subset, available from source.
+- [Browser demos](https://255bits.github.io/patchling-examples/), [patchling.app](https://patchling.app) and [Nanoodle](https://nanoodle.com).
+- [Python notebook in Colab](https://colab.research.google.com/github/255BITS/patchling-examples/blob/master/notebooks/catalog.ipynb) for editing a three-file catalog and filtering a larger tree. It runs without a key after installation. Set `LIVE = True` to use NanoGPT.
+- [Framework examples](https://github.com/255BITS/patchling-py/blob/main/examples/integrations/README.md) for OpenAI Agents SDK, Claude Agent SDK and LangChain. [MCP server](https://github.com/255BITS/patchling-py/blob/main/mcp-server/README.md) for editor integrations.
 
-The library also ships two CLIs for working on a real project directory.
-
-> The former command names **`gptdiff`** and **`gptpatch`** still work as aliases for `patchling` and `patchling-apply`, so existing scripts don't break.
-
-### patchling
-
-Describe a change; Patchling scans the project (respecting `.gitignore`/`.gptignore`), generates a diff, and optionally applies it:
-
-| Command | What it does |
-|---------|--------------|
-| `patchling "prompt"` | Writes `prompt.txt` only — preview what would be sent |
-| `patchling "prompt" --call` | Generates the diff into `diff.patch` for review |
-| `patchling "prompt" --apply` | Generates and applies in one step |
+## Testing and documentation
 
 ```bash
-cd your-project
-patchling "Add type hints to all functions" --apply
-
-# Target specific paths
-patchling "Add logging" src/api/ src/utils/helpers.py
+python -m pip install -e '.[test,docs]' ./mcp-server
+python -m pytest -q tests/ mcp-server/tests/
+mkdocs build --strict
 ```
 
-Useful flags: `--model`, `--temperature`, `--prepend <text_or_file_or_url>` (custom instructions), `--image <path>` (visual context), `--filter-relevant` (ask a cheap model which files to send; `--filter-model` picks that model), `--nobeep`. Full list: [CLI Reference](https://gptdiff.255labs.xyz/cli/).
-
-Because changes arrive as diffs, the CLI is git-native: review with `git diff`, keep with `git add -p`, discard with `git checkout .`.
-
-### patchling-apply
-
-Applies an existing unified diff to a project — standard patch logic first, `smartapply` fallback when that fails:
-
-```bash
-patchling-apply path/to/diff.patch
-patchling-apply --diff "<diff text>"
-```
-
-Options: `--project-dir`, `--model`, `--max_tokens`, `--nobeep`. Details: [patchling-apply docs](https://gptdiff.255labs.xyz/patchling-apply/).
-
-Both CLI apply commands exit `1` on a failed file, unsafe path, or empty/invalid
-diff, and `0` when all files succeed. Successful per-file changes may remain
-after a partial failure; inspect the reported paths before retrying. The
-in-memory library `smartapply` API is unchanged.
-
-### Agent loops
-
-Because each invocation is bounded (one goal → one diff), the CLI composes into loops:
-
-```bash
-while true; do
-  patchling "Add missing test cases for edge conditions" --apply || exit 1
-  git add -A && git commit -m "Auto-improvement $(date +%H:%M)" 2>/dev/null
-  sleep 30
-done
-```
-
-One overnight test-coverage loop took a project from 18 to 127 test cases. Recipes and guardrails: [Automation Guide](https://gptdiff.255labs.xyz/examples/automation/).
-
----
-
-Disk relevance caches retain their v1 JSON format. Concurrent writers coordinate
-through a sidecar lock directory; upgrade all writers sharing a cache together.
-See [cache coordination and recovery](https://github.com/255BITS/patchling-py/blob/main/CACHE_PROTOCOL.md) for filesystem and failure
-semantics.
-
-Coordination requires every writer to use the new protocol. Published npm
-`patchling 0.3.1` and Python `patchling <=0.9.4` ignore these claims and can
-overwrite newer entries. While any older writer remains active, give upgraded
-Python a separate file, such as `.patchling-cache-python.json`, or disable disk
-caching. Stop all processes using the old file before copying it to the new path.
-Merging the JS fix does not upgrade installed npm clients.
-
-## Testing
-
-```bash
-pip install -e .[test]
-pytest tests/
-```
-
-The compatibility tests use the installed `ai-agent-toolbox` package. Diff
-fences use Patchling's shared extractor; XML parsing and tool dispatch use
-real Toolbox classes. Only LLM transport and token counting are mocked.
-To reproduce a pinned dependency check (also tested with 0.2.0 and 1.0.0):
-
-```bash
-python -m pip install -e '.[test]' 'ai-agent-toolbox==1.0.3'
-python -m pip check
-TOOLBOX_VERSION=1.0.3 pytest tests/
-```
-
-## Documentation
-
-Docs live at [gptdiff.255labs.xyz](https://gptdiff.255labs.xyz/). To preview locally:
-
-```bash
-pip install .[docs]
-mkdocs serve
-```
-
-## Related projects
-
-- [patchling.app](https://patchling.app) — project home, with a live in-browser demo
-- [patchling for JS](https://github.com/255BITS/patchling) — the browser/Node package on [npm](https://www.npmjs.com/package/patchling)
-- [nanoodle.com](https://nanoodle.com) — visual AI workflow editor built on patchling
-- [patchling live demos](https://255bits.github.io/patchling-examples/)
-- [AI Agent Toolbox](https://github.com/255BITS/ai-agent-toolbox) — powers Patchling's tool-call parsing across models
+The tests use mocked transports and loopback servers. [Testing notes](https://github.com/255BITS/patchling-py/blob/main/docs/development/testing.md) cover optional live checks, [AI Agent Toolbox](https://github.com/255BITS/ai-agent-toolbox) compatibility and the documentation examples. Run `mkdocs serve` to preview the guide.
 
 MIT licensed. Built by [255labs](https://255labs.xyz).
 
@@ -303,10 +145,11 @@ PR checks build the wheel and sdist from that commit and run the offline suite.
 Once the release PR is merged and publication is approved, run:
 
 ```sh
-gh workflow run publish.yml --repo 255BITS/patchling-py --ref main -f version=0.9.5
+read -r version revision < .github/pypi-release.txt
+gh workflow run publish.yml --repo 255BITS/patchling-py --ref main -f version="$version"
 ```
 
-Supply the version recorded in the release pin. The workflow uploads missing
+The workflow uploads missing
 versions through Trusted Publishing, verifies both file hashes, installs the
 public package in clean environments on Python 3.10–3.13, and creates a GitHub
 release at the pinned commit after a successful upload. If a post-upload job

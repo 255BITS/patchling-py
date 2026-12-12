@@ -83,6 +83,7 @@ def test_generated_multi_file_diff_applies_end_to_end(monkeypatch, fake_tiktoken
     ("response", "expected", "dispatches_tool"),
     [
         ("new content", "new content", False),
+        ("    new content  \r\n", "new content", False),
         ("<think>private reasoning</think>\nnew content", "new content", False),
         ("<think><name>think</name><content>plan π</content></think>\nnew content",
          "new content", True),

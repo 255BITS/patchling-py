@@ -74,7 +74,7 @@ def test_public_apis_forward_provider_timeout(monkeypatch, fake_tiktoken, timeou
         options["timeout"] = timeout
     assert generate_diff("", "change", **options).strip() == "patch"
     files = {"greet.py": ORIGINAL}
-    assert smartapply(fuzzy_diff(files), files, max_tokens=256, **options) == {"greet.py": UPDATED.rstrip()}
+    assert smartapply(fuzzy_diff(files), files, max_tokens=256, **options) == {"greet.py": UPDATED}
     assert filter_relevant(files, "find", **options).files == files
     assert len(requests) == 3
     for request in requests:

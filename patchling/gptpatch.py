@@ -17,10 +17,10 @@ from patchling._diagnostics import cli_diagnostics
 from patchling.core import apply_diff, smart_apply_patch, color_code_diff
 
 def parse_arguments():
-    from . import __version__
+    from . import DEFAULT_MODEL, __version__
 
     parser = argparse.ArgumentParser(
-        description="Apply a unified diff to the file system using GPTDiff's patch logic."
+        description="Apply a unified diff to files in a project."
     )
     parser.add_argument('--version', action='version', version=f'%(prog)s {__version__}')
     group = parser.add_mutually_exclusive_group(required=True)
@@ -46,7 +46,7 @@ def parse_arguments():
         dest="applymodel",
         type=str,
         default=None,
-        help="Model to use for applying the diff"
+        help=f"Model for applying the diff (default: $PATCHLING_SMARTAPPLY_MODEL or {DEFAULT_MODEL})."
     )
     parser.add_argument(
         "--max_tokens",
@@ -55,7 +55,7 @@ def parse_arguments():
         help="Maximum tokens for the LLM response. When omitted, smartapply sizes the budget to the input so parallel applies do not reserve a flat 30000-token balance."
     )
     parser.add_argument('--verbose', action='store_true', help='Enable verbose output with detailed information')
-    parser.add_argument('--dumb', action='store_true', default=False, help='Attempt dumb apply before trying smart apply')
+    parser.add_argument('--dumb', action='store_true', default=False, help='Try local patch application first. On failure, try smartapply, which may call a model.')
     return parser.parse_args()
 
 def main():
@@ -69,7 +69,9 @@ def main():
         if not diff_path.exists():
             print(f"Error: Diff file '{args.diff_file}' does not exist.")
             return 1
-        diff_text = diff_path.read_text(encoding="utf8")
+        # LF-framed Git patches can carry literal CR bytes in hunk payloads.
+        with diff_path.open(encoding="utf8", newline="") as stream:
+            diff_text = stream.read()
 
     project_dir = args.project_dir
 

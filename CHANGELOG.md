@@ -1,8 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.9.6 — 2026-12-12
 
 ### Changed
+
+- Generation and repair now default to `xiaomi/mimo-v2.6-flash`. Existing explicit model settings still take precedence. The CLI uses `PATCHLING_SMARTAPPLY_MODEL` for a separate repair model.
+- Relevance checks request `none` for MiMo 2.6 Flash and Pro and `low` for other models. Pass `reasoning_effort` to override it or `None` to omit it. Cache keys reflect the actual request.
+- `patchling --call` now saves a proposed patch for review and refuses to overwrite an existing `diff.patch`. The CLI reports missing proposals and stale snapshots as failures.
+- Full-file repairs preserve indentation, blank lines and the final newline in the returned code.
+- Patch application checks creation collisions and incomplete deletions, preserves quoted Git filenames and handles Add, Update and Delete directives in order. Model prompts use a valid Git example. Diff extraction keeps Markdown fences in context and literal carriage returns.
 
 - Model-backed `smartapply` checks that surviving lines keep their text and
   order, including on fuzzy deletions. Changing a line outside a parseable

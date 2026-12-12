@@ -1,137 +1,72 @@
-# Quickstart Guide
+# Quickstart
 
-> **Patchling everywhere:** this library also ships for browser and Node as [patchling](https://github.com/255BITS/patchling) — see it running live in [nanoodle.com](https://nanoodle.com), a no-server visual AI workflow editor built on it.
+Change a timeout and its documentation together. Start with an exact patch, then try a model-generated proposal using the same files.
 
-Get Patchling running in under 2 minutes.
+## 1. Install
 
-## Step 1: Install
-
-```bash
-pip install patchling
-```
-
-## Step 2: Configure
-
-Get your API key from [nano-gpt.com/api](https://nano-gpt.com/api), then set it:
+Use Python 3.10 or newer. From a checkout of [patchling-py](https://github.com/255BITS/patchling-py), install the local source to run the examples on this page.
 
 ```bash
-# Linux/macOS
-export PATCHLING_LLM_API_KEY='your-api-key'
-
-# Windows
-set PATCHLING_LLM_API_KEY=your-api-key
+python -m pip install -e .
+python examples/usage_example.py
 ```
 
-## Step 3: Your First Transformation
+The script uses a recorded completion and prints `Verified both edits in memory. No files written.` It requires no API key. To use the published package instead, see [installation](installation.md).
 
-Navigate to any project and describe the change you want:
+## 2. Apply and check an edit
+
+Paste this into a Python interpreter. The diff includes a complete before-and-after line for each file, so the library can resolve both edits locally.
+
+```python
+from patchling import smartapply_detailed
+
+files = {"settings.py": "TIMEOUT = 10\n", "README.md": "Timeout: 10 seconds\n"}
+diff = """--- a/settings.py
++++ b/settings.py
+@@ -1 +1 @@
+-TIMEOUT = 10
++TIMEOUT = 30
+--- a/README.md
++++ b/README.md
+@@ -1 +1 @@
+-Timeout: 10 seconds
++Timeout: 30 seconds
+"""
+result = smartapply_detailed(diff, files)
+assert [item.status for item in result.results] == ["clean", "clean"]
+assert result.files == {"settings.py": "TIMEOUT = 30\n", "README.md": "Timeout: 30 seconds\n"}
+assert files["settings.py"] == "TIMEOUT = 10\n"
+```
+
+For all-or-error behavior, `smartapply(diff, files)` returns a new dictionary or raises. The detailed API keeps successful paths and reports per-file failures. Parsing and configuration errors can still raise before file processing.
+
+## 3. Ask a model for the patch
+
+This step uses a provider and can incur charges. Configure [a key and model](installation.md#configuration), then run `python examples/usage_example.py --live`. To inspect the raw proposal first, continue in the interpreter with the original `files` dictionary.
+
+```python
+from patchling import build_environment, generate_diff, parse_diff_per_file
+
+goal = "Increase the timeout to 30 seconds in settings.py and README.md."
+proposal = generate_diff(build_environment(files), goal, timeout=60)
+print(proposal)
+paths = {path for path, _ in parse_diff_per_file(proposal)}
+if paths != files.keys():
+    raise ValueError("Expected changes to settings.py and README.md only")
+```
+
+Read the actual edits. If they look right, run `candidate = smartapply_detailed(proposal, files)`. Inspect `candidate.results` for failures and compare `candidate.files` with the expected result from step 2. A difficult hunk may trigger a separate repair request. A successful apply only establishes that the patch applied.
+
+## 4. Work on disk
+
+For an existing project containing these files, start in its root. Each command below is separate.
 
 ```bash
-cd your-project
-patchling "Add type hints to all functions" --apply
+patchling "Increase the timeout to 30 seconds" settings.py README.md
+patchling "Increase the timeout to 30 seconds" settings.py README.md --call
+git apply --check diff.patch
 ```
 
-**What happens:**
-1. Patchling scans your project files (respecting `.gitignore`)
-2. Sends the code + your instruction to an AI model
-3. Receives a unified diff with the requested changes
-4. Applies the diff to your files
+The first command copies a preview to the clipboard or writes `prompt.txt`. The second generates a new `diff.patch` without editing source files. The Git command checks whether the patch applies. Review the file before using `git apply diff.patch`.
 
-**Expected output:**
-```
-Reading project files...
-Generating diff with deepseek/deepseek-v4.1-flash-1017...
-Applying changes...
-✅ Successfully applied patch to 3 files
-```
-
-**Tip:** The default model is `deepseek/deepseek-v4.1-flash-1017` (`DEFAULT_MODEL`; set `PATCHLING_MODEL` to change it). For very simple changes you can pick a cheaper model:
-```bash
-patchling "Fix typos in comments" --model gemini-2.5-flash-lite --apply
-```
-
-## Step 4: Review and Commit
-
-Patchling modifies your files directly. Use Git to review and manage changes:
-
-```bash
-# See what changed
-git diff
-
-# Stage changes interactively (review each change)
-git add -p
-
-# Commit the changes you want
-git commit -m "Add type hints"
-
-# Or discard all changes if needed
-git checkout .
-```
-
-## Three Usage Modes
-
-| Command | Behavior | When to Use |
-|---------|----------|-------------|
-| `patchling "prompt"` | Creates `prompt.txt` only | Preview what will be sent to AI |
-| `patchling "prompt" --call` | Creates `diff.patch` | Review diff before applying |
-| `patchling "prompt" --apply` | Applies changes directly | Ready to modify files |
-
-**Example: Preview before applying**
-```bash
-# First, generate and review the diff
-patchling "Refactor to async/await" --call
-cat diff.patch  # Review the changes
-
-# If it looks good, apply it
-patchling-apply diff.patch
-```
-
----
-
-## Step 5: Run Continuously (Agent Loops)
-
-Patchling becomes even more powerful when you run it in a loop. Instead of making one change at a time, let it continuously improve your codebase:
-
-```bash
-while true; do
-  patchling "Add missing test cases for edge conditions" --apply
-  sleep 5
-done
-```
-
-Each cycle finds the next improvement opportunity, applies it, and continues. **Real example:** One overnight test coverage run went from 18 to 127 test cases—7x improvement with zero manual effort.
-
-**Popular agent loop use cases:**
-
-| Goal | Prompt |
-|------|--------|
-| Expand test coverage | "Add missing test cases for edge conditions" |
-| Reduce tech debt | "Refactor functions with high complexity" |
-| Fix security issues | "Find and fix OWASP Top 10 vulnerabilities" |
-| Sync documentation | "Update docs to match implementation" |
-
-For detailed automation patterns, see the [Agent Loops Guide](examples/automation.md).
-
----
-
-## Tips for Success
-
-- **Start small**: Test with a focused change before attempting large refactors
-- **Review first**: Use `--call` to preview changes before applying
-- **Target specific files**: For large codebases, specify directories to reduce context:
-  ```bash
-  patchling "Add logging" src/api/ src/utils/
-  ```
-- **Expect timing variance**: Complex changes may take 30-60 seconds depending on the model
-- **Always review**: AI-generated code should be checked, especially for error handling and edge cases
-- **Scale up with loops**: Once you're comfortable, run Patchling overnight—one user went from 18 to 127 test cases in 8 hours
-
----
-
-## Next Steps
-
-- See [basic examples](examples/basic.md) for common use cases
-- Learn about [automation patterns](examples/automation.md)
-- Read the full [CLI Reference](cli.md) for all options
-- Use Patchling in Python with the [API Reference](api.md)
-- Having issues? Check the [Troubleshooting Guide](troubleshooting.md)
+If Git rejects a reviewed patch, inspect the mismatched lines. [`patchling-apply --dumb diff.patch`](patchling-apply.md) tries Patchling’s local matcher and can use a model on failure. It writes to the project. Check `git status --short` for new or deleted files and `git diff` for changes to tracked files. Run your own tests before accepting the result.

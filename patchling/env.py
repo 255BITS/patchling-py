@@ -16,9 +16,8 @@ from __future__ import annotations
 import os
 
 # Used by ``generate_diff`` and ``smartapply`` when ``PATCHLING_MODEL`` is unset.
-# Same id as the JS package's DEFAULT_MODEL. The previous default,
-# "deepseek-reasoner", is not listed on NanoGPT (the default base URL).
-DEFAULT_MODEL: str = "deepseek/deepseek-v4.1-flash-1017"
+# Also the CLI repair fallback. See the JS benchmark/models results for 2026-12-03.
+DEFAULT_MODEL: str = "xiaomi/mimo-v2.6-flash"
 DEFAULT_BASE_URL: str = "https://nano-gpt.com/api/v1/"
 
 _PREFIX = "PATCHLING_"

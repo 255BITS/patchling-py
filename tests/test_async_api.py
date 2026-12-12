@@ -2,6 +2,7 @@
 import asyncio
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import openai
@@ -86,6 +87,37 @@ FUZZY = '--- a/app.py\n+++ b/app.py\n@@ -1,2 +1,2 @@\n def f():\n-    print("old
 ORIGINAL = {"app.py": "def f():\n    print('old')\n"}
 
 
+@pytest.mark.parametrize(("wrapper", "leading", "ending", "suffix"), [
+    ("", "", "\n", ""),
+    ("", "", "  ", ""),
+    ("<think>done</think>\n", "\n", "\n\n", ""),
+    (" \n<think>done</think>\r\n", "\r\n", "  \r\n\r\n", ""),
+    ("> Reasoning\nReasoned for 1 seconds\n", "", "  \n", ""),
+    ("", "\n", "\n", "<think>unfinished"),
+])
+async def test_whole_file_repair_keeps_whitespace(
+    wrapper, leading, ending, suffix, transport, monkeypatch, tmp_path, fake_tiktoken,
+):
+    # The quote mismatch requires a model. Whitespace around the unchanged
+    # first line and the final newline belong to the file.
+    before = leading + "  def f():\n    print('old')" + ending
+    after = before.replace("old", "new")
+    patch = FUZZY.replace(" def f():", "   def f():")
+    reply = wrapper + after + suffix
+    transport(lambda request: completion(reply))
+    files = {"app.py": before}
+    assert await patchling.asmartapply(patch, files, api_key="test") == {"app.py": after}
+    monkeypatch.setattr(core, "call_llm_for_apply", lambda *_args, **_kwargs: reply)
+    result = patchling.smartapply_detailed(patch, files)
+    assert result.results[0].status == "llm"
+    assert result.files == {"app.py": after}
+    target = tmp_path / "app.py"
+    target.write_bytes(before.encode())
+    args = SimpleNamespace(beep=False, max_tokens=256)
+    assert core.smart_apply_patch(tmp_path, patch, "", args).ok
+    assert target.read_bytes() == after.encode()
+
+
 @pytest.mark.parametrize("answer", ["<think>checking</think>\ndef f():\n    print('new')\n", ""])
 async def test_model_rewrite_uses_same_validation(transport, answer, fake_tiktoken, monkeypatch, capsys):
     monkeypatch.setattr(core, "VERBOSE", True)
@@ -150,6 +182,46 @@ async def test_filter_overlaps_requests_with_bound_and_preserves_order(transport
     assert len(clients) == 1
 
 
+async def test_async_filter_effort_wire_format_and_sync_cache(transport):
+    bodies = []
+
+    def respond(request):
+        bodies.append(json.loads(request.content))
+        return completion("no" if "reasoning_effort" not in bodies[-1] else "yes")
+
+    transport(respond)
+    files = {"a": "body"}
+    cache = patchling.RelevanceCache()
+    options = [{"reasoning_effort": None}, {}, {"reasoning_effort": "high"}]
+    for opts in options:
+        result = await patchling.afilter_relevant(files, "task", api_key="test", cache=cache, **opts)
+        assert not result.decisions[0].cached
+    assert "reasoning_effort" not in bodies[0]
+    assert [body["reasoning_effort"] for body in bodies[1:]] == ["none", "high"]
+    for opts, expected in zip(options, [{}, files, files]):
+        result = patchling.filter_relevant(files, "task", cache=cache, **opts)
+        assert result.decisions[0].cached
+        assert result.files == expected
+
+
+async def test_native_anthropic_filter_omits_openai_effort_from_request_and_key(monkeypatch):
+    async def respond(request):
+        assert "reasoning_effort" not in json.loads(request.content)
+        return httpx.Response(200, json={
+            "content": [{"type": "text", "text": "no"}],
+            "usage": {"input_tokens": 4, "output_tokens": 1},
+        })
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+    monkeypatch.setattr(core.httpx, "AsyncClient", lambda **opts: client)
+    cache = patchling.RelevanceCache()
+    opts = dict(model="claude", base_url="https://api.anthropic.com", cache=cache)
+    result = await patchling.afilter_relevant({"a": "body"}, "task", api_key="test", **opts)
+    assert not result.files and not result.errors
+    assert result.decisions[0].cache_key == cache.make_key("claude", "task", "body", "a", effort=None)
+    assert patchling.filter_relevant({"a": "body"}, "task", **opts).decisions[0].cached
+
+
 async def test_filter_retries_and_caches_the_effective_effort(transport):
     attempts = []
     sleeps = []
@@ -169,7 +241,7 @@ async def test_filter_retries_and_caches_the_effective_effort(transport):
     transport(respond)
     files = {"a": "body"}
     result = await patchling.afilter_relevant(files, "task", api_key="test", cache=cache, sleep=sleep)
-    assert attempts == ["low", "low", None] and sleeps == [0.5]
+    assert attempts == ["none", "none", None] and sleeps == [0.5]
     assert result.files == {}
     empty_effort_key = cache.make_key(result.model, "task", "body", "a", effort="")
     assert result.decisions[0].cache_key == empty_effort_key

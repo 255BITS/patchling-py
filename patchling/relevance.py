@@ -5,11 +5,12 @@ file, a cheap OpenAI-compatible model is asked whether the file is relevant
 to the task. Only ``yes`` files are returned for ``generate_diff`` and
 ``smartapply``.
 
-Prompt version 4. Each request uses 1024 output tokens and
-``reasoning_effort="low"`` (one retry without that parameter on a 4xx that
-names it, or when the OpenAI client rejects the keyword). The cache key is
+Prompt version 4. The default budget is 1024 output tokens. MiMo 2.6 Flash
+and Pro use ``reasoning_effort="none"``, other models use ``"low"``. A 4xx that
+names the parameter or a client rejecting the keyword triggers one retry
+without it. The cache key is
 the SHA-256 of length-prefixed fields: prompt version, model, token limit,
-the effort actually sent (``low``, or empty when the retry omitted it), task,
+the effort actually sent (empty when omitted), task,
 path, mode (``full``, ``truncated``, or ``binary``), the preview note, and
 the exact body sent. A decision is a leading standalone yes/no after the
 supported wrappers, including a quoted decision followed by a reason.
@@ -51,11 +52,9 @@ DEFAULT_FILTER_MODEL = "xiaomi/mimo-v2.6-flash"
 DEFAULT_CONCURRENCY = 8
 DEFAULT_MAX_BYTES = 200_000
 DEFAULT_MAX_TOKENS = 12_000
-# Shared with the JS filter: one completion budget for every model, plus
-# reasoning_effort "low". A 4xx that names the parameter is retried once
-# without it.
 DEFAULT_MAX_OUTPUT_TOKENS = 1024
-REASONING_EFFORT = "low"
+REASONING_EFFORT = "none"  # Default for DEFAULT_FILTER_MODEL.
+_AUTO_EFFORT = object()  # None explicitly omits the parameter.
 DEFAULT_MAX_ATTEMPTS = 3
 DEFAULT_RETRY_BACKOFF = 0.5
 # Bump when the prompt or the yes/no contract changes so old cache rows miss.
@@ -370,8 +369,8 @@ class RelevanceCache:
     task, file path, mode (``full``, ``truncated``, or ``binary``), the
     preview note (empty when there is none), and the body sent to the model.
     A full file and a truncated file that happen to show the same bytes do
-    not share a key. Lookups try effort ``low`` first, then the empty effort
-    used when that parameter was rejected. Fallback and error decisions are
+    not share a key. Lookups try the requested effort first, then the empty
+    effort used when that setting was rejected. Fallback and error decisions are
     not stored. A disk read or write failure is logged and does not raise.
     """
 
@@ -391,22 +390,22 @@ class RelevanceCache:
         path: str,
         max_output_tokens: int = DEFAULT_MAX_OUTPUT_TOKENS,
         prompt_version: str = PROMPT_VERSION,
-        effort: Optional[str] = REASONING_EFFORT,
+        effort=_AUTO_EFFORT,
         mode: str = "full",
         note: str = "",
     ) -> str:
         """Hash the exact inputs that produced a classification.
 
         ``content`` is the body sent to the model. ``effort`` is the
-        ``reasoning_effort`` value actually sent, or an empty field when the
-        parameter was omitted. ``mode`` is ``full``, ``truncated``, or
+        ``reasoning_effort`` value actually sent. It defaults to the model's
+        setting. Pass ``None`` for omission. ``mode`` is ``full``, ``truncated``, or
         ``binary``. ``note`` is the preview note, or empty.
         """
         fields = [
             str(prompt_version),
             str(model),
             str(max_output_tokens),
-            "" if effort is None else str(effort),
+            _resolve_effort(model, effort) or "",
             task,
             str(path),
             str(mode or "full"),
@@ -604,9 +603,18 @@ def output_token_budget(model: Optional[str], requested: int) -> int:
 
 
 def reasoning_effort_for(model: Optional[str]) -> str:
-    """Every relevance call asks for ``low`` effort. The model name is unused."""
-    del model
-    return REASONING_EFFORT
+    """Use exact catalog IDs so custom and thinking variants keep their defaults."""
+    if model in ("xiaomi/mimo-v2.6-flash", "xiaomi/mimo-v2.6-pro"):
+        return REASONING_EFFORT
+    return "low"
+
+
+def _resolve_effort(model, effort) -> Optional[str]:
+    if effort is _AUTO_EFFORT:
+        return reasoning_effort_for(model)
+    if effort is not None and not isinstance(effort, str):
+        raise TypeError("reasoning_effort must be a string or None")
+    return effort or None
 
 
 def _glob_to_re(pattern: str) -> re.Pattern:
@@ -681,31 +689,34 @@ def _reasoning_effort_rejected(exc: BaseException) -> bool:
     """The provider refused reasoning_effort. Retry once without it."""
     status = getattr(exc, "status_code", None)
     text = str(exc).lower()
-    if "reasoning" not in text:
+    if "reasoning_effort" not in text and "reasoning effort" not in text:
         return False
     if status is None:
-        return "400" in text or "unsupported" in text or "invalid" in text
+        # Injected clients may only expose the parameter error as text.
+        code = re.search(r"\b([45]\d\d)\b", text)
+        if code is None:
+            return "unsupported" in text or "invalid" in text
+        status = code.group(1)
     try:
-        return int(status) < 500
+        return 400 <= int(status) < 500
     except (TypeError, ValueError):
         return False
 
 
-def _call_compatible(call, **kwargs):
-    """Drop keyword arguments the injected client does not accept.
-
-    Unit tests pass a narrow fake. The real ``call_llm`` accepts
-    ``reasoning_effort``.
-    """
+def _compatible_options(call, **kwargs):
+    """Drop keyword arguments the injected client does not accept."""
     try:
         signature = inspect.signature(call)
     except (TypeError, ValueError):
-        return call(**kwargs)
+        return kwargs
     params = signature.parameters
     if any(param.kind == inspect.Parameter.VAR_KEYWORD for param in params.values()):
-        return call(**kwargs)
-    accepted = {name: value for name, value in kwargs.items() if name in params}
-    return call(**accepted)
+        return kwargs
+    return {name: value for name, value in kwargs.items() if name in params}
+
+
+def _call_compatible(call, **kwargs):
+    return call(**_compatible_options(call, **kwargs))
 
 
 def _resolve_cache(cache):
@@ -1040,8 +1051,8 @@ def _relevance_messages(model, task, paths, body, note):
 
 # CamelCase names accepted by JS ``filterRelevant``. Most invert
 # ``SNAKE_CASE_OPTIONS`` in 255BITS/patchling ``src/filter.js`` at ad02203
-# (PR #7). ``sleep`` has no camelCase form. ``onDecision`` and
-# ``reasoningEffort`` have no ``filter_relevant`` parameter. ``retry_base_ms``
+# (PR #7). ``sleep`` has no camelCase form. ``onDecision`` has no
+# ``filter_relevant`` parameter. ``retry_base_ms``
 # is a second snake_case spelling of ``retryBaseMs``; the Python parameter
 # is ``retry_backoff``.
 #
@@ -1073,7 +1084,7 @@ CAMEL_CASE_OPTIONS = {
     ),
     "callLlm": "use call_llm",
     "onDecision": "not supported in Python filter_relevant",
-    "reasoningEffort": "not supported in Python filter_relevant",
+    "reasoningEffort": "use reasoning_effort",
 }
 
 
@@ -1106,6 +1117,7 @@ def filter_relevant(
     on_oversize: str = "truncate",
     on_binary: str = "exclude",
     max_output_tokens: int = DEFAULT_MAX_OUTPUT_TOKENS,
+    reasoning_effort=_AUTO_EFFORT,
     skip_patterns=None,
     max_attempts: int = DEFAULT_MAX_ATTEMPTS,
     retry_backoff: float = DEFAULT_RETRY_BACKOFF,
@@ -1117,6 +1129,8 @@ def filter_relevant(
     """Ask a cheap model which files are relevant to ``task``.
 
     ``timeout`` is the provider request timeout in seconds for each attempt.
+    ``reasoning_effort`` defaults to ``"none"`` for MiMo 2.6 Flash and Pro,
+    ``"low"`` otherwise. Pass ``None`` to omit it.
 
     Parallel to JS ``filterRelevant(files, task, { model, concurrency, cache })``.
     ``files`` is a ``{path: content}`` map (str or bytes). Returns a
@@ -1129,10 +1143,11 @@ def filter_relevant(
     (disabled). The cache key hashes prompt version, model, output-token
     limit, the effort actually sent, the task, the file path, the mode, the
     preview note, and the exact body sent. Clear yes/no answers are cached
-    under that effective key. Later lookups try effort ``low`` first, then
-    the empty effort. Empty answers, malformed answers, and errors are not
-    cached. A cache read error is a miss and the model is called; a cache
-    write error is logged and ignored. A response with missing choices, an
+    under that effective key. Later lookups try the configured effort first,
+    then the empty effort if that setting was rejected. Empty answers,
+    malformed answers, and errors are never cached. A cache read error is
+    a miss and the model is called. A cache write error is logged and
+    ignored. A response with missing choices, an
     empty choice list, a missing message, non-string message content, or a
     non-JSON body fails that file open and is not cached. When the default
     client retries without ``reasoning_effort``, the decision is stored under
@@ -1159,14 +1174,14 @@ def filter_relevant(
     ``retry_backoff=M/1000`` (seconds, base delay). ``ignore`` is
     ``skip_patterns``: a sequence replaces the defaults and does not extend
     them, ``None`` applies the defaults, and ``[]`` or ``()`` classifies
-    every path (JS ``[]``, ``false``, and ``null``). ``onDecision`` and
-    ``reasoningEffort`` are not supported. Any other unknown keyword still
-    raises ``TypeError``.
+    every path (JS ``[]``, ``false``, and ``null``). ``onDecision`` is
+    not supported. Any other unknown keyword still raises ``TypeError``.
     """
     _reject_unknown_options(kwargs)
     batch = _prepare_filter(
         files, task, model, concurrency, cache, api_key, base_url, max_bytes, max_tokens,
         on_oversize, on_binary, max_output_tokens, skip_patterns, max_attempts, retry_backoff, timeout,
+        reasoning_effort=reasoning_effort, call_llm=call_llm,
     )
     if call_llm is None:
         from .core import call_llm as default_call_llm
@@ -1210,6 +1225,7 @@ async def afilter_relevant(
     on_oversize: str = "truncate",
     on_binary: str = "exclude",
     max_output_tokens: int = DEFAULT_MAX_OUTPUT_TOKENS,
+    reasoning_effort=_AUTO_EFFORT,
     skip_patterns=None,
     max_attempts: int = DEFAULT_MAX_ATTEMPTS,
     retry_backoff: float = DEFAULT_RETRY_BACKOFF,
@@ -1218,7 +1234,10 @@ async def afilter_relevant(
     timeout: Optional[float] = None,
     **kwargs,
 ) -> FilterRelevantResult:
-    """Filter files concurrently. Injected call_llm and sleep hooks are awaitable."""
+    """Filter files concurrently with the same effort settings as ``filter_relevant``.
+
+    Injected call_llm and sleep hooks are awaitable.
+    """
     from ._completion import run_concurrently
     from .core import _async_completion
 
@@ -1226,6 +1245,7 @@ async def afilter_relevant(
     batch = await asyncio.to_thread(
         _prepare_filter, files, task, model, concurrency, cache, api_key, base_url, max_bytes,
         max_tokens, on_oversize, on_binary, max_output_tokens, skip_patterns, max_attempts, retry_backoff, timeout,
+        reasoning_effort=reasoning_effort, call_llm=call_llm,
     )
     if sleep is None:
         sleep = asyncio.sleep
@@ -1287,6 +1307,7 @@ class _FilterBatch:
 def _prepare_filter(
     files, task, model, concurrency, cache, api_key, base_url, max_bytes, max_tokens,
     on_oversize, on_binary, max_output_tokens, skip_patterns, max_attempts, retry_backoff, timeout,
+    *, reasoning_effort, call_llm,
 ):
     if not isinstance(files, dict):
         raise TypeError("files must be a dict of path -> content")
@@ -1300,7 +1321,7 @@ def _prepare_filter(
 
     model = _resolve_model(model)
     output_budget = output_token_budget(model, max_output_tokens)
-    effort = reasoning_effort_for(model)
+    effort = _resolve_effort(model, reasoning_effort)
     cache_obj = _resolve_cache(cache)
     patterns = DEFAULT_SKIP_PATTERNS if skip_patterns is None else tuple(skip_patterns)
 
@@ -1308,6 +1329,13 @@ def _prepare_filter(
 
     api_key = resolve_api_key(api_key)
     base_url = resolve_base_url(base_url)
+    # The native Anthropic transport and some narrow callbacks omit this
+    # OpenAI option. Compute the lookup key for the request they actually send.
+    if call_llm is None:
+        if "api.anthropic.com" in base_url:
+            effort = None
+    elif "reasoning_effort" not in _compatible_options(call_llm, reasoning_effort=effort):
+        effort = None
 
     by_path: dict[str, RelevanceDecision] = {}
     # Binary includes keep the caller's object. Decoding would replace or drop
@@ -1404,10 +1432,14 @@ def _prepare_filter(
         return True
 
     def _lookup(sample):
-        for key in (sample["key"], sample["key_omitted"]):
-            hit = _safe_get(key)
-            if _reusable(hit):
-                return key, hit
+        hit = _safe_get(sample["key"])
+        if _reusable(hit):
+            return sample["key"], hit
+        if effort:
+            # A deliberate omission must not shadow an explicit override.
+            fallback = _safe_get(sample["key_omitted"])
+            if _reusable(fallback) and fallback.get("rejected_effort") == effort:
+                return sample["key_omitted"], fallback
         return None, None
 
     queries = []
@@ -1501,6 +1533,8 @@ class _RelevanceQuery:
             failed_open=error is not None, cache_key=key,
         )
         if error is None and self.cache is not None:
+            if omit_effort and sample["effort"]:
+                record["rejected_effort"] = sample["effort"]
             try:
                 self.cache.put(key, record)
             except Exception as exc:
@@ -1526,6 +1560,7 @@ def _pending_item(path, body, note, skipped_reason, mode, task, model, max_outpu
         "note": note,
         "skipped_reason": skipped_reason,
         "mode": mode,
+        "effort": effort,
         "key": RelevanceCache.make_key(**common, effort=effort),
         "key_omitted": RelevanceCache.make_key(**common, effort=""),
     }

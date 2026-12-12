@@ -1,159 +1,53 @@
-# Agent Loops
+# Bounded automation
 
-> **Patchling everywhere:** this library also ships for browser and Node as [patchling](https://github.com/255BITS/patchling) — see it running live in [nanoodle.com](https://nanoodle.com), a no-server visual AI workflow editor built on it.
+Give each run a specific goal, a check and a stopping point. `transform` takes a snapshot and produces a candidate in memory. A failed check can guide another attempt. A passing check establishes only what that check measured.
 
-> **Ship improvements while you sleep.** Agent loops are Patchling's killer feature—a simple `while true` pattern that turns one-off fixes into continuous, autonomous code improvement.
+## Try two rounds without a key
 
-| Without Agent Loops | With Agent Loops |
-|---------------------|------------------|
-| Manual code reviews | Automated 24/7 scanning |
-| Reactive bug fixes | Proactive issue detection |
-| Weekend tech debt sprints | Continuous improvement |
-| One change per prompt | Hundreds of changes overnight |
+The recorded first reply changes the port to the wrong value. The verifier detects that mistake. The second patch starts from the first candidate and fixes it. No command is executed and no project files are written.
 
-## Real Results: Test Coverage Overnight
+```python
+import json
+from patchling import transform
 
-**The Setup:** A Python project with sparse test coverage. Run this loop before bed:
+original = {"config.json": '{"port": 80}\n'}
+attempts = iter([(80, 8000), (8000, 8080)])
+
+def recorded_response(**request):
+    before, after = next(attempts)
+    patch = (
+        "```diff\n--- a/config.json\n+++ b/config.json\n@@ -1 +1 @@\n"
+        f'-{{"port": {before}}}\n+{{"port": {after}}}\n```'
+    )
+    return {"choices": [{"message": {"content": patch}}]}
+
+def verify(files):
+    if files.keys() != original.keys() or json.loads(files["config.json"]) != {"port": 8080}:
+        return "Keep only config.json and set port to the integer 8080."
+    return True
+
+result = transform(
+    original, "Set the port to 8080", verify=verify, max_rounds=2,
+    generate={"call_llm": recorded_response},
+)
+assert result.verified and len(result.log) == 2
+assert result.log[0].error and result.log[1].error is None
+assert original["config.json"] == '{"port": 80}\n'
+print(result.files["config.json"])
+```
+
+With a configured provider, omit `generate={"call_llm": recorded_response}` to request real proposals. A round can involve multiple provider calls. The round count limits attempts, not total spending. Verifier diagnostics may go into the next prompt, so keep secrets out of error messages.
+
+If the limit is reached, `result.verified` is false and `result.files` contains the last applied candidate. Keep the original and inspect `result.log`. See the [API contract](../api.md#transform) for exceptions and retry behavior.
+
+## Check a project
+
+From the source checkout, [`examples/01.fix.py`](https://github.com/255BITS/patchling-py/blob/main/examples/01.fix.py) runs one check and preserves its exit status. Without `--live` it makes no model call. The command you choose still runs in your working directory.
 
 ```bash
-while true; do
-  patchling "Add missing test cases for uncovered functions" --apply
-  sleep 10
-done
+python examples/01.fix.py -- python -m pytest -q tests/test_cli_review.py
 ```
 
-**8 Hours Later:**
+Add `--live --file path/to/source.py` before `--` to send selected files and the last 4,000 characters of the output if the check fails. Review the output for sensitive information before enabling this. The script prints the proposed diff on standard output and the check log on standard error. It leaves the proposed edits unapplied.
 
-| Metric | Before | After |
-|--------|--------|-------|
-| Test files | 3 | 14 |
-| Test cases | 18 | 127 |
-| Functions with tests | 12% | 71% |
-| Edge cases covered | ~5 | 40+ |
-
-Each cycle, Patchling identified the next untested function, wrote appropriate test cases, and moved on. No manual intervention required.
-
-## Real Results: Security Hardening Sprint
-
-**The Setup:** A Node.js API with authentication and database queries. Run this loop during a security sprint:
-
-```bash
-while true; do
-  patchling "Find and fix OWASP Top 10 vulnerabilities" \
-    --model deepseek/deepseek-v4.1-flash-1017 \
-    --apply
-  sleep 30
-done
-```
-
-**48 Hours Later:**
-
-| Vulnerability Class | Before | After |
-|---------------------|--------|-------|
-| SQL injection risks | 8 | 0 |
-| XSS vulnerabilities | 12 | 0 |
-| Missing input validation | 23 | 2 |
-| Hardcoded secrets | 3 | 0 |
-
-Each cycle scanned for a different vulnerability pattern, applied fixes, and moved to the next issue. What would have taken a security consultant a week completed autonomously over a weekend.
-
----
-
-## AI-Powered Feedback Loops
-
-### Autonomous Code Improvement
-
-Agent loops let Patchling work continuously on your codebase—finding issues, generating fixes, and applying them automatically. Each cycle makes your code better.
-
-```mermaid
-graph LR
-    A[Codebase] --> B(Patchling Analysis)
-    B --> C{Identify Improvement}
-    C --> D[Generate Patch]
-    D --> E[Apply Changes]
-    E --> F[Verify]
-    F --> A
-```
-
-## Copy-Paste Starter
-
-Run this tonight and check the results tomorrow:
-
-```bash
-while true; do
-  patchling "Find and fix the most obvious code quality issue" --apply
-  git add -A && git commit -m "Auto-improvement $(date +%H:%M)" 2>/dev/null
-  sleep 30
-done
-```
-
-This loop automatically commits each improvement, giving you a clean history of what changed and when. Start with 30-second intervals; adjust based on your API limits.
-
-## Test Enhancement Recipes
-
-### Missing Test Case Detection
-```bash
-# Continuously analyze test coverage gaps
-while :
-do
-  patchling "Identify and add missing test cases for edge conditions" \
-    --apply \
-    --temperature 0.3
-done
-```
-
-### **Improvements Per Cycle:**
-1. Null input handling tests
-2. Boundary value validations
-3. Error state simulations
-4. Concurrent execution checks
-
-### Flaky Test Remediation
-```bash
-while true; do
-  patchling "Find and fix intermittent test failures by adding retries/cleanup" \
-    --model deepseek/deepseek-v4.1-flash-1017 \
-    --apply
-done
-```
-
-## Code Quality Automation
-
-### Tech Debt Reduction Loop
-```bash
-while true
-do
-  # Prioritize worst code first
-  patchling "Refactor functions with high complexity scores" \
-    --apply \
-    --temperature 0.1
-done
-```
-
-### Security Hardening Daemon
-```bash
-while :; do
-  patchling "Find and fix OWASP Top 10 vulnerabilities" \
-    --apply \
-    --model deepseek/deepseek-v4.1-flash-1017
-done
-```
-
-## Documentation Syncing
-
-### Code-Docs Alignment
-```bash
-while true;
-do
-  patchling "Update documentation to match current implementation" \
-    --apply \
-    --temperature 0.5
-done
-```
-
-## Performance Optimization
-```bash
-while true; do
-  patchling "Identify and optimize slow database queries" --apply
-done
-```
+The more involved [fix-test agent](https://github.com/255BITS/patchling-py/blob/main/agents/fix-test-agent.py) runs pytest on the checkout and can request fixes on failure. It prompts before writing and testing each candidate. Approved writes remain in the checkout even if later checks fail.
