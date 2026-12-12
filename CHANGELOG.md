@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Agent tools distinguish a missing model proposal from an invalid supplied patch. OpenAI and Claude tool replies explain how to recover without quoting provider errors.
 - The built-in clients require a nonblank key for provider requests and never inherit an unrelated `OPENAI_API_KEY`. An explicit empty key disables the configured key for one call. Truncated, canceled and non-text answers cannot become a proposal.
 - Disk writers reject hard links and conflicting targets before writing. Generated edits to existing files must stay within the original CLI selection. Filtering narrows generation only. Unchanged files and local operations are reported separately from writes and model requests.
 - The CLI refuses filter options without `--filter-relevant` and conflicting cache and report paths before sending files.

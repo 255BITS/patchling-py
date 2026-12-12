@@ -7,13 +7,23 @@ Use Patchling when your agent has a goal or a unified diff and your application 
 | `patchling_edit_files` | `goal` | Sends the goal and supplied snapshot to the configured Patchling model, then applies its diff in memory. |
 | `patchling_apply_diff` | `diff` | Applies a unified diff in memory. Clean hunks run locally. When local matching fails, `smartapply` may send the affected file and patch to the configured model. |
 
-Both return JSON. The `diff` field contains the input or generated diff. The `changes` field maps only changed paths to their proposed full text, or to `null` for a deletion. An existing diff that yields no changes returns an empty mapping.
+On success both return JSON. The `diff` field contains the input or generated diff. The `changes` field maps only changed paths to their proposed full text, or to `null` for a deletion. An existing diff that yields no changes returns an empty mapping.
 
 ```json
 {"diff":"--- a/greeting.txt\n+++ b/greeting.txt\n@@ -1 +1 @@\n-hello\n+Hello\n","changes":{"greeting.txt":"Hello\n"}}
 ```
 
 Supply files you are authorized to share with the configured models. Each call uses the snapshot taken when you construct the tools. The host reviews proposed changes, verifies target paths against its workspace, and authorizes writes or deletions. To build on approved changes, construct tools from the updated snapshot. Patchling reads model settings from `PATCHLING_MODEL`, `PATCHLING_LLM_BASE_URL` and `PATCHLING_LLM_API_KEY`.
+
+## Recover from a failed call
+
+An error leaves the snapshot untouched. If the model produced no file patch, check the goal and the files it can see. If you supplied a diff, check the file headers and hunks. A missing key or a rejected account requires attention from the host. Keep credentials out of the tool arguments.
+
+- **OpenAI Agents** returns a short error message as tool output. Check for a JSON proposal with both fields before accepting an edit.
+- **Claude Agent SDK** marks the result with `isError`. Check it before parsing the text.
+- **LangChain** raises exceptions to the calling application when you invoke a tool directly. Handle them locally. Avoid relaying raw provider messages to a model.
+
+For example, after approving the greeting above, build the next set of tools with `{"greeting.txt": "Hello\n"}`. The original tools still use `"hello\n"` even if your application has saved the change.
 
 ## OpenAI Agents SDK
 

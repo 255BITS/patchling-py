@@ -5,7 +5,15 @@ from collections.abc import Mapping
 
 from claude_agent_sdk import McpSdkServerConfig, create_sdk_mcp_server, tool
 
-from ._edits import FileEdits
+from ._edits import FileEdits, tool_error_message
+
+
+async def _invoke(method, value: str):
+    try:
+        result = await asyncio.to_thread(method, value)
+    except Exception as error:
+        return {"is_error": True, "content": [{"type": "text", "text": tool_error_message(error)}]}
+    return {"content": [{"type": "text", "text": result}]}
 
 
 def create_server(files: Mapping[str, str]) -> McpSdkServerConfig:
@@ -14,12 +22,10 @@ def create_server(files: Mapping[str, str]) -> McpSdkServerConfig:
 
     @tool("patchling_edit_files", "Propose edits to the file snapshot from a goal.", {"goal": str})
     async def edit_files(args):
-        result = await asyncio.to_thread(edits.patchling_edit_files, args["goal"])
-        return {"content": [{"type": "text", "text": result}]}
+        return await _invoke(edits.patchling_edit_files, args["goal"])
 
     @tool("patchling_apply_diff", "Apply a unified diff to the snapshot in memory.", {"diff": str})
     async def apply_diff(args):
-        result = await asyncio.to_thread(edits.patchling_apply_diff, args["diff"])
-        return {"content": [{"type": "text", "text": result}]}
+        return await _invoke(edits.patchling_apply_diff, args["diff"])
 
     return create_sdk_mcp_server(name="patchling", tools=[edit_files, apply_diff])

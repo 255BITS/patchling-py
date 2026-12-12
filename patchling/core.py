@@ -217,6 +217,10 @@ def resolve_api_key(api_key: str | None = None) -> str | None:
     return get_env("PATCHLING_LLM_API_KEY") if api_key is None else api_key
 
 
+class _MissingProviderKeyError(ValueError):
+    """Allows adapters to explain missing configuration without quoting provider errors."""
+
+
 def _provider_key(api_key, *, repair=False):
     # Passing None to the OpenAI SDK can reuse an unrelated OPENAI_API_KEY
     # for the configured provider. Check only at the real transport boundary.
@@ -224,7 +228,7 @@ def _provider_key(api_key, *, repair=False):
         message = "Set PATCHLING_LLM_API_KEY or pass api_key before sending a model request."
         if repair:
             message += " For the apply CLI, set PATCHLING_SMARTAPPLY_API_KEY or try --local-only."
-        raise ValueError(message)
+        raise _MissingProviderKeyError(message)
     return api_key.strip()
 
 
