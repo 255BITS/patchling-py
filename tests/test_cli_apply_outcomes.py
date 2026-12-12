@@ -286,3 +286,21 @@ def test_apply_module_exits_nonzero_for_explicitly_empty_diff(tmp_path):
     assert result.returncode == 1
     assert "There were no entries in this diff" in result.stdout
     assert "Traceback" not in result.stderr
+
+
+@pytest.mark.parametrize("entrypoint", ["apply", "generate"])
+def test_cli_repair_default_matches_library(tmp_path, monkeypatch, fake_tiktoken, entrypoint):
+    (tmp_path / "file.txt").write_text("old\n")
+    models = []
+
+    def complete(_path, _content, _diff, model, **kwargs):
+        models.append(model)
+        return "updated"
+
+    monkeypatch.setattr(core, "call_llm_for_apply_with_think_tool_available", complete)
+    generation_models = []
+    assert invoke(monkeypatch, tmp_path, entrypoint, change("file.txt"),
+                  generation_models=generation_models) == 0
+    assert models == [core.DEFAULT_MODEL]
+    if entrypoint == "generate":
+        assert generation_models == [core.DEFAULT_MODEL]

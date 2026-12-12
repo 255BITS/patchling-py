@@ -1,97 +1,69 @@
 # Installation
 
-> **Patchling everywhere:** this library also ships for browser and Node as [patchling](https://github.com/255BITS/patchling) — see it running live in [nanoodle.com](https://nanoodle.com), a no-server visual AI workflow editor built on it.
-
-## Prerequisites
-- Python 3.10 or higher
+Patchling requires Python 3.10 or later. Use a virtual environment to keep project dependencies separate.
 
 ## Install via pip
 
-Install the latest published version from PyPI:
-
 ```bash
 python -m pip install patchling
+patchling --version
+patchling-apply --version
 ```
 
-The [PyPI release history](https://pypi.org/project/patchling/#history) lists
-which versions `pip` can install by version number.
+The [PyPI release history](https://pypi.org/project/patchling/#history) lists published versions. These docs cover the source tree. To see your installed package’s actual defaults, run the following command.
+
+```bash
+python -c "import patchling as p; print(p.__version__, p.DEFAULT_MODEL, p.DEFAULT_FILTER_MODEL)"
+```
 
 ## Install from source
-
-Use an editable checkout to develop Patchling or try changes ahead of PyPI:
 
 ```bash
 git clone https://github.com/255BITS/patchling-py.git
 cd patchling-py
-python -m pip install -e '.[test]'
+python -m pip install -e .
+python examples/usage_example.py
 ```
 
-Package metadata lives in `pyproject.toml`. The version is read from
-`patchling.__version__`. `setup.py` supports older install commands.
+The example uses a recorded completion. For development dependencies, see [contributing](development/contributing.md).
+
+## Configuration
+
+A clean local patch does not need a key. Generation, relevance checks and provider-assisted repairs send content to the configured provider and may incur charges. Set a key through your shell or secret manager. The following commands show the variable names with placeholders.
+
+On Linux or macOS, use a shell such as Bash.
+
+```bash
+export PATCHLING_LLM_API_KEY='your-provider-key'
+export PATCHLING_MODEL='xiaomi/mimo-v2.6-flash'
+```
+
+On Windows, use PowerShell.
+
+```powershell
+$env:PATCHLING_LLM_API_KEY = 'your-provider-key'
+$env:PATCHLING_MODEL = 'xiaomi/mimo-v2.6-flash'
+```
+
+By default the endpoint is [NanoGPT](https://nano-gpt.com/api) at `https://nano-gpt.com/api/v1/`. To use an OpenAI-compatible endpoint, set `PATCHLING_LLM_BASE_URL` to its API base, including the version path if required. Choose model IDs the endpoint supports for each role you use.
+
+| Role | Setting | Explicit override |
+| --- | --- | --- |
+| Generation | `PATCHLING_MODEL` | `generate_diff(..., model=...)` or `patchling --model` |
+| Library repair | `PATCHLING_MODEL` | `smartapply(..., model=...)` |
+| CLI repair | `PATCHLING_SMARTAPPLY_MODEL` | `patchling --applymodel` or `patchling-apply --model` |
+| Relevance | `PATCHLING_FILTER_MODEL` | `filter_relevant(..., model=...)` or `patchling --filter-model` |
+
+All four roles default to `xiaomi/mimo-v2.6-flash` in this source revision. CLI repair and relevance each have their own setting. Changing `PATCHLING_MODEL` alone leaves those defaults intact. See the [recorded model comparison](https://github.com/255BITS/patchling-py#choosing-a-model).
+
+The CLI repair step also accepts `PATCHLING_SMARTAPPLY_API_KEY` and `PATCHLING_SMARTAPPLY_BASE_URL`. Omitted values inherit the corresponding `PATCHLING_LLM_*` settings. When changing providers, ensure each key belongs to its endpoint.
 
 ## Optional token counting
-
-By default, diff generation, the CLI preview, and smartapply estimate one token
-per four Unicode characters, rounded up. The `tokens` extra enables exact
-`o200k_base` counts in these paths.
 
 ```bash
 python -m pip install 'patchling[tokens]'
 ```
 
-tiktoken downloads the encoding on first use. To use exact counts offline,
-warm its cache before disconnecting. If the encoding is unavailable, Patchling
-uses the estimate for the rest of the process. The relevance filter always uses
-the estimate to keep its decisions consistent across Python and JavaScript.
+This enables `tiktoken` counts with `o200k_base` for generation diagnostics, CLI estimates and repair sizing. The encoding downloads on first use. If loading fails, Patchling falls back to an estimate for the rest of the process. The relevance filter and `build_environment` always estimate one token per four Unicode code points, rounded up.
 
-## Configuration
-
-### API Key and Base URL
-
-To use `patchling`, you need an API key from [nano-gpt.com/api](https://nano-gpt.com/api). Once you get your API key, you need to set up the following environment variables.
-
-#### Linux/MacOS
-```bash
-export PATCHLING_LLM_API_KEY='your-api-key'
-# Optional: override the default models
-export PATCHLING_MODEL='deepseek/deepseek-v4.1-flash-1017'  # For generating diffs (this is the default)
-export PATCHLING_SMARTAPPLY_MODEL='openai/gpt-5-mini'  # For applying diffs
-```
-
-#### Windows
-```cmd
-set PATCHLING_LLM_API_KEY=your-api-key
-rem Optional: For switching API providers
-set PATCHLING_LLM_BASE_URL=https://nano-gpt.com/api/v1/
-```
-
-The default base URL points to `nano-gpt.com`'s API. Supported models can be specified with:
-
-```bash
-patchling 'your prompt' --model $PATCHLING_MODEL
-```
-
----
-
-## You're Ready
-
-With Patchling installed, you can:
-
-1. **Make one-off changes** - Describe what you want, get a diff, apply it
-2. **Run agent loops** - Let Patchling work autonomously while you sleep
-
-Most users start with single commands, then graduate to agent loops once they see the power:
-
-```bash
-# Start with a single change
-patchling "Add input validation" --apply
-
-# Then scale to autonomous improvement
-while true; do patchling "Fix code quality issues" --apply; sleep 5; done
-```
-
-Real users have run overnight loops that expanded test coverage from 18 to 127 test cases, and security sprints that eliminated 8 SQL injection vulnerabilities and 12 XSS flaws automatically.
-
-**Next steps:**
-- [Quickstart Guide](quickstart.md) - Make your first change
-- [Agent Loops Guide](examples/automation.md) - Set up autonomous improvement
+Continue to the [quickstart](quickstart.md) for your first patch.

@@ -1,7 +1,15 @@
 {
   "promptVersion": 4,
   "maxOutputTokens": 1024,
-  "reasoningEffort": "low",
+  "reasoningEffort": "none",
+  "reasoningEffortByModel": {
+    "xiaomi/mimo-v2.6-flash": "none",
+    "xiaomi/mimo-v2.6-pro": "none",
+    "z-ai/glm-5.3-flash": "low",
+    "deepseek/deepseek-v4.1-flash-1017": "low",
+    "xiaomi/mimo-v2.6-flash:thinking": "low",
+    "custom": "low"
+  },
   "tokenEstimate": {
     "rule": "ceil(code_points/4)",
     "empty": 0,
@@ -123,6 +131,18 @@
         "note": "",
         "content": "\uFEFFhello",
         "sha256": "bba6d4a39a47d07caa82d84c6d11045f8faeacd76a541df88991170709b0aacc"
+      },
+      {
+        "prompt_version": "4",
+        "model": "xiaomi/mimo-v2.6-flash",
+        "max_output_tokens": "1024",
+        "effort_sent": "none",
+        "task": "edit",
+        "path": "src/\u00e9t\u00e9.py",
+        "mode": "full",
+        "note": "",
+        "content": "abc",
+        "sha256": "045fee29c7143bf7d635c965a8e7b5c052c6a276479e6c0da36a8134fa6d98e9"
       }
     ]
   },

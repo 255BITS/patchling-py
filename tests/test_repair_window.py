@@ -8,6 +8,22 @@ from patchling import core
 HEADER = "--- a/settings.ini\n+++ b/settings.ini\n"
 
 
+@pytest.mark.parametrize(("terminal", "marker", "expected"), [
+    ("\n", "", "\n"),
+    ("\r\n", "", "\r\n"),
+    ("", "", ""),
+    ("\n", "\\ No newline at end of file\n", ""),
+])
+def test_cli_respects_omitted_model_terminator(tmp_path, monkeypatch, terminal, marker, expected):
+    target = tmp_path / "settings.ini"
+    target.write_bytes(("old" + terminal).encode())
+    patch = HEADER + "@@ -1 +1 @@\n-old\n+new\n" + marker
+    monkeypatch.setattr(core, "call_llm_for_apply", lambda *args, **kwargs: "new")
+    options = SimpleNamespace(max_tokens=128, beep=False)
+    assert core.smart_apply_patch(tmp_path, patch, "", options).ok
+    assert target.read_bytes() == ("new" + expected).encode()
+
+
 def fuzzy(section):
     return f'@@ -3,2 +3,2 @@\n [{section}]\n-mode = "old"\n+mode = "new"'
 

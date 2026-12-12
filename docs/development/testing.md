@@ -1,83 +1,37 @@
-# Testing Philosophy & Practices
+# Testing Patchling
 
-> **Patchling everywhere:** this library also ships for browser and Node as [patchling](https://github.com/255BITS/patchling) — see it running live in [nanoodle.com](https://nanoodle.com), a no-server visual AI workflow editor built on it.
-
-## Core Testing Principles
-
-### **Attributes of a good test**
-- Zero cross-test contamination
-- Pure functions with no side effects
-- Deterministic results across runs
-
-## Key Test Categories
-
-### File Operations
-```python
-# tests/test_smartapply.py
-def test_smartapply_file_deletion():
-    """Verify clean removal without residual artifacts"""
-    # Tests deletion idempotency and missing file safety
-
-def test_smartapply_new_file_creation():
-    """Validate file initialization from diffs"""
-    # Ensures proper handling of /dev/null sources
-```
-
-### Complex Modifications
-```python
-def test_smartapply_complex_single_hunk(mocker):
-    """Test multi-line changes with context preservation"""
-    # Validates LLM mock integration and structural understanding
-
-**Example Mock Setup:**
-```python
-# Mock LLM response for predictable testing
-mocker.patch('patchling.patchling.call_llm_for_apply',
-    return_value="def new():\n    print('Updated')")
-
-# Verify transformation
-updated = smartapply(diff, original_files)
-assert "Updated" in updated["file.py"]
-```
-
-
-## Relevance filter
-
-`tests/test_relevance.py` mocks the LLM. It covers the shared 1024-token / `reasoning_effort=low` request, the length-prefixed cache key (mode, note, and the effort actually sent, including a legacy SDK that rejects the parameter), the leading-token parser (a quoted decision followed by a reason), non-string message content failed open, malformed answers counted as failed open, a cache read treated as a miss, cache write errors, transient retries, invalid UTF-8 after the 8192-byte probe, a truncated UTF-8 tail that keeps its valid prefix, ignored binaries excluded before decode, a preserved leading BOM, and the canonical skip list (`ignored`, including `*.min.mjs`). `tests/fixtures/parity/relevance.json` is a byte-identical copy of the JS fixture and is checked against the library functions, including its sha256. `tests/test_relevance_live.py` is skipped unless `LIVE_LLM=1`, in which case it reads `PATCHLING_LLM_API_KEY` and calls the configured endpoint. CI does not set `LIVE_LLM`, so it never makes that call. The benchmark in `bench/relevance/` uses the same gate. `tests/test_relevance_bench.py` checks that a single `generate_diff` failure is stored in the JSON report with the other pipeline's diff and applied files.
-
-## Running the Test Suite
+From a [development checkout](contributing.md), install the test extras and run the Python and MCP suites together.
 
 ```bash
-# Install development dependencies
-pip install -e .[test]
-
-# Run all tests with coverage
-pytest tests/ --cov=patchling --cov-report=term-missing
-
-# Target specific test cases
-pytest tests/test_smartapply.py -k "test_smartapply_file_modification"
+python -m pip install -e '.[test]' ./mcp-server
+python -m pytest -q tests/ mcp-server/tests/
 ```
 
-## Writing New Tests
+Tests use local fixtures, stub providers and loopback HTTP servers. The loopback tests need permission to bind local sockets. Leave `LIVE_LLM` unset to avoid paid inference. When explicitly enabled with `LIVE_LLM=1`, the relevance live test uses the configured endpoint and key.
 
-1. **Isolate Scenarios**: One logical case per test
-2. **Mock LLM Responses**: Use `@patch` for deterministic outcomes
-3. **Check Boundaries**: Empty files, invalid paths, encoding issues
+## Focused checks
 
-## Agent Loop Testing
-
-Agent loops run autonomously, making test reliability critical. Flaky tests or inconsistent behavior will compound across hundreds of iterations.
-
-**Testing for Loop Safety:**
-
-```python
-def test_operation_idempotency():
-    """Verify repeated execution produces consistent results"""
-    result1 = apply_operation(source_code)
-    result2 = apply_operation(result1)  # Second pass
-    assert result1 == result2  # Should be stable
+```bash
+python -m pytest -q tests/test_cli_review.py tests/test_cli_apply_outcomes.py
+python -m pytest -q tests/test_docs_examples.py tests/test_framework_tools.py
+python -m pytest -q tests/test_relevance.py tests/test_async_api.py
+python examples/usage_example.py
 ```
 
-**Why This Matters:** A test that passes sometimes but fails others becomes a major problem at 3 AM when your agent loop has run 47 iterations.
+Run the docs suite after changing a Python snippet. It exercises local edits, model response extraction and validation, including the examples that use async I/O. Run `mkdocs build --strict` with the docs extra installed to check internal links and navigation.
 
-**Pro tip:** Use agent loops to improve your test suite. See [Test Enhancement Recipes](../examples/automation.md#test-enhancement-recipes) for patterns that can expand coverage while you sleep.
+## Regressions across runtimes
+
+A useful patch regression includes the initial contents, exact patch, expected final map or failure, and a check that the input remained unchanged. Include line endings and the final newline. For a multi-file failure, test both `smartapply` and `smartapply_detailed`. Disk tests belong under pytest’s `tmp_path` fixture.
+
+The JavaScript and Python repositories compare deterministic results and intercepted repair calls. Their [shared relevance fixture](https://github.com/255BITS/patchling-py/blob/main/tests/fixtures/parity/relevance.json) covers model options, malformed responses, token estimates and cache keys. Update both copies together when changing the contract.
+
+## Dependency compatibility
+
+For a pinned [AI Agent Toolbox](https://github.com/255BITS/ai-agent-toolbox) check, use a separate environment.
+
+```bash
+python -m pip install -e '.[test]' 'ai-agent-toolbox==1.0.3'
+python -m pip check
+TOOLBOX_VERSION=1.0.3 python -m pytest -q tests/
+```

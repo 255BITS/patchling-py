@@ -21,12 +21,12 @@ nav:
   - API Reference: api.md
   - CLI Reference: cli.md
   - patchling-apply: patchling-apply.md
-  - Agent Loops: examples/automation.md
   - Core Concepts: concepts.md
   - Architecture: concepts/architecture.md
   - Examples:
       - Basic Usage: examples/basic.md
-      - Advanced Refactoring: examples/advanced.md
+      - Filtering and Token Budgets: examples/advanced.md
+      - Bounded Automation: examples/automation.md
   - Development:
       - Testing Practices: development/testing.md
       - Contributing Guide: development/contributing.md

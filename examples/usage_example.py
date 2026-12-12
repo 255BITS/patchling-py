@@ -1,29 +1,51 @@
 #!/usr/bin/env python3
-"""
-Example usage of GPTDiff API with generate_diff and smartapply.
-This example demonstrates how to transform a simple codebase using AI-generated diffs.
-"""
+"""Run a complete in-memory edit offline. Pass --live to use a provider."""
 
-from patchling import generate_diff, smartapply, build_environment
-import os
+import argparse
 
-# Set the GPTDiff API key
-os.environ['PATCHLING_LLM_API_KEY'] = 'your-api-key'
+from patchling import build_environment, generate_diff, parse_diff_per_file, resolve_api_key, smartapply
 
-# Original codebase represented as a dictionary
-files = {
-    "main.py": "def old_name():\n    print('Need renaming')\n"
-}
+FILES = {"settings.py": "TIMEOUT = 10\n", "README.md": "Timeout: 10 seconds\n"}
+GOAL = "Increase the timeout to 30 seconds in settings.py and README.md."
 
-# Generate a transformation diff to rename function from old_name to new_name and update its call sites
-diff_text = generate_diff(
-    environment=build_environment(files),
-    goal='Rename function to new_name(): and update its call sites accordingly',
-)
 
-# Apply the AI-generated diff with smartapply, ensuring safe modifications
-updated_files = smartapply(diff_text, files)
+def recorded_completion(**request):
+    """Match the chat completions format so the usual diff extraction runs."""
+    response = """```diff
+--- a/settings.py
++++ b/settings.py
+@@ -1 +1 @@
+-TIMEOUT = 10
++TIMEOUT = 30
+--- a/README.md
++++ b/README.md
+@@ -1 +1 @@
+-Timeout: 10 seconds
++Timeout: 30 seconds
+```"""
+    return {"choices": [{"message": {"content": response}, "finish_reason": "stop"}]}
 
-# Output the transformed codebase
-print("Transformed codebase:")
-print(updated_files.get("main.py", "File not found"))
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--live", action="store_true", help="Send the two example files to your configured model.")
+    args = parser.parse_args()
+    if args.live and not resolve_api_key():
+        parser.error("Set PATCHLING_LLM_API_KEY for --live, or omit --live for the offline example.")
+
+    diff = generate_diff(
+        build_environment(FILES), GOAL,
+        call_llm=None if args.live else recorded_completion,
+    )
+    print(diff)
+    if {path for path, _ in parse_diff_per_file(diff)} != FILES.keys():
+        raise SystemExit("Expected an edit to both example files and no other paths.")
+
+    candidate = smartapply(diff, FILES)
+    if candidate != {"settings.py": "TIMEOUT = 30\n", "README.md": "Timeout: 30 seconds\n"}:
+        raise SystemExit("The proposal did not make the requested changes exactly.")
+    print("Verified both edits in memory. No files written.")
+
+
+if __name__ == "__main__":
+    main()

@@ -188,19 +188,24 @@ def test_cli_progress_and_default_limit(monkeypatch, tmp_path, capsys, fake_tikt
     monkeypatch.setenv("PATCHLING_LLM_API_KEY", "test")
     args = ["patchling", "goal", "--call", "--nobeep", "--model", "model"]
     monkeypatch.setattr(sys, "argv", args + (["--verbose"] if verbose else []))
+    diff = "--- a/file.txt\n+++ b/file.txt\n@@ -1 +1 @@\n-before\n+after\n"
+    raw = RAW.replace("example diff\n", diff)
 
     def injected(**kwargs):
         seen.append(kwargs)
-        return answer()
+        response = answer()
+        response["choices"][0]["message"]["content"] = raw
+        return response
 
     monkeypatch.setattr(core, "call_llm", injected)
     assert core.main() == 0
+    assert (tmp_path / "diff.patch").read_bytes() == diff.encode()
     output = capsys.readouterr().out
     assert seen[0]["max_tokens"] == 30000
     assert re.search(r"Diff creation time: \d+s", output)
     assert "Swallowed reasoning > Reasoning" in output
     if verbose:
-        assert "Debug: Raw LLM Response\n---\n" + RAW + "\n---" in output
+        assert "Debug: Raw LLM Response\n---\n" + raw + "\n---" in output
         assert "\033[92mSYSTEM PROMPT\033[0m" in output
         assert "API Usage Details:" in output
     else:
@@ -264,3 +269,12 @@ def test_detailed_repair_records_incomplete_response_without_writing(endpoint, f
     assert result.results[0].status == "failed"
     assert reason in result.results[0].error
     assert len(seen) == 1
+
+
+def test_markdown_context_and_literal_carriage_return_in_generated_diff():
+    patch = "--- a/guide.md\n+++ b/guide.md\n@@ -1,4 +1,4 @@\n ```diff\n old\n ```\n-LF\n+CRLF\r\n"
+
+    def respond(**_kwargs):
+        return {"choices": [{"message": {"content": "```diff\n" + patch + "```"}}]}
+
+    assert generate_diff("", "change line endings", call_llm=respond) == patch

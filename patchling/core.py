@@ -14,6 +14,7 @@ import subprocess
 import hashlib
 import logging
 import re
+import tempfile
 import time
 import os
 import json
@@ -42,6 +43,8 @@ from .editblocks import is_parsed_edit_block, read_edit_blocks
 from .applydiff import (
     apply_edit_files,
     is_deletion_patch,
+    PatchError,
+    _check_file_operation,
     apply_diff,
     extract_diff_blocks,
     resolve_within,
@@ -897,7 +900,7 @@ def smartapply(
     Args:
         diff_text: Unified diff string compatible with git apply
         files: Dictionary of {file_path: content} to modify
-        model: LLM to use for conflict resolution (default: DEFAULT_MODEL, deepseek/deepseek-v4.1-flash-1017)
+        model: LLM to use for conflict resolution (default: DEFAULT_MODEL, xiaomi/mimo-v2.6-flash)
         api_key: Optional API key override
         timeout: Provider request timeout in seconds for each file
         concurrency: Maximum files processed at once (default 8)
@@ -975,7 +978,7 @@ def _run_smartapply(
     # Copy so a failure cannot hand back a half-mutated caller dict, and so
     # the input is left alone as the docstring promises.
     result = dict(files)
-    originals = {path: result.get(path) or "" for path, _patch in parsed_diffs}
+    originals = {path: result.get(path) for path, _patch in parsed_diffs}
     outcomes: dict[str, SmartApplyFileResult] = {}
     errors = []
     lock = Lock()
@@ -985,7 +988,7 @@ def _run_smartapply(
         if local is not None:
             return local
         updated = _model_repair(
-            path, original, patch, model, api_key=api_key, base_url=base_url,
+            path, original or "", patch, model, api_key=api_key, base_url=base_url,
             max_tokens=max_tokens, timeout=timeout,
         )
         return "llm", updated
@@ -995,7 +998,7 @@ def _run_smartapply(
         try:
             status, content = "clean", originals[path]
             for patch in sections:
-                step, content = apply_file(path, content or "", patch)
+                step, content = apply_file(path, content, patch)
                 if step in ("llm", "deleted") or status in ("clean", "deleted"):
                     status = step
             with lock:
@@ -1022,7 +1025,10 @@ def _validate_apply_concurrency(concurrency):
 
 
 def _smartapply_patches(diff_text):
-    parsed_diffs = _patch_groups(diff_text)
+    try:
+        parsed_diffs = _patch_groups(diff_text)
+    except PatchError as exc:
+        raise SmartApplyError(str(exc)) from exc
     if not parsed_diffs and read_edit_blocks(diff_text) is not None:
         raise SmartApplyError("incomplete or unlabelled edit block")
     logger.debug("%s\nSMARTAPPLY\n%s\n%s", "-" * 40, diff_text, "-" * 40)
@@ -1030,8 +1036,12 @@ def _smartapply_patches(diff_text):
 
 
 def _try_local_apply(path, original, patch):
-    if is_deletion_patch(patch):
-        return "deleted", None
+    try:
+        operation = _check_file_operation(original, patch)
+    except PatchError as exc:
+        raise SmartApplyError(f"{path}: {exc}") from exc
+    if operation is not None:
+        return operation
     clean = apply_patch_to_content(original, patch)
     if clean is not None:
         return "clean", clean
@@ -1056,14 +1066,14 @@ def _apply_locally(diff_text, files):
     result = dict(files)
     pending = []
     for path, sections in _smartapply_patches(diff_text):
-        original = result.get(path) or ""
+        original = result.get(path)
         for index, patch in enumerate(sections):
             local = _try_local_apply(path, original, patch)
             if local is None:
-                pending.append((path, original, sections[index:]))
+                pending.append((path, original or "", sections[index:]))
                 break
             status, content = local
-            original = content or ""
+            original = content
         else:
             _record_applied_file(result, path, status, content)
     return result, pending
@@ -1100,19 +1110,22 @@ async def asmartapply(
                 )
                 start_time = time.time()
                 response = await client.chat.completions.create(**request)
-                text = _strip_apply_reasoning(_apply_response(response, path, start_time), windowed)
+                text = _strip_apply_reasoning(
+                    _apply_response(response, path, start_time), preserve_whitespace=True,
+                )
                 return _clean_repair_reply(text, source, windowed)
 
             for index, patch in enumerate(sections):
                 # The first pending section already missed the local paths.
                 local = await asyncio.to_thread(_try_local_apply, path, original, patch) if index else None
                 if local is None:
+                    original = original or ""
                     updated = await arepair_with_windows(original, patch, repair, strip_bad_output)
                     content = await asyncio.to_thread(_validated_rewrite, path, original, patch, updated)
                     status = "llm"
                 else:
                     status, content = local
-                original = content or ""
+                original = content
             _record_applied_file(result, path, status, content)
 
         await _completion.run_concurrently(pending, rewrite, concurrency)
@@ -1122,26 +1135,25 @@ async def asmartapply(
 def parse_arguments():
     from . import __version__
 
-    parser = argparse.ArgumentParser(description='Generate and optionally apply git diffs using GPT-4.')
+    parser = argparse.ArgumentParser(description='Preview a prompt, generate a diff for review, or apply it to the project.')
     parser.add_argument('--version', action='version', version=f'%(prog)s {__version__}')
     parser.add_argument('prompt', type=str, help='Prompt that runs on the codebase.')
-    parser.add_argument('--apply', action='store_true', help='Attempt to apply the generated git diff. Uses smartapply if applying the patch fails.')
+    parser.add_argument('--apply', action='store_true', help='Generate a diff and apply it to disk. Takes precedence over --call.')
     parser.add_argument('--prepend', type=str, default=None, help='Prepend instructions from text, a local file, or an HTTP(S) URL')
 
     parser.add_argument('--nobeep', action='store_false', dest='beep', default=True, help='Disable completion notification beep')
-    # New flag --prompt that does not call the API but instead writes the full prompt to prompt.txt
     parser.add_argument('--call', action='store_true',
-                        help='Call the GPT-4 API. Writes the full prompt to prompt.txt if not specified.')
+                        help='Generate a diff and save it to a new diff.patch for review. Without --call or --apply, preview the prompt on the clipboard or in prompt.txt.')
     parser.add_argument('files', nargs='*', default=[], help='Specify additional files or directories to include.')
     parser.add_argument('--temperature', type=float, default=1.0, help='Temperature parameter for model creativity (0.0 to 2.0)')
     parser.add_argument(
         '--max_tokens', type=int, default=None,
         help='Maximum tokens for the LLM response. When omitted, diff generation uses 30000 and smartapply sizes the budget to the input so parallel applies do not reserve a flat 30000-token balance.',
     )
-    parser.add_argument('--model', type=str, default=None, help='Model to use for the API call.')
+    parser.add_argument('--model', type=str, default=None, help=f'Model for generating the diff (default: $PATCHLING_MODEL or {DEFAULT_MODEL}).')
     parser.add_argument(
         '--applymodel', type=str, default=None,
-        help='Model to use for applying the diff. Overrides PATCHLING_SMARTAPPLY_MODEL env var; if not set, defaults to "openai/gpt-4.1-mini".')
+        help=f'Model for applying the diff (default: $PATCHLING_SMARTAPPLY_MODEL or {DEFAULT_MODEL}).')
 
     parser.add_argument('--image', action='append', default=[], help='Path to an image file to include in the request. Can be provided multiple times.')
 
@@ -1200,19 +1212,26 @@ def colorize_warning_warning(message):
 def _model_repair(path, original, patch, model, *, force_model=False, **kwargs):
     def repair(source, diff, windowed):
         options = {**kwargs, "windowed": True} if windowed else kwargs
-        response = call_llm_for_apply_with_think_tool_available(path, source, diff, model, **options)
-        return _clean_repair_reply(response, source, windowed, force_model)
+        response = call_llm_for_apply_with_think_tool_available(
+            path, source, diff, model, preserve_whitespace=True, **options,
+        )
+        return _clean_repair_reply(response, source, windowed, force_model, diff)
 
     updated = repair_with_windows(original, patch, repair, strip_bad_output, force_model=force_model)
     return _validated_rewrite(path, original, patch, updated, force_model)
 
 
-def _clean_repair_reply(response, source, windowed, force_model=False):
+def _clean_repair_reply(response, source, windowed, force_model=False, patch=""):
     if windowed:
         return response
     cleaned = strip_bad_output(response, source)
-    if force_model and cleaned and not cleaned.endswith(("\r", "\n")):
-        cleaned += "\n"  # Preserve the CLI's whole-file output convention.
+    if (force_model and cleaned and not cleaned.endswith(("\r", "\n"))
+            and not patch.rstrip("\r\n").endswith("\n\\ No newline at end of file")):
+        # The CLI supplies an omitted terminator on a terminated file. Keep
+        # its original convention, including CRLF and an unterminated EOF.
+        ending = re.search(r"(?:\r\n|[\r\n])\Z", source or "\n")
+        if ending:
+            cleaned += ending[0]
     return cleaned
 
 
@@ -1233,6 +1252,7 @@ def _validated_rewrite(path, original, patch, updated, force_model=False):
 def call_llm_for_apply_with_think_tool_available(
     file_path, original_content, file_diff, model,
     api_key=None, base_url=None, extra_prompt=None, max_tokens=None, timeout=None, windowed=False,
+    *, preserve_whitespace=False,
 ):
     if max_tokens is None:
         max_tokens = sized_max_tokens(original_content, file_diff)
@@ -1242,19 +1262,19 @@ def call_llm_for_apply_with_think_tool_available(
         **({"timeout": timeout} if timeout is not None else {}),
         **({"windowed": True} if windowed else {}),
     )
-    return _strip_apply_reasoning(full_response, windowed)
+    return _strip_apply_reasoning(full_response, preserve_whitespace=windowed or preserve_whitespace)
 
 
-def _strip_apply_reasoning(full_response, windowed):
+def _strip_apply_reasoning(full_response, preserve_whitespace):
     parser = XMLParser("think")
     toolbox = create_think_toolbox()
-    full_response, reasoning = swallow_reasoning(full_response, preserve_whitespace=windowed)
+    raw = full_response
+    full_response, reasoning = swallow_reasoning(full_response, preserve_whitespace=preserve_whitespace)
     if reasoning and len(reasoning) > 0:
         log = diagnostic_logger(logger)
         log.log(logging.DEBUG if log is logger else logging.INFO, "Swallowed reasoning %s", reasoning)
     notool_response = ""
     events = parser.parse(full_response)
-    is_in_tool = False
     appended_content = ""
     for event in events:
         if event.mode == 'append':
@@ -1265,7 +1285,17 @@ def _strip_apply_reasoning(full_response, windowed):
             appended_content = ""
         toolbox.use(event)
 
-    if full_response.lstrip().startswith("<think>") and notool_response.startswith("\n"):
+    if preserve_whitespace:
+        # A provider can prepend several wrappers. The parsers leave the
+        # whitespace between them. Remove it and just one final separator.
+        wrapper = re.compile(r"(\s*)(?:<think>.*?</think>|>\s*Reasoning.*?Reasoned.*?seconds)", re.S)
+        pos = 0
+        while match := wrapper.match(raw, pos):
+            notool_response = notool_response.removeprefix(match[1])
+            pos = match.end()
+        if pos:
+            return re.sub(r"^(?:\r\n|[\r\n])", "", notool_response)
+    elif full_response.lstrip().startswith("<think>") and notool_response.startswith("\n"):
         # The newline separating </think> from the file content is a wrapping
         # artifact, not part of the file.
         notool_response = notool_response[1:]
@@ -1310,7 +1340,7 @@ def call_llm_for_apply(
         ...     file_diff='''@@ -1 +1 @@
         ...                  -def old()
         ...                  +def new()''',
-        ...     model='deepseek/deepseek-v4.1-flash-1017'
+        ...     model='xiaomi/mimo-v2.6-flash'
         ... )
         >>> print(updated)
         def new(): pass"""
@@ -1404,7 +1434,11 @@ def smart_apply_patch(project_dir, diff_text, user_prompt, args, original_files=
     """
     from pathlib import Path
     start_time = time.time()
-    parsed_diffs = _patch_groups(diff_text)
+    try:
+        parsed_diffs = _patch_groups(diff_text)
+    except PatchError as exc:
+        print(colorize_warning_warning(str(exc)))
+        return SmartApplyResult(error=str(exc))
     print("Found", len(parsed_diffs), "files in diff, processing smart apply concurrently:")
     green = "\033[92m"
     red = "\033[91m"
@@ -1429,37 +1463,32 @@ def smart_apply_patch(project_dir, diff_text, user_prompt, args, original_files=
             if VERBOSE:
                 print(f"Processing file: {file_path}")
             if is_parsed_edit_block(sections[0]):
-                apply_edit_files(project_dir, [(file_path, sections[0])])
+                apply_edit_files(project_dir, [(file_path, sections[0])], original_files=original_files)
                 with success_lock:
                     success_files.append(file_path)
                 return
-            if len(sections) == 1 and is_deletion_patch(sections[0]):
-                if full_path.exists():
-                    full_path.unlink()
-                    print(f"\033[1;32mDeleted file {file_path}.\033[0m")
-                    with success_lock:
-                        success_files.append(file_path)
-                else:
-                    print(colorize_warning_warning(f"File {file_path} not found - skipping deletion"))
-                    with success_lock:
-                        skipped_files.append(file_path)
+            # Compare the prompt snapshot with disk before requesting repairs
+            # and recheck before writing, including for creates and deletes.
+            def read_current():
+                try:
+                    return full_path.read_bytes().decode("utf-8")
+                except FileNotFoundError:
+                    return None
+
+            original_content = read_current()
+            if original_content is None and len(sections) == 1 and is_deletion_patch(sections[0]):
+                print(colorize_warning_warning(f"File {file_path} not found - skipping deletion"))
+                with success_lock:
+                    skipped_files.append(file_path)
                 return
 
-            original_content = ""
-            # The relevance filter narrows the prompt, not the original map.
             if original_files is not None and file_path in original_files:
                 mapped = original_files[file_path]
-                if isinstance(mapped, str):
-                    original_content = mapped
-                elif isinstance(mapped, (bytes, bytearray)):
-                    original_content = bytes(mapped).decode("utf-8", errors="replace")
-                else:
-                    original_content = str(mapped)
-            elif full_path.exists() and not is_deletion_patch(sections[0]):
-                # A failed read must not turn an existing file into a new file.
-                with full_path.open(newline='') as source:
-                    original_content = source.read()
-            elif not full_path.exists():
+                if isinstance(mapped, (bytes, bytearray)):
+                    mapped = bytes(mapped).decode("utf-8")
+                if original_content != mapped:
+                    raise SmartApplyError("File changed since the prompt was prepared")
+            if original_content is None:
                 print(f"File {file_path} does not exist, treating as new file")
 
             # The main CLI's --model only selects diff generation. The apply
@@ -1468,7 +1497,7 @@ def smart_apply_patch(project_dir, diff_text, user_prompt, args, original_files=
             if explicit_model:
                 model = explicit_model
             else:
-                model = (get_env("PATCHLING_SMARTAPPLY_MODEL") or "").strip() or 'openai/gpt-4.1-mini'
+                model = (get_env("PATCHLING_SMARTAPPLY_MODEL") or "").strip() or DEFAULT_MODEL
 
             smart_api_key = get_env("PATCHLING_SMARTAPPLY_API_KEY")
             if smart_api_key and smart_api_key.strip():
@@ -1486,19 +1515,22 @@ def smart_apply_patch(project_dir, diff_text, user_prompt, args, original_files=
             with cli_diagnostics(getattr(args, "verbose", False)):
                 updated_content = original_content
                 for file_diff in sections:
-                    if is_deletion_patch(file_diff):
-                        updated_content = None
+                    operation = _check_file_operation(updated_content, file_diff)
+                    if operation is not None:
+                        _, updated_content = operation
                     else:
                         updated_content = _model_repair(
                             file_path, updated_content or "", file_diff, model, force_model=True,
                             api_key=api_key, base_url=base_url,
                             extra_prompt=f"This changeset is from the following instructions:\n{user_prompt}",
                             max_tokens=args.max_tokens)
+            if read_current() != original_content:
+                raise SmartApplyError("File changed while applying the patch")
             if updated_content is None:
                 full_path.unlink(missing_ok=True)
-            else:
+            elif updated_content != original_content:
                 full_path.parent.mkdir(parents=True, exist_ok=True)
-                full_path.write_text(updated_content, newline='')
+                full_path.write_text(updated_content, encoding="utf-8", newline='')
             print(f"\033[1;32mSuccessful 'smartapply' update {file_path}.\033[0m")
             with success_lock:
                 success_files.append(file_path)
@@ -1610,6 +1642,19 @@ def _apply_relevance_filter(project_files, task, args):
     return narrowed
 
 
+def _save_review_diff(path: Path, diff_text: str) -> None:
+    """Publish the complete patch without replacing a concurrent writer's file."""
+    if not parse_diff_per_file(diff_text):
+        raise ValueError("the response contains no file patches")
+    staged = tempfile.NamedTemporaryFile(dir=path.parent, prefix=".patchling-", delete=False)
+    try:
+        with staged:
+            staged.write(diff_text.encode("utf-8"))
+        os.link(staged.name, path)
+    finally:
+        Path(staged.name).unlink(missing_ok=True)
+
+
 def main():
     global VERBOSE
     # Adding color support for Windows CMD
@@ -1619,13 +1664,12 @@ def main():
     args = parse_arguments()
     VERBOSE = args.verbose
 
-    # openai.api_base = "https://nano-gpt.com/api/v1/"
-    if len(sys.argv) < 2:
-        print("Usage: python script.py '<user_prompt>' [--apply]")
-        sys.exit(1)
-
-    user_prompt = sys.argv[1]
+    user_prompt = args.prompt
     project_dir = os.getcwd()
+    review_path = Path("diff.patch")
+    if args.call and not args.apply and os.path.lexists(review_path):
+        print(f"Refusing to overwrite {review_path}. Move it before generating a new patch.")
+        return 1
 
     try:
         encoded_images = load_images(args.image)
@@ -1759,18 +1803,17 @@ def main():
             )
 
     exit_status = 0
-    if(diff_text.strip() == ""):
+    if not diff_text.strip():
         print(f"\033[1;33mWarning: No valid diff data was generated. This could be due to an unclear prompt or an invalid LLM response.\033[0m")
         print("Suggested action: Refine your prompt or check the full response below for clues.")
         print("Full LLM response:\n---\n" + full_text + "\n---")
         if args.beep:
             print("\a")
-        return 1 if args.apply else 0
+        return 1
 
     elif args.apply:
         print("\nAttempting apply with the following diff:")
         print(color_code_diff(diff_text))
-        print("\033[94m**Attempting to apply patch using basic method...**\033[0m")
         original_map = {
             absolute_to_relative(file): content
             for file, content in original_project_files
@@ -1780,11 +1823,15 @@ def main():
         )
         if not outcome.ok:
             exit_status = 1
-        #apply_result = apply_diff(project_dir, diff_text)
-        #if apply_result:
-        #    print(f"\033[1;32mPatch applied successfully with basic apply.\033[0m")
-        #else:
-        #    print("\033[94m**Attempting smart apply with LLM...**\033[0m")
+    else:
+        try:
+            _save_review_diff(review_path, diff_text)
+        except (OSError, ValueError) as exc:
+            print(f"Could not save {review_path}: {exc}")
+            print(diff_text)
+            exit_status = 1
+        else:
+            print(f"Wrote {review_path} for review. No source files changed.")
 
     if args.beep:
         print("\a")

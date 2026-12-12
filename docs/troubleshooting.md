@@ -1,156 +1,34 @@
 # Troubleshooting
 
-> **Patchling everywhere:** this library also ships for browser and Node as [patchling](https://github.com/255BITS/patchling) — see it running live in [nanoodle.com](https://nanoodle.com), a no-server visual AI workflow editor built on it.
+## No patch appeared
 
-## Common Issues and Solutions
+A command without `--call` or `--apply` previews the prompt. Check the terminal for the clipboard or `prompt.txt` destination. In a current source checkout, `--call` creates a new `diff.patch`. An older release can behave differently. Run `patchling --version` and check [installation](installation.md).
 
-### Issue 1: API Key Not Found
-**Description:**
-You receive an error message indicating that the PATCHLING_LLM_API_KEY environment variable is required.
+If `diff.patch` exists, move it before generating another patch. The CLI checks for an existing file before contacting the model. A save failure after generation prints the proposed diff and returns a failure status. Use a directory where you can create and link files.
 
-**Solution:**
-- Ensure that you have set the PATCHLING_LLM_API_KEY environment variable correctly. For Linux/MacOS, you can set it using:
-    ```bash
-    export PATCHLING_LLM_API_KEY='your-api-key'
-    ```
-- For Windows, use:
-    ```cmd
-    set PATCHLING_LLM_API_KEY=your-api-key
-    ```
-- Verify that the API key is correctly set by running `echo $PATCHLING_LLM_API_KEY` on Linux/MacOS or `echo %PATCHLING_LLM_API_KEY%` on Windows.
+The library extracts fenced `diff` blocks. A provider may return only prose or an empty block. Confirm `parse_diff_per_file(diff)` has the expected targets. Never apply a partial response after `IncompleteCompletionError`.
 
-### Issue 2: Unable to Apply Generated Diff
-**Description:**
-The `patchling` command generates a diff, but applying the patch using `git apply` fails.
+## A model call failed
 
-**Solution:**
-1. First, make sure that the generated diff is valid by saving it to a file and checking it manually:
-    ```bash
-    patchling "your prompt" --call > diff.patch
-    git apply --check diff.patch
-    ```
-2. If `git apply` fails, try using the `smartapply` feature:
-    ```bash
-    patchling "your prompt" --apply
-    ```
-    This uses an AI-powered conflict resolution to handle issues with applying the diff.
+- Check that a key is available without printing the key itself. Run `python -c "from patchling import resolve_api_key; print(bool(resolve_api_key()))"`.
+- Confirm the model ID belongs to the configured endpoint. CLI repair, filtering and generation have [independent settings](installation.md#configuration).
+- Use a smaller input or adjust the output limit on truncation. For HTTP 429, reduce concurrency or retry later. Inspect usage before repeating requests.
+- Check `result.failed_open` after relevance filtering. A provider failure can increase the size of the next request because the file is retained.
 
-### Issue 3: Patchling Ignores a File
-**Description:**
-A file that you want to be processed by `patchling` is being ignored.
+## A file is missing from the prompt
 
-**Solution:**
-1. Ensure that the file is not listed in your `.gitignore` or `.gptignore` file. Files listed in these ignore files are excluded from being processed by `patchling`.
-2. If you need to include an ignored file, manually specify it in the `patchling` command:
-    ```bash
-    patchling "your prompt" yourfile.py
-    ```
+Check the preview and the current directory. Directory scans use built-in exclusions plus patterns from `.gitignore` and `.gptignore`. A named file bypasses those scan rules. If filtering is enabled, inspect `--filter-decisions` for generated-file exclusions and oversized or binary inputs. Convert text to UTF-8 before patching.
 
-### Issue 4: Large Token Usage Warning
-**Description:**
-When running `patchling`, you get a warning that the request is large and a confirmation prompt appears.
+## Git rejected the proposal
 
-**Solution:**
-1. If you are sure that you want to send a large request, type `y` when prompted.
-2. To bypass this warning in the future, you can add the `--nowarn` flag to your command:
-    ```bash
-    patchling "your prompt" --apply --nowarn
-    ```
+Read the hunk against the latest source. A stale line number differs from a stale deletion or a new file that already exists. For clean local checks, try `git apply --check diff.patch`. Use [`smartapply_detailed`](api.md#smartapply_detailed) to inspect per-path results in memory. Repair can contact the provider.
 
-### Issue 5: Patch Does Not Produce Expected Changes
-**Description:**
-The changes made by the generated patch do not match what you expected from your prompt.
+A rejected deletion should be checked against the **entire** current file. For conflicting creates, compare existing and proposed contents before deciding whether to make a normal update. If the file changed during model processing, prepare a new patch against the latest snapshot.
 
-**Solution:**
-1. Review your prompt for clarity and make sure it unambiguously describes the changes you want.
-2. Use the `--call` option first to preview the generated diff without applying it:
-    ```bash
-    patchling "your prompt" --call
-    ```
-3. If the generated diff is still not as expected, try refining your prompt or using a lower `--temperature` value for a more deterministic output:
-    ```bash
-    patchling "your prompt" --temperature 0.3 --call
-    ```
+## An apply failed partway through
 
-### Issue 6: UnicodeDecodeError When Reading Files
-**Description:**
-You encounter `UnicodeDecodeError` while reading some files.
+Stop retries. Inspect `git status --short`, `git diff` and any new files. Successful paths may already have changed. Rebuild the failing patch against the current state and run focused checks. [Exit status and recovery](patchling-apply.md#exit-status-and-recovery) covers both CLI commands.
 
-**Solution:**
-1. `patchling` currently supports only text files encoded in UTF-8. Make sure that all files you want to process are UTF-8 encoded.
-2. Binary files are skipped automatically. To handle non-UTF-8 text files, you need to convert them to UTF-8 before processing.
+## The edit applied but the task still fails
 
-### Issue 7: Model Not Responding as Expected
-**Description:**
-The model seems to be generating incorrect or irrelevant diffs.
-
-**Solution:**
-1. Check that you're using the appropriate model for your task. The default model can be changed by setting the `PATCHLING_MODEL` environment variable.
-2. Try adjusting the `--temperature` parameter for more deterministic output:
-    ```bash
-    patchling "your prompt" --temperature 0.3
-    ```
-3. Ensure your API key has access to the specified model.
-
----
-
-## Agent Loop Issues
-
-> **Want to run agent loops like a pro?** See our [Agent Loops guide](examples/automation.md) for battle-tested patterns that achieved 18→127 test coverage and eliminated all SQL injection/XSS vulnerabilities overnight.
-
-### Issue 8: Agent Loop Making No Progress
-**Description:**
-Your agent loop keeps running but isn't making meaningful changes, or the same changes keep being suggested and reverted.
-
-**Solution:**
-1. Check if your prompt is too vague. Be specific about what "done" looks like:
-    ```bash
-    # Too vague - may loop forever
-    while true; do patchling "Improve the code" --apply; sleep 5; done
-
-    # Better - has a clear completion state
-    while true; do patchling "Add error handling to functions that don't have try/except blocks" --apply; sleep 5; done
-    ```
-2. Add a git commit check to detect when no changes are being made:
-    ```bash
-    while true; do
-      patchling "Add missing docstrings" --apply
-      if git diff --quiet; then
-        echo "No more changes needed - exiting"
-        break
-      fi
-      sleep 5
-    done
-    ```
-
-### Issue 9: High API Costs During Agent Loops
-**Description:**
-Running agent loops is consuming more API credits than expected.
-
-**Solution:**
-1. Add longer sleep intervals between iterations:
-    ```bash
-    while true; do patchling "Fix linting errors" --apply; sleep 60; done
-    ```
-2. Use a faster, cheaper model for iterative improvements:
-    ```bash
-    export PATCHLING_MODEL='gemini-2.5-flash-lite'
-    ```
-3. Target specific directories to reduce context size:
-    ```bash
-    while true; do patchling "Add tests" src/utils/ --apply; sleep 30; done
-    ```
-
-### Issue 10: Rate Limiting During Agent Loops
-**Description:**
-You receive rate limit errors when running agent loops, especially with fast iteration cycles.
-
-**Solution:**
-1. Increase the sleep interval between iterations (30-60 seconds is usually sufficient)
-2. If you hit rate limits, the loop will naturally pause. Consider adding retry logic:
-    ```bash
-    while true; do
-      patchling "Refactor complex functions" --apply || sleep 120
-      sleep 30
-    done
-    ```
+Check the actual candidate against a concrete acceptance criterion. Verify path names, deletions and unrelated files as well as the intended changes. For repeated attempts, set a round limit and pass focused diagnostics to the next round. See [bounded automation](examples/automation.md).

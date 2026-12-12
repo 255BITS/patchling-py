@@ -1,77 +1,47 @@
----
-title: patchling-apply
----
+# Apply an existing patch
 
-# patchling-apply Command-Line Tool
+Use `patchling-apply` (legacy name `gptpatch`) to apply a proposal you already reviewed. This command can change files immediately. It does not ask the generation model for a new diff.
 
-> **Patchling everywhere:** this library also ships for browser and Node as [patchling](https://github.com/255BITS/patchling) — see it running live in [nanoodle.com](https://nanoodle.com), a no-server visual AI workflow editor built on it.
+## Pick the application method
 
-`patchling-apply` is a companion tool to [Patchling](https://github.com/255BITS/patchling-py) that applies unified diffs directly to your project using Patchling’s patch logic.
+| Method | Network behavior | Write behavior |
+| --- | --- | --- |
+| `git apply --check diff.patch` | Local | Checks Git compatibility without writing |
+| `git apply diff.patch` | Local | Applies the reviewed Git patch |
+| `patchling.apply_diff(directory, diff)` in Python | Local | Validates local matches, then writes changes |
+| `patchling-apply --dumb diff.patch` | Tries the local Python matcher first. May contact the repair model if it returns false, including on no change | Can write to disk through either path |
+| `patchling-apply diff.patch` | Uses the CLI model path for ordinary unified edits. Deletions and SEARCH/REPLACE run locally | Writes successful paths independently |
 
-## Overview
-
-`patchling-apply` accepts diffs either directly via a command-line argument or from a file. It first attempts to apply the diff using standard patch logic. If that fails, it falls back to a smart apply mechanism that leverages AI-powered conflict resolution.
+`--dumb` can still use the network. For strictly local application use `git apply` or [`apply_diff`](api.md#working-on-disk). Review any repaired result because it can differ from a literal translation of the patch.
 
 ## Usage
 
-### Apply Diff from Command Line
+Provide a UTF-8 patch file or pass the patch text with `--diff`. The patch file path is interpreted relative to your shell’s working directory. `--project-dir` sets the root where edits are made.
 
 ```bash
-patchling-apply --diff "<diff text>"
+patchling-apply diff.patch --project-dir ./checkout --dumb
 ```
 
-### Apply Diff from a File
+| Option | Behavior |
+| --- | --- |
+| `--model ID` | Override `PATCHLING_SMARTAPPLY_MODEL`. Default `xiaomi/mimo-v2.6-flash` |
+| `--project-dir DIR` | Target directory, default current directory |
+| `--max_tokens N` | Limit each model response. Otherwise sized from the input |
+| `--verbose` | Include the diff and additional diagnostics |
+| `--nobeep` | Disable completion alerts |
+| `--version` | Print the installed version and exit |
 
-```bash
-patchling-apply path/to/diff.patch
-```
-
-## Options
-
-- **--project-dir**: Specify the target directory for applying the diff (default: current directory)
-- **--model**: (Optional) Starting in 0.9.5, selects the model used to apply the diff. This overrides `PATCHLING_SMARTAPPLY_MODEL`. The default is `openai/gpt-4.1-mini`.
-- **--max_tokens**: (Optional) Maximum tokens to use for LLM responses
-- **--nobeep**: Disable the completion beep notification
-- **--dumb**: Attempt to apply the diff using standard patch logic (like git apply) before falling back to smart apply
-
-## Workflow
-
-By default, patchling-apply uses an AI-powered smart apply mechanism to apply the diff directly. If the `--dumb` flag is specified, it first attempts to apply the diff using standard patch logic (similar to git apply). If that fails, it falls back to the smart apply mechanism with AI-powered conflict resolution.
+See [configuration](installation.md#configuration) for repair credentials and base URL.
 
 ## Exit status and recovery
 
-Starting in 0.9.5, the command exits with status `0` when every file succeeds. Deleting a file
-that is already absent is a successful no-op. An empty or invalid diff, an
-unsafe path, a model refusal or empty response, and a filesystem failure
-produce status `1`.
+Successful application exits `0`. Deleting a missing path succeeds as a no-op. An empty or invalid patch, a refused edit, an unsafe target or a failed write produces a nonzero exit. The apply summary reports per-file failures. Check for stale input, incomplete deletion hunks and explicit creates that would replace an existing file.
 
-Files are applied independently. If one file fails, successful writes or
-deletions to other files may remain; they are not rolled back. The failure
-summary lists each failed file and its reason. Inspect the project before
-retrying, and make automation check the exit status before continuing.
-The same failure status applies to `patchling "…" --apply` and the legacy
-`gptdiff` / `gptpatch` command aliases. The in-memory library `smartapply`
-retains its existing return and exception behavior.
-
-## Agent Loop Integration
-
-`patchling-apply` is what makes Patchling agent loops production-ready. When running continuous improvement loops:
+After a failed apply, inspect the worktree before retrying. Successful changes to other paths can remain. A new run may encounter text that has already changed.
 
 ```bash
-while true; do
-  patchling "improve code quality" --apply || exit 1
-done
+git status --short
+git diff
 ```
 
-The `--apply` flag uses patchling-apply internally. Each iteration may encounter:
-
-- **Code drift** - Files changed since the diff was generated
-- **Merge conflicts** - Overlapping changes from previous iterations
-- **Partial matches** - Context lines that shifted
-
-Successful iterations can continue automatically. A nonzero exit status requires
-the loop to stop or explicitly handle the reported failure before continuing.
-
-For production-ready loop patterns and real metrics (18→127 tests, 8 SQL injections→0), see the [Agent Loops Guide](examples/automation.md).
-
-For further details about Patchling and its companion tools, please refer to the [Patchling Documentation](https://gptdiff.255labs.xyz/).
+Read untracked files separately. Fix the failing sections against the current state, then rerun relevant tests. See [troubleshooting](troubleshooting.md).

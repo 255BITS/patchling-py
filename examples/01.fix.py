@@ -1,74 +1,45 @@
 #!/usr/bin/env python3
+"""Run a check once and optionally ask for a proposed fix. Never apply model output."""
 
-# This allows you to run any arbitrary command repeatedly until it passes.
-# You can run a test suite or a compilation step, asking the AI to fix it the errors. When the process completes successfully then the loop will stop.
-import sys
+import argparse
+from pathlib import Path
 import subprocess
-import os
-from patchling.core import load_project_files, build_environment, smartapply, save_files, generate_diff
+import sys
 
-def run_command(command):
-    """
-    Runs the given command (list of strings) and returns the CompletedProcess.
-    """
-    try:
-        # Run the command, capturing both stdout and stderr.
-        result = subprocess.run(command, capture_output=True, text=True)
-        return result
-    except Exception as e:
-        print(f"Error running command {command}: {e}")
-        sys.exit(1)
+from patchling import build_environment, generate_diff, parse_diff_per_file, resolve_api_key
+
 
 def main():
-    # Ensure the user provided a command.
-    if len(sys.argv) < 2:
-        print("Usage: python3 gpt-autobuild.py <command> [args...]")
-        sys.exit(1)
-    
-    # The command (and any additional arguments) passed on the command line.
-    command = sys.argv[1:]
-    
-    iteration = 1
-    while True:
-        print(f"\n--- Iteration {iteration} ---")
-        
-        # Load project files from the current directory.
-        original_files = dict(load_project_files(".", "."))
-        
-        # Run the user-specified command.
-        result = run_command(command)
-        
-        # Combine stdout and stderr as the build log.
-        build_log = result.stdout + "\n" + result.stderr
-        
-        # Save the build log in the files dictionary so GPT can see it.
-        original_files["build command"] = " ".join(command)
-        original_files["build.log"] = build_log
-        
-        # Check if the build (or test) command succeeded.
-        print('build', result)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--file", type=Path, action="append", default=[], help="Project file to send (repeatable).")
+    parser.add_argument("--live", action="store_true", help="On failure, send the selected files and log tail.")
+    parser.add_argument("command", nargs=argparse.REMAINDER, help="Check to run after --")
+    args = parser.parse_args()
+    command = args.command[1:] if args.command[:1] == ["--"] else args.command
+    if not command:
+        parser.error("provide a check, e.g. -- python -m pytest -q")
+    if args.live and not args.file:
+        parser.error("choose the files to share with --file")
+    if any(not path.resolve().is_relative_to(Path.cwd()) or not path.is_file() for path in args.file):
+        parser.error("choose existing files inside the current project")
 
-        if result.returncode == 0:
-            print("Build succeeded!")
-            break
-        else:
-            print("Build failed. Generating diff to fix errors...")
-        
-        # Build the environment for GPT-based diff generation.
-        env = build_environment(original_files)
-        
-        # Use GPT to generate a diff that “fixes the build while preserving all functionality.”
-        diff = generate_diff(env, "Fix the build while preserving all functionality")
-        
-        # Apply the diff to the original files.
-        updated_files = smartapply(diff, {k: v for k, v in original_files.items() if k != "build.log"})
-        
-        # Save the updated files back to the project.
-        # (This function should overwrite the existing files with the new content.)
-        save_files(updated_files, ".")
-        
-        print("Applied fixes. Re-running build...")
-        iteration += 1
+    result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+    print(result.stdout, file=sys.stderr, end="")
+    if result.returncode == 0 or not args.live:
+        return result.returncode
+    if not resolve_api_key():
+        parser.error("set PATCHLING_LLM_API_KEY for --live")
+
+    files = {p.resolve().relative_to(Path.cwd()).as_posix(): p.read_bytes().decode() for p in args.file}
+    goal = "Fix the failing check. Edit only the supplied files.\n\nCheck output:\n" + result.stdout[-4000:]
+    diff = generate_diff(build_environment(files), goal)
+    targets = {path for path, _ in parse_diff_per_file(diff)}
+    if not targets or not targets.issubset(files):
+        raise SystemExit("Expected a patch limited to the selected files.")
+    sys.stdout.buffer.write(diff.encode("utf-8"))
+    # A proposal is not a passing check. Keep the failing status for automation.
+    return result.returncode
+
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

@@ -7,6 +7,7 @@ Contains the function to apply unified git diffs to files on disk.
 from __future__ import annotations
 
 from pathlib import Path
+import codecs
 import difflib
 import logging
 import re
@@ -19,6 +20,8 @@ from .editblocks import apply_edit_blocks, is_parsed_edit_block, read_edit_block
 # str.splitlines() also splits on vertical tab and unicode separators, which
 # would diverge from that reference.
 _LINE_BREAK = re.compile(r"\r\n|\r|\n")
+_GIT_INDEX = re.compile(r"^index [0-9a-f]+\.\.[0-9a-f]+(?: [0-7]+)?$", re.M)
+_DELETE_HEADER = re.compile(r"\+{2,3}[ \t]+/dev/null(?:\t.*| *)")
 
 
 def _split_lines(text):
@@ -31,7 +34,11 @@ def _split_lines(text):
 
 def _literal_cr(patch):
     # LF-framed Git patches carry literal CR bytes in their body rows.
-    return "\r" in patch and re.search(r"^(?:diff --git |--- |@@)[^\r\n]*\n", patch, re.M) is not None
+    # Even without CR in the patch, an indexed insertion can add an LF
+    # between two CRLF lines. Do not inherit an adjacent CR in that case.
+    return ("\r" in patch or _GIT_INDEX.search(patch) is not None) and re.search(
+        r"^(?:diff --git |--- |@@)[^\r\n]*\n", patch, re.M
+    ) is not None
 
 
 def _content_lines(text, literal_cr):
@@ -68,14 +75,18 @@ def extract_diff_blocks(text: str | None) -> list[str]:
         # the closing fence. An empty block is an empty string, not a newline.
         blocks.append("\n".join(current) + "\n" if current else "")
 
-    for line in _LINE_BREAK.split(text):
+    # Keep CR bytes in Git payload lines when the patch itself uses LF.
+    lines = text.split("\n") if _literal_cr(text) else _LINE_BREAK.split(text)
+    for line in lines:
         stripped = line.strip()
         if not in_block:
             if stripped.startswith("```") and stripped[3:].strip() == "diff":
                 in_block = True
+                indent = line[:line.index("```")]
                 current = []
             continue
-        if stripped.startswith("```"):
+        # A space-prefixed Markdown fence inside a hunk is source context.
+        if line.rstrip() in ("```", indent + "```"):
             flush()
             in_block = False
             current = []
@@ -128,35 +139,102 @@ def resolve_within(root: str | Path, rel_path: str | Path) -> Path:
     return joined
 
 
-def _repeated_sections(patch):
+def _single_file_sections(patch):
     if not re.match(r"^(?:diff --git |---?\s|a/|\*\*\* Begin Patch)", patch):
-        return None
+        return [patch]
     groups = _patch_groups(patch)
-    return groups[0][1] if len(groups) == 1 and len(groups[0][1]) > 1 else None
+    if len(groups) > 1:
+        raise PatchError("Expected a single-file patch")
+    return groups[0][1] if groups else [patch]
 
 
 def is_deletion_patch(patch: str) -> bool:
-    sections = _repeated_sections(patch)
-    return _deletion_section(sections[-1] if sections else patch)
+    return _file_operation(_single_file_sections(patch)[-1]) == "delete"
 
 
-def _deletion_section(patch):
+def _file_operation(patch):
+    """Recognize explicit creation and deletion only in the section preamble."""
     if is_parsed_edit_block(patch):
-        return False
+        return None
+    create = False
     for line in _split_lines(patch):
         if line.startswith("@@"):
             break
-        if re.fullmatch(r"\+{2,3}[ \t]+/dev/null(?:\t.*| *)", line):
-            return True
-    return False
+        if _DELETE_HEADER.fullmatch(line):
+            return "delete"
+        if re.fullmatch(r"-{2,3}[ \t]+/dev/null(?:\t.*| *)|new file mode [0-7]+", line):
+            create = True
+    return "create" if create else None
 
 
-def apply_edit_files(project_dir, file_patches) -> bool:
+class PatchError(ValueError):
+    """A patch has conflicting paths or would discard unrelated content."""
+
+
+def _deletion_matches(original, patch, exact_positions):
+    lines = _content_lines(patch, _literal_cr(patch))
+    start = next((i for i, line in enumerate(lines) if line.startswith("@@")), None)
+    if start is None:
+        # Metadata-only Git deletes describe an empty file. Standalone
+        # /dev/null headers (including Delete File directives) are explicit.
+        if re.search(r"^deleted file mode ", patch, re.M):
+            return original == ""
+        header = next(i for i, line in enumerate(lines) if _DELETE_HEADER.fullmatch(line))
+        return not any(line.strip() for line in lines[header + 1:])
+    if _apply_unified(original, patch, exact_positions=exact_positions) != "":
+        return False
+    if not _GIT_INDEX.search(patch):
+        return True
+    # A real Git deletion also specifies the bytes of each terminator.
+    # The general applier accepts a model's LF in place of local CRLF.
+    removed = []
+    for i in range(start, len(lines)):
+        line = lines[i]
+        if line.startswith("@@"):
+            continue
+        if line.startswith("-"):
+            removed.append(line[1:] + "\n")
+        elif line == "\\ No newline at end of file" and removed and i == len(lines) - 1:
+            removed[-1] = removed[-1][:-1]
+        else:
+            return False
+    return "".join(removed) == original
+
+
+def _check_file_operation(original, patch, *, exact_positions=False):
+    """Return a completed deletion or replay, or None to continue applying."""
+    operation = _file_operation(patch)
+    if operation == "delete":
+        # Replaying a deletion of a missing file is harmless. If the diff
+        # describes the old contents, it must account for the entire file.
+        if original is not None and not _deletion_matches(original, patch, exact_positions):
+            raise PatchError("Deletion does not match the complete file")
+        return "deleted", None
+    if operation == "create" and original:
+        # Never try to resolve a creation collision with fuzzy matching or a
+        # model. The only safe replay on a populated file is the same text.
+        if _apply_unified("", patch, exact_positions=exact_positions) != original:
+            raise PatchError("Cannot create a file over different existing content")
+        return "clean", original
+    return None
+
+
+def apply_edit_files(project_dir, file_patches, *, original_files=None) -> bool:
     """Validate all SEARCH targets before writing. A failed --dumb attempt can be retried."""
     writes = []
     for path, patch in file_patches:
         target = resolve_within(project_dir, path)
         original = target.read_bytes() if target.exists() else None
+        if original_files is not None and path in original_files:
+            expected = original_files[path]
+            if isinstance(expected, str):
+                expected = expected.encode("utf-8")
+            # SEARCH can still identify its target after an unrelated edit.
+            # A whole-file replacement has no context to protect local work.
+            if original != expected and any(
+                edit.search is None for edit in read_edit_blocks(patch) or []
+            ):
+                raise PatchError("File changed since the prompt was prepared")
         updated = apply_patch_to_content((original or b"").decode("utf-8"), patch)
         if updated is None:
             raise ValueError(f"SEARCH did not identify a unique target in {path}")
@@ -183,7 +261,11 @@ def apply_diff(project_dir: str | Path, diff_text: str) -> bool:
     log = diagnostic_logger(logging.getLogger(__name__))
 
     # Parse the diff into per-file patches.
-    file_patches = _patch_groups(diff_text)
+    try:
+        file_patches = _patch_groups(diff_text)
+    except PatchError as exc:
+        log.info("%s", exc)
+        return False
     if not file_patches:
         log.info("No file patches found in diff.")
         return False
@@ -208,19 +290,26 @@ def apply_diff(project_dir: str | Path, diff_text: str) -> bool:
     writes = []
     for path, sections in file_patches:
         target = Path(project_dir) / path
-        original = target.read_bytes() if target.exists() else None
+        try:
+            original = target.read_bytes().decode("utf-8") if target.exists() else None
+        except UnicodeDecodeError:
+            log.info("Expected UTF-8 text in %s", path)
+            return False
         updated = original
         for patch in sections:
-            if _deletion_section(patch):
-                updated = None
+            try:
+                operation = _check_file_operation(updated, patch, exact_positions=True)
+            except PatchError as exc:
+                log.info("%s: %s", path, exc)
+                return False
+            if operation is not None:
+                _, updated = operation
             else:
-                text = (updated or b"").decode("utf-8")
-                result = _apply_unified(text, patch, exact_positions=True)
-                if result is None:
+                updated = _apply_unified(updated or "", patch, exact_positions=True)
+                if updated is None:
                     return False
-                updated = result.encode("utf-8")
         if updated != original:
-            writes.append((target, updated))
+            writes.append((target, None if updated is None else updated.encode("utf-8")))
 
     for target, updated in writes:
         if updated is None:
@@ -237,7 +326,7 @@ def parse_diff_per_file(diff_text: str) -> list[tuple[str, str]]:
     Splits a multi-file diff into per-file entries for processing. Handles:
     - File creations (--- /dev/null)
     - File deletions (+++ /dev/null)
-    - Standard modifications
+    - Standard modifications and Add, Update and Delete File envelopes
 
     Args:
         diff_text: Unified diff string as generated by `git diff`
@@ -247,9 +336,9 @@ def parse_diff_per_file(diff_text: str) -> list[tuple[str, str]]:
         - file_path: Relative path to modified file
         - patch: Full diff fragment for this file
 
-    Note:
-        Uses 'b/' prefix detection from git diffs to determine target paths
-        This doesn't work all the time and needs to be revised with stronger models
+    Raises:
+        ValueError: Git names conflict, a quoted name cannot be decoded, or
+            the diff requests an unsupported binary patch, rename or copy.
 
     Diffs wrapped in one or more ```diff code fences are extracted first,
     including when those fences are surrounded by prose. Text with no ```diff
@@ -274,6 +363,130 @@ def _group_sections(diffs):
     return list(groups.items())
 
 
+def _git_name(raw):
+    """Decode Git's C-quoted UTF-8 paths without interpreting Python escapes."""
+    if not raw or "\0" in raw:
+        raise PatchError("Empty or invalid Git path")
+    if not raw.startswith('"'):
+        return raw
+    if not re.fullmatch(r'"(?:[^"\\]|\\(?:[abtnvfr"\\]|[0-3][0-7]{2}))*"', raw):
+        raise PatchError("Invalid quoted Git path")
+    try:
+        name = codecs.escape_decode(raw[1:-1].encode("utf-8"))[0].decode("utf-8")
+    except UnicodeError as exc:
+        raise PatchError("Git path must be valid UTF-8") from exc
+    if not name or "\0" in name or name == "/dev/null":
+        raise PatchError("Empty or invalid Git path")
+    return name
+
+
+def _git_target(line):
+    """Return the common target. A space need not delimit a Git filename."""
+    if not line.startswith("diff --git ") and not (line.startswith("a/") and " b/" in line):
+        return None
+    names = line.removeprefix("diff --git ")
+    # For supported edits Git spells the same path twice, with either
+    # equal-length prefixes or none. Split in the middle so a
+    # directory name containing " b/" is never mistaken for the separator.
+    middle = len(names) // 2
+    if len(names) % 2 and names[middle] == " ":
+        pair = names[:middle], names[middle + 1:]
+    else:
+        pair = names.split()
+    if len(pair) == 2:
+        old, new = map(_git_name, pair)
+        # Also handle Git's diff.mnemonicPrefix, --no-index and -R forms.
+        prefixes = {"ab", "ba", "iw", "wi", "ci", "ic", "cw", "wc", "12", "21"}
+        if (old[1:2] == new[1:2] == "/" and old[0] + new[0] in prefixes
+                and old[2:] == new[2:] and old[2:]):
+            return old[2:], old, new
+        if old == new and old:
+            return old, old, new
+    raise PatchError("Conflicting Git paths or unsupported file rename")
+
+
+def _unified_target(src, dest, git):
+    def decode(match):
+        raw = match[1] if git or match[2] else match[1].rstrip()
+        return _git_name(raw)
+
+    old, new = decode(src), decode(dest)
+    if old == new == "/dev/null":
+        raise PatchError("Expected a file path in unified diff headers")
+    names = [name for name in (old, new) if name != "/dev/null"]
+    if git is not None:
+        target, before, after = git
+        for name, expected in ((old, before), (new, after)):
+            if name not in (expected, target, "/dev/null", "a/" + target, "b/" + target):
+                raise PatchError("Conflicting Git and unified diff paths")
+        return target
+    if (old.startswith(("a/", "b/")) and new.startswith(("a/", "b/"))
+            and old[2:] != new[2:]):
+        raise PatchError("Conflicting unified diff paths")
+    target = re.sub("^[ab]/", "", names[-1])
+    if not target:
+        raise PatchError("Missing unified diff path")
+    return target
+
+
+def _envelope_groups(lines):
+    """Translate directives to per-file sections before any apply can start."""
+    diffs = []
+    inside = False
+    operation = path = None
+    body = []
+
+    def finish():
+        if operation == "Add":
+            if any(not line.startswith("+") for line in body):
+                raise PatchError("Expected + lines in Add File")
+            section = ["--- /dev/null", f"+++ b/{path}"]
+            if body:
+                # Add File requires a leading + even for literal + lines.
+                # Carry this distinction when exposing the unified patch.
+                label = " *** Add File" if any(re.match(r"^\+\+(?!\+)", line) for line in body) else ""
+                section.extend([f"@@ -0,0 +1,{len(body)} @@{label}", *body])
+        elif operation == "Delete":
+            if body:
+                raise PatchError("Unexpected Delete File contents")
+            section = [f"--- a/{path}", "+++ /dev/null"]
+        elif operation == "Update":
+            if not any(line.startswith(("-", "+")) for line in body):
+                raise PatchError("Empty Update File")
+            section = body if body[0].startswith("@@") else ["@@", *body]
+        else:
+            return
+        diffs.append((path, "\n".join(section)))
+
+    for line in lines:
+        marker = line.rstrip()
+        if marker == "*** Begin Patch":
+            if inside:
+                raise PatchError("Nested Begin Patch")
+            inside = True
+        elif inside:
+            directive = re.fullmatch(r"\*\*\* (Add|Delete|Update) File:(.*)", marker)
+            if marker == "*** End Patch" or directive:
+                finish()
+                body = []
+                if directive:
+                    operation, path = directive[1], directive[2].strip()
+                    if not path or "\t" in path or "\0" in path:
+                        raise PatchError("Invalid file path in patch envelope")
+                else:
+                    inside, operation, path = False, None, None
+            elif marker == "*** End of File" and operation == "Update":
+                continue
+            elif not operation or marker.startswith("***"):
+                raise PatchError("Unexpected patch directive")
+            else:
+                # Named hunk labels are hints, not numeric line coordinates.
+                body.append("@@" if line.startswith("@@") and not _HUNK_HEADER_RE.match(line) else line)
+    if inside:
+        raise PatchError("Missing End Patch")
+    return _group_sections(diffs)
+
+
 def _patch_groups(diff_text):
     edits = read_edit_blocks(diff_text)
     if edits is not None:
@@ -287,25 +500,7 @@ def _patch_groups(diff_text):
     section = []
 
     if any(line.rstrip() == "*** Begin Patch" for line in lines):
-        envelope = None
-        for line in lines:
-            marker = line.rstrip()
-            if marker == "*** Begin Patch":
-                envelope = []
-                path, section = None, []
-            elif envelope is not None:
-                if marker == "*** End Patch" or marker.startswith("*** Update File:"):
-                    if path is not None:
-                        envelope.append((path, "\n".join(section)))
-                    section = []
-                    if marker == "*** End Patch":
-                        diffs.extend(envelope)
-                        envelope, path = None, None
-                    else:
-                        path = marker[len("*** Update File:"):].strip()
-                else:
-                    section.append(line)
-        return _group_sections(diffs)
+        return _envelope_groups(lines)
 
     def finish():
         if path is not None:
@@ -313,20 +508,20 @@ def _patch_groups(diff_text):
                 section.insert(1, "+++ /dev/null")
             diffs.append((path, "\n".join(section)))
 
-    git_header = re.compile(r'^(?:diff --git\s+)?a/[^ ]+\s+b/(.+?)\s*$')
     implicit_deletion = False
-    git_preamble = in_hunk = False
+    git_preamble = None
+    in_hunk = False
     i = 0
     while i < len(lines):
         line = lines[i]
-        git = git_header.match(line)
-        if git:
+        git = _git_target(line)
+        if git is not None:
             finish()
             implicit_deletion = False
-            path, section = git[1], []
-            git_preamble, in_hunk = True, False
+            path, section = git[0], []
+            git_preamble, in_hunk = git, False
         elif line.startswith("@@"):
-            git_preamble, in_hunk = False, True
+            git_preamble, in_hunk = None, True
             # In a counted hunk even paired ---/+++ lines can be payload.
             end = _counted_hunk_end(lines, i)
             if end is not None:
@@ -334,10 +529,13 @@ def _patch_groups(diff_text):
                 i, in_hunk = end, False
                 continue
         else:
+            if git_preamble and line.startswith(("rename from ", "rename to ", "copy from ", "copy to ",
+                                                 "GIT binary patch", "Binary files ")):
+                raise PatchError("File rename, copy and binary patches are unsupported")
             if git_preamble and re.fullmatch(r"deleted file mode [0-7]+", line):
                 implicit_deletion = True
-            src = re.match(r'^-{2,3}\s+([^\t]+)', line)
-            dest = re.match(r'^\+{2,3}\s+([^\t]+)', lines[i + 1]) if i + 1 < len(lines) else None
+            src = re.match(r'^-{2,3}\s+([^\t]+)(\t?)', line)
+            dest = re.match(r'^\+{2,3}\s+([^\t]+)(\t?)', lines[i + 1]) if i + 1 < len(lines) else None
             # A following hunk also identifies file boundaries in LLM diffs
             # with a bare @@ or an inaccurate line count.
             next_hunk = i + 2 < len(lines) and lines[i + 2].startswith("@@")
@@ -345,13 +543,10 @@ def _patch_groups(diff_text):
                 if not git_preamble:
                     finish()
                     section = []
-                name = dest[1].strip()
-                if name == "/dev/null":
-                    name = src[1].strip()
-                path = re.sub("^[ab]/", "", name)
+                path = _unified_target(src, dest, git_preamble)
                 implicit_deletion = False
                 section.extend(lines[i:i + 2])
-                git_preamble = in_hunk = False
+                git_preamble, in_hunk = None, False
                 i += 2
                 continue
         section.append(line)
@@ -562,6 +757,7 @@ def _parse_hunks_detailed(patch, strict_headers, *, literal_plus=False):
     parsed, or `_AMBIGUOUS` for a doubled '+' line.
     """
     lines = _content_lines(patch, _literal_cr(patch))
+    literal_plus = literal_plus or _GIT_INDEX.search(patch) is not None
     hunks = []
     i = 0
     while i < len(lines):
@@ -596,7 +792,7 @@ def _parse_hunks_detailed(patch, strict_headers, *, literal_plus=False):
                 i += 1
                 continue
             if kind == "ambiguous":
-                if not literal_plus:
+                if not literal_plus and not header.endswith("@@ *** Add File"):
                     return _AMBIGUOUS
                 kind, text = "add", lines[i][1:]
             ops.append([kind, text, False])
@@ -666,20 +862,22 @@ def apply_patch_to_content(original_content: str | None, patch: str) -> str | No
     exactly, so a wrong-context hunk returns None instead of rewriting the
     file with the diff's context text.
     """
-    if original_content is None:
-        original_content = ""
     edits = read_edit_blocks(patch, single_file=True)
     if edits is not None:
-        return apply_edit_blocks(original_content, edits)
-    sections = _repeated_sections(patch)
-    if sections:
-        content = original_content
-        for section in sections:
-            content = "" if _deletion_section(section) else _apply_unified(content, section, exact_positions=False)
+        return apply_edit_blocks(original_content or "", edits)
+    content = original_content
+    try:
+        for section in _single_file_sections(patch):
+            operation = _check_file_operation(content, section)
+            if operation is not None:
+                _, content = operation
+                continue
+            content = _apply_unified(content or "", section, exact_positions=False)
             if content is None:
                 return None
-        return content
-    return _apply_unified(original_content, patch, exact_positions=False)
+    except PatchError:
+        return None
+    return content or ""
 
 
 def _apply_unified(original_content, patch, *, exact_positions):

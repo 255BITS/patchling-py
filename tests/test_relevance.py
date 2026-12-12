@@ -696,13 +696,13 @@ class _StatusError(Exception):
         self.status_code = status_code
 
 
-def test_every_model_gets_1024_tokens_and_low_effort():
+def test_models_share_the_token_budget_and_choose_effort_by_id():
     from patchling.relevance import output_token_budget, reasoning_effort_for
 
     assert output_token_budget("deepseek-reasoner", 1024) == 1024
     assert output_token_budget("xiaomi/mimo-v2.6-flash", 1024) == 1024
     assert reasoning_effort_for("deepseek-reasoner") == "low"
-    assert reasoning_effort_for("xiaomi/mimo-v2.6-flash") == "low"
+    assert reasoning_effort_for("xiaomi/mimo-v2.6-flash") == "none"
 
     seen = []
 
@@ -724,33 +724,38 @@ def test_every_model_gets_1024_tokens_and_low_effort():
     assert result.decisions[0].failed_open is False
 
 
-def test_non_reasoning_default_model_uses_the_shared_budget():
+def test_environment_selected_model_uses_its_own_effort(monkeypatch):
     seen = []
 
     def fake_call_llm(**kwargs):
         seen.append(kwargs)
         return _Response("no")
 
+    monkeypatch.setenv("PATCHLING_FILTER_MODEL", "xiaomi/mimo-v2.6-pro")
     result = filter_relevant(
         {"a.py": "x = 1\n"},
         "task",
-        model="xiaomi/mimo-v2.6-flash",
         cache=False,
         api_key="test-key",
         call_llm=fake_call_llm,
     )
     assert seen[0]["max_tokens"] == 1024
-    assert seen[0]["reasoning_effort"] == "low"
+    assert seen[0]["model"] == "xiaomi/mimo-v2.6-pro"
+    assert seen[0]["reasoning_effort"] == "none"
     assert result.decisions[0].decision == "no"
 
 
-def test_rejected_reasoning_effort_is_retried_without_it():
+@pytest.mark.parametrize("error", [
+    _StatusError("400 invalid reasoning_effort: unsupported", 400),
+    ValueError("unsupported reasoning_effort"),
+])
+def test_rejected_reasoning_effort_is_retried_without_it(error):
     seen = []
 
     def fake_call_llm(**kwargs):
         seen.append(kwargs.get("reasoning_effort"))
         if kwargs.get("reasoning_effort"):
-            raise _StatusError("400 invalid reasoning_effort: unsupported", 400)
+            raise error
         return _Response("no — unrelated")
 
     result = filter_relevant(
@@ -765,6 +770,18 @@ def test_rejected_reasoning_effort_is_retried_without_it():
     assert result.decisions[0].decision == "no"
     assert result.decisions[0].error is None
     assert result.failed_open == []
+
+
+def test_unrelated_reasoning_model_error_does_not_trigger_another_call():
+    attempts = []
+
+    def classify(**kwargs):
+        attempts.append(kwargs["reasoning_effort"])
+        raise _StatusError("unsupported reasoning model", 400)
+
+    result = filter_relevant({"a": "body"}, "task", api_key="k", call_llm=classify)
+    assert attempts == ["none"]
+    assert result.decisions[0].failed_open
 
 
 def test_empty_answer_is_an_error_and_is_not_cached():
@@ -1258,6 +1275,17 @@ def test_full_and_truncated_abc_do_not_share_a_key():
     assert calls["n"] == 2
 
 
+def test_narrow_callback_uses_the_omitted_effort_key():
+    def no_effort_option(messages):
+        return _Response("no")
+
+    result = filter_relevant({"a": "body"}, "task", api_key="k", call_llm=no_effort_option)
+    expected = RelevanceCache.make_key(result.model, "task", "body", "a", effort=None)
+    assert result.decisions[0].cache_key == expected
+    with pytest.raises(TypeError, match="reasoning_effort"):
+        filter_relevant({"a": "body"}, "task", reasoning_effort=False)
+
+
 def test_rejected_effort_is_cached_under_the_empty_key():
     from patchling.relevance import PROMPT_VERSION
 
@@ -1292,6 +1320,10 @@ def test_rejected_effort_is_cached_under_the_empty_key():
     omitted = RelevanceCache.make_key(**common, effort="")
     assert cache.get(low) is None
     assert cache.get(omitted)["decision"] == "no"
+    assert cache.get(omitted)["rejected_effort"] == "low"
+    third = filter_relevant(files, "task", **kwargs, reasoning_effort="high")
+    assert not third.decisions[0].cached
+    assert seen == ["low", None, "high", None]
 
 
 def test_valid_utf8_bytes_are_decoded_and_do_not_share_a_path_key():
@@ -1753,8 +1785,6 @@ def test_call_llm_retries_only_unsupported_reasoning_effort(monkeypatch):
 def test_cli_apply_uses_the_full_original_file_map(tmp_path, monkeypatch, fake_tiktoken):
     project = tmp_path / "proj"
     project.mkdir()
-    (project / "keep.py").write_text("KEEP_ON_DISK\n")
-    (project / "drop.py").write_text("DROP_ON_DISK\n")
     monkeypatch.chdir(project)
     monkeypatch.setenv("PATCHLING_LLM_API_KEY", "test-key")
 
@@ -1762,6 +1792,8 @@ def test_cli_apply_uses_the_full_original_file_map(tmp_path, monkeypatch, fake_t
         str(project / "keep.py"): "def keep():\n    return 'KEEP_MAP'\n",
         str(project / "drop.py"): "DROP_MAP\n",
     }
+    for path, text in loaded.items():
+        Path(path).write_text(text, newline="")
 
     def fake_load(project_dir, cwd):
         return [(path, content) for path, content in loaded.items()]
@@ -1783,10 +1815,10 @@ def test_cli_apply_uses_the_full_original_file_map(tmp_path, monkeypatch, fake_t
         )
         return "full", diff, 1, 1, 2
 
-    def fake_apply(file_path, original_content, file_diff, model, api_key=None, base_url=None, extra_prompt=None, max_tokens=None):
+    def fake_apply(file_path, original_content, file_diff, model, **kwargs):
         captured["original"] = original_content
         captured["path"] = file_path
-        return "applied\n"
+        return "DROP_NEW\n"
 
     monkeypatch.setattr("patchling.core.load_project_files", fake_load)
     monkeypatch.setattr("patchling.core.call_llm", fake_call_llm)
@@ -1799,17 +1831,18 @@ def test_cli_apply_uses_the_full_original_file_map(tmp_path, monkeypatch, fake_t
         "argv",
         ["patchling", "update keep", "--filter-relevant", "--filter-model", "fake", "--apply", "--nobeep", "--nowarn"],
     )
-    main()
+    assert main() == 0
     assert "KEEP_MAP" in captured["files_content"]
     assert "DROP_MAP" not in captured["files_content"]
     assert captured["path"] == "drop.py"
     assert captured["original"] == "DROP_MAP\n"
+    assert (project / "drop.py").read_text() == "DROP_NEW\n"
 
 
 # sha256 of tests/fixtures/parity/relevance.json. That file is a byte-identical
 # copy of test/fixtures/parity/relevance.json on 255BITS/patchling.
 # A mismatch fails CI.
-RELEVANCE_FIXTURE_SHA256 = "abc055bbcb6d02bc745d5c14a6804013dbc429c8a2dea6df98d6220b74d61029"
+RELEVANCE_FIXTURE_SHA256 = "8dc03a2e48d702c3a86591bd743965db0c6ca30557af232ad2fa64ee246e8d37"
 
 
 def test_vendored_relevance_fixture_matches_library():
@@ -1835,6 +1868,16 @@ def test_vendored_relevance_fixture_matches_library():
 
     assert str(data["promptVersion"]) == PROMPT_VERSION
     assert data["systemPrompt"] == _SYSTEM_PROMPT
+    for model, effort in data["reasoningEffortByModel"].items():
+        sent = []
+
+        def classify(**kwargs):
+            sent.append(kwargs["reasoning_effort"])
+            return _Response("yes")
+
+        result = filter_relevant({"src/été.py": "abc"}, "edit", model=model, api_key="k", call_llm=classify)
+        assert sent == [effort], model
+        assert result.decisions[0].cache_key == RelevanceCache.make_key(model, "edit", "abc", "src/été.py")
 
     prompts = data.get("userPrompt") or {}
     if "withoutNote" in prompts:
@@ -1998,4 +2041,4 @@ def test_overload_retry_preserves_the_provider_accepted_options():
     result = filter_relevant({"a.py": "text"}, "task", api_key="test", call_llm=complete,
                              sleep=lambda _: None, max_attempts=2)
     assert not result.errors
-    assert attempts == ["low", None, None]
+    assert attempts == ["none", None, None]

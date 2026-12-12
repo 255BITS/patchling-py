@@ -13,6 +13,22 @@ For conflicting keys, the last serialized flush wins. An old clean snapshot
 never overwrites a newer record or resurrects records after the file is cleared.
 A failed flush retains unsaved records so the same instance can retry.
 
+## Reasoning effort
+
+Both filters and their cache key helpers choose `none` for
+`xiaomi/mimo-v2.6-flash` and `xiaomi/mimo-v2.6-pro`. Other model IDs use
+`low`. An explicit string overrides that choice. To omit the parameter,
+pass `reasoningEffort: null` in JavaScript or `reasoning_effort=None` in
+Python. For the Python key helper the keyword is `effort`.
+
+The key includes the effort actually sent. The literal string `none` has
+a different key from an omitted parameter, encoded as an empty field.
+When a provider rejects an effort and a retry without it succeeds, the
+empty-effort record also carries `rejected_effort` with the original value.
+Lookups prefer the requested key and reuse a fallback only for that same
+rejected setting. Older empty-effort records still match explicit omission.
+This keeps a prior omission from silently overriding a later choice.
+
 ## Shared Node/Python protocol
 
 Updated Node and Python writers coordinate through `<absolute-cache-path>.lock/`

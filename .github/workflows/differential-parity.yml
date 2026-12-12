@@ -14,10 +14,22 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
+      # For coordinated in-repository PRs, pin the companion branch by SHA.
+      # Fork PRs, single-repo changes and pushes compare against main.
+      - name: Look up a matching companion branch
+        id: companion
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        run: |
+          ref="refs/heads/$GITHUB_HEAD_REF"
+          git check-ref-format "$ref"
+          sha=$(git ls-remote --heads https://github.com/255BITS/patchling.git "$ref" | cut -f1)
+          if [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/checkout@v4
         with:
           repository: 255BITS/patchling
-          ref: main
+          ref: ${{ steps.companion.outputs.sha || 'main' }}
           path: js
           persist-credentials: false
       - uses: actions/checkout@v4

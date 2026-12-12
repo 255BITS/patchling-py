@@ -7,9 +7,9 @@ def test_smartapply_file_deletion():
 deleted file mode 100644
 --- a/old.py
 +++ /dev/null
-@@ -1,3 +0,0 @@
+@@ -1,2 +0,0 @@
 -def deprecated():
--    print("Remove me")'''
+-    print('Remove me')'''
 
     original_files = {
         "old.py": "def deprecated():\n    print('Remove me')"
