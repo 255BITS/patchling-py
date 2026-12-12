@@ -2,8 +2,8 @@
 
 Python counterpart of the JS library's ``filterRelevant``. For each candidate
 file, a cheap OpenAI-compatible model is asked whether the file is relevant
-to the task. Only ``yes`` files are returned for ``generate_diff`` and
-``smartapply``.
+to the task. The result keeps ``yes`` and uncertain answers, plus files
+included by policy. Callers decide which file map to pass to each step.
 
 Prompt version 4. The default budget is 1024 output tokens. MiMo 2.6 Flash
 and Pro use ``reasoning_effort="none"``, other models use ``"low"``. A 4xx that
@@ -174,6 +174,7 @@ class FilterRelevantResult:
     decisions: list
     model: str
     errors: list = field(default_factory=list)
+    rejected_status: Optional[int] = None
 
     def __post_init__(self):
         if not self.errors:
@@ -206,6 +207,7 @@ class FilterRelevantResult:
             "billed_completion_tokens": self.billed_completion_tokens,
             "errors": [d.to_dict() for d in self.errors],
             "failed_open": len(self.failed_open),
+            **({"rejected_status": self.rejected_status} if self.rejected_status else {}),
         }
 
 
@@ -658,19 +660,23 @@ def path_is_skipped(path: str, patterns) -> bool:
     return False
 
 
-def is_transient_error(exc: BaseException) -> bool:
-    """Timeouts, 5xx responses, and provider billing-reservation 503s."""
-    name = type(exc).__name__.lower()
-    if isinstance(exc, TimeoutError) or "timeout" in name or "timedout" in name:
-        return True
+def _http_status(exc: BaseException) -> Optional[int]:
     status = getattr(exc, "status_code", None)
     if status is None:
         response = getattr(exc, "response", None)
         status = getattr(response, "status_code", None)
     try:
-        status_code = int(status) if status is not None else None
+        return int(status) if status is not None else None
     except (TypeError, ValueError):
-        status_code = None
+        return None
+
+
+def is_transient_error(exc: BaseException) -> bool:
+    """Timeouts, rate limits, 5xx responses, and provider billing-reservation 503s."""
+    name = type(exc).__name__.lower()
+    if isinstance(exc, TimeoutError) or "timeout" in name or "timedout" in name:
+        return True
+    status_code = _http_status(exc)
     if status_code == 429 or (status_code is not None and status_code >= 500):
         return True
     text = str(exc).lower()
@@ -974,7 +980,7 @@ def _usage_and_text(response):
         message = choices[0].get("message") if isinstance(choices[0], dict) else None
         if not isinstance(message, dict) or "content" not in message:
             raise _EnvelopeError("missing message content")
-        check_finish_reason(choices[0].get("finish_reason"))
+        check_finish_reason(choices[0].get("finish_reason"), message)
         content = _content_text(message.get("content"))
         prompt, completion, total = _usage_triplet(payload.get("usage") or {})
         return content, prompt, completion, total
@@ -992,7 +998,7 @@ def _usage_and_text(response):
         raise _EnvelopeError("missing message content") from exc
     if message is None or not hasattr(message, "content"):
         raise _EnvelopeError("missing message content")
-    check_finish_reason(getattr(choices[0], "finish_reason", None))
+    check_finish_reason(getattr(choices[0], "finish_reason", None), message)
     content = _content_text(message.content)
     prompt, completion, total = _usage_triplet(getattr(payload, "usage", None))
     return content, prompt, completion, total
@@ -1134,9 +1140,12 @@ def filter_relevant(
 
     Parallel to JS ``filterRelevant(files, task, { model, concurrency, cache })``.
     ``files`` is a ``{path: content}`` map (str or bytes). Returns a
-    :class:`FilterRelevantResult` whose ``files`` map contains only the ``yes``
-    files, in input order, and whose ``decisions`` list has one
+    :class:`FilterRelevantResult` whose ``files`` map keeps positive answers,
+    uncertain results and files included by policy, in input order. Review
+    ``failed_open`` before generation. The ``decisions`` list has one
     :class:`RelevanceDecision` per input file.
+    HTTP 401, 402 and 403 stop new requests and set ``rejected_status``.
+    Unchecked files stay in the result as uncertain and are never cached.
 
     ``cache`` is a :class:`RelevanceCache`, a filesystem path (memory plus that
     file), ``None`` (a fresh in-memory cache for this call), or ``False``
@@ -1192,11 +1201,13 @@ def filter_relevant(
 
     def run(query):
         while True:
+            if batch.rejected_status:
+                return batch.unchecked(query)
             try:
                 response = _call_compatible(call_llm, **query.request)
                 return query.decisions(response)
             except Exception as exc:
-                if not query.retry(exc):
+                if batch.rejected(exc) or not query.retry(exc):
                     return query.failure(exc)
                 if query.delay is not None:
                     sleep(query.delay)
@@ -1252,11 +1263,14 @@ async def afilter_relevant(
 
     async def run(query):
         while True:
+            if batch.rejected_status:
+                batch.record(batch.unchecked(query))
+                return
             try:
                 response = await _call_compatible(complete, **query.request)
                 decisions = query.decisions(response)
             except Exception as exc:
-                if not query.retry(exc):
+                if batch.rejected(exc) or not query.retry(exc):
                     batch.record(query.failure(exc))
                     return
                 if query.delay is not None:
@@ -1287,6 +1301,18 @@ class _FilterBatch:
     cache: Optional[RelevanceCache]
     api_key: Optional[str]
     base_url: str
+    rejected_status: Optional[int] = None
+
+    def rejected(self, exc):
+        status = _http_status(exc)
+        if status in (401, 402, 403):
+            self.rejected_status = status
+        return self.rejected_status is not None
+
+    def unchecked(self, query):
+        return query.failure(RuntimeError(
+            f"Not sent. The provider rejected this batch (HTTP {self.rejected_status})."
+        ))
 
     def record(self, decisions):
         self.by_path.update((decision.path, decision) for decision in decisions)
@@ -1294,7 +1320,8 @@ class _FilterBatch:
     def result(self):
         decisions = [self.by_path[path] for path in self.paths]
         included = {d.path: self.normalized[d.path] for d in decisions if d.decision == "yes"}
-        return FilterRelevantResult(files=included, decisions=decisions, model=self.model)
+        return FilterRelevantResult(files=included, decisions=decisions, model=self.model,
+                                    rejected_status=self.rejected_status)
 
     def flush(self):
         if self.cache is not None:
@@ -1325,14 +1352,14 @@ def _prepare_filter(
     cache_obj = _resolve_cache(cache)
     patterns = DEFAULT_SKIP_PATTERNS if skip_patterns is None else tuple(skip_patterns)
 
-    from .core import resolve_api_key, resolve_base_url
+    from .core import _uses_anthropic_messages, resolve_api_key, resolve_base_url
 
     api_key = resolve_api_key(api_key)
     base_url = resolve_base_url(base_url)
     # The native Anthropic transport and some narrow callbacks omit this
     # OpenAI option. Compute the lookup key for the request they actually send.
     if call_llm is None:
-        if "api.anthropic.com" in base_url:
+        if _uses_anthropic_messages(base_url):
             effort = None
     elif "reasoning_effort" not in _compatible_options(call_llm, reasoning_effort=effort):
         effort = None
@@ -1460,7 +1487,7 @@ def _prepare_filter(
         if timeout is not None:
             request["timeout"] = timeout
         queries.append(_RelevanceQuery(items, request, cache_obj, max_attempts, retry_backoff))
-    if queries and not api_key:
+    if queries and not (api_key or "").strip():
         raise RuntimeError(
             "PATCHLING_LLM_API_KEY is required for the relevance filter. "
             "Set it in the environment or pass api_key=."

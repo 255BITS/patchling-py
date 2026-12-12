@@ -122,3 +122,17 @@ def test_strip_bad_output_unclosed_fence_returns_input():
     updated = "```python\ndef hello():\n    print('hi')\n"
     result = strip_bad_output(updated, original)
     assert result == updated
+
+
+def test_bare_fence_preserves_single_token_opening_lines():
+    fence = chr(96) * 3
+    for first in ["{", "[main]", "title", "python", "#!/bin/sh", "x=3"]:
+        text = first + "\r\nnext line\r\n"
+        assert strip_bad_output(fence + "\r\n" + text + fence, text.replace("next", "last")) == text
+
+
+def test_raw_markdown_example_retains_the_text_around_it():
+    fence = chr(96) * 3
+    article = f"# README\n{fence}js\nconst answer = 1\n{fence}\nFooter\n"
+    assert strip_bad_output(article, article.replace("1", "2")) == article
+    assert strip_bad_output(article, "# README\nFooter\n") == article

@@ -18,6 +18,7 @@ RAW = "> Reasoning\nReasoned for 1 seconds\n<think><name>think</name><content>pl
 
 @pytest.fixture
 def provider(monkeypatch):
+    monkeypatch.setenv("PATCHLING_LLM_API_KEY", "fixture")
     response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=RAW))])
     completions = SimpleNamespace(create=lambda **_: response)
     monkeypatch.setattr(core, "OpenAI", lambda **_: SimpleNamespace(chat=SimpleNamespace(completions=completions)))

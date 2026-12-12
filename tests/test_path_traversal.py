@@ -85,3 +85,33 @@ def test_save_files_allows_inside(layout):
 def test_resolve_within_root_itself_ok(layout):
     _, proj = layout
     assert resolve_within(proj, "x.txt") == Path(proj) / "x.txt"
+
+
+def test_unusable_link_or_parent_cannot_trigger_a_partial_write(layout):
+    _, proj = layout
+    (proj / "broken").symlink_to("missing", target_is_directory=True)
+    assert not apply_diff(proj, _new_file_diff("valid") + _new_file_diff("broken/never"))
+    assert not (proj / "valid").exists()
+
+
+def test_save_files_preflights_all_targets(layout):
+    _, proj = layout
+    with pytest.raises(UnsafePathError):
+        save_files({"valid.txt": "text", "../invalid.txt": "bad"}, proj)
+    assert not (proj / "valid.txt").exists()
+
+
+def test_writing_one_hard_link_cannot_modify_an_unlisted_path(layout):
+    tmp, proj = layout
+    other = tmp / "other.txt"
+    other.write_text("before\n")
+    try:
+        os.link(other, proj / "inside.txt")
+    except OSError:
+        pytest.skip("hard links unavailable")
+    patch = "--- a/inside.txt\n+++ b/inside.txt\n@@ -1 +1 @@\n-before\n+after\n"
+    assert not apply_diff(proj, patch)
+    with pytest.raises(ValueError, match="hard links"):
+        save_files({"new": "not written", "inside.txt": "after"}, proj)
+    assert not (proj / "new").exists()
+    assert other.read_text() == "before\n"

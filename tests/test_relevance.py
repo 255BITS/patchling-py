@@ -1,5 +1,6 @@
 """Mocked unit tests for the opt-in relevance filter. No network."""
 
+import asyncio
 import hashlib
 import json
 import sys
@@ -694,6 +695,42 @@ class _StatusError(Exception):
     def __init__(self, message, status_code):
         super().__init__(message)
         self.status_code = status_code
+
+
+@pytest.mark.parametrize("status", [401, 402, 403])
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_account_rejection_keeps_unchecked_files_and_allows_retry(status, asynchronous):
+    from patchling import afilter_relevant
+
+    files = {"a": "alpha", "b": "bravo", "c": "charlie"}
+    calls = []
+    cache = RelevanceCache()
+
+    def call(**kwargs):
+        calls.append(kwargs["api_key"])
+        if kwargs["api_key"] == "old":
+            raise _StatusError("access denied", status)
+        return _Response("no")
+
+    async def acall(**kwargs):
+        return call(**kwargs)
+
+    def run(key):
+        options = dict(api_key=key, concurrency=1, cache=cache)
+        if asynchronous:
+            return asyncio.run(afilter_relevant(files, "edit", call_llm=acall, **options))
+        return filter_relevant(files, "edit", call_llm=call, **options)
+
+    first = run("old")
+    assert calls == ["old"]
+    assert first.files == files
+    assert first.to_dict()["rejected_status"] == status
+    assert len(first.failed_open) == 3
+    assert "Not sent" in first.decisions[1].error
+    second = run("new")
+    assert calls == ["old", "new", "new", "new"]
+    assert second.files == {}
+    assert second.rejected_status is None
 
 
 def test_models_share_the_token_budget_and_choose_effort_by_id():

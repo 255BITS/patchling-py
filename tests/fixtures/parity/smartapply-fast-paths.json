@@ -1,6 +1,24 @@
 {
   "cases": [
     {
+      "id": "recover-missing-old-header-marker",
+      "original": "class Cipher(object):\n    pass\n",
+      "diff": "a/f.txt\n+++ b/f.txt\n@@ -1,2 +1,2 @@\n-class Cipher(object):\n+class Cipher:\n",
+      "expected": "class Cipher:\n    pass\n"
+    },
+    {
+      "id": "explicit-rename-wins-over-context",
+      "original": "const char *input = expression;\nwhile (**input) {\n    feed(&input);\n}\n",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@\n-const char *input = expression;\n+const char **input_ptr = &expression;\n while (**input_ptr) {\n     feed(input_ptr);\n }",
+      "expected": "const char **input_ptr = &expression;\nwhile (**input) {\n    feed(&input);\n}\n"
+    },
+    {
+      "id": "stale-reference-cannot-erase-rename",
+      "original": "def old_label():\n    return 4\n# See old_label()\n",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@\n-def old_label():\n+def new_label():\n     return 4\n # See new_label()\n",
+      "expected": "def new_label():\n    return 4\n# See old_label()\n"
+    },
+    {
       "id": "exact-before-rename",
       "original": "bind(old)\nbind(uid)\nremove\n",
       "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -1,1 +1,1 @@\n bind(old)\n+use(old)",

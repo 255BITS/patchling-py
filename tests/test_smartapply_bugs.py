@@ -208,10 +208,11 @@ def test_explicit_max_tokens_is_honored(monkeypatch):
 
     def record(file_path, original_content, file_diff, model, api_key=None, base_url=None, extra_prompt=None, max_tokens=None):
         seen["max_tokens"] = max_tokens
-        return original_content
+        return original_content.replace("Old func1", "New func1")
 
     monkeypatch.setattr("patchling.core.call_llm_for_apply", record)
-    smartapply(_FUZZY, dict(_FUZZY_FILES), max_tokens=1000)
+    updated = smartapply(_FUZZY, dict(_FUZZY_FILES), max_tokens=1000)
+    assert "New func1" in updated["file1.py"]
     assert seen["max_tokens"] == 1000
 
 

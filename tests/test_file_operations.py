@@ -183,6 +183,7 @@ def test_add_file_can_include_literal_plus():
     "diff --git a/f b/f\nBinary files a/f and b/f differ\n",
     "diff --git a/g b/g\n--- a/f\n+++ b/f\n",
     "--- a/f\n+++ b/g\n",
+    "a/f\n+++ b/g\n@@\n-old\n+new\n",
 ])
 def test_invalid_file_headers_abort_before_writes(tmp_path, invalid):
     target = tmp_path / "f"

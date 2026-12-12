@@ -102,7 +102,7 @@ def test_relevance_retains_its_own_retry_budget(endpoint, monkeypatch):
     assert delays == [0.1]
 
 
-@pytest.mark.parametrize("reason", ["length", "content_filter"])
+@pytest.mark.parametrize("reason", ["length", "content_filter", "tool_calls", "cancelled", "error"])
 @pytest.mark.parametrize("streaming", [False, True])
 def test_partial_diff_is_never_returned(endpoint, reason, streaming):
     options, responses, seen = endpoint
@@ -243,6 +243,29 @@ def test_anthropic_text_blocks_and_terminal_reason():
             core._anthropic_response({**payload, "stop_reason": reason})
 
 
+def test_a_completed_stream_needs_a_text_choice(endpoint):
+    options, responses, seen = endpoint
+    responses.append((200, stream("stop", parts=()), {}))
+    with pytest.raises(IncompleteCompletionError, match="no assistant text"):
+        generate_diff("files", "goal", on_token=lambda _: None, **options)
+    assert len(seen) == 1
+
+
+@pytest.mark.parametrize("fragment", [
+    {"tool_calls": [{"index": 0}]}, {"function_call": {"name": "example"}}, {"refusal": "declined"},
+])
+def test_tool_and_refusal_fragments_are_not_complete_text(endpoint, fragment):
+    options, responses, seen = endpoint
+    chunks = [{"choices": [{"delta": {"content": RAW}}]}, {"choices": [{"delta": fragment}]}]
+    responses.append((200, "".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + stream("stop", ()), {}))
+    with pytest.raises(IncompleteCompletionError, match="tool call or refusal"):
+        generate_diff("files", "goal", on_token=lambda _: None, **options)
+    assert len(seen) == 1
+    reply = {"choices": [{"message": {"content": RAW, **fragment}}]}
+    with pytest.raises(IncompleteCompletionError, match="tool call or refusal"):
+        generate_diff("files", "goal", call_llm=lambda **kw: reply)
+
+
 def test_late_stream_content_after_a_finished_choice_is_rejected(endpoint):
     options, responses, seen = endpoint
     chunks = [{"choices": [{"delta": {"content": "final"}, "finish_reason": "stop"}]},
@@ -256,7 +279,7 @@ def test_late_stream_content_after_a_finished_choice_is_rejected(endpoint):
     assert len(seen) == 1
 
 
-@pytest.mark.parametrize("reason", ["length", "content_filter"])
+@pytest.mark.parametrize("reason", ["length", "content_filter", "tool_calls", "cancelled", "error"])
 def test_detailed_repair_records_incomplete_response_without_writing(endpoint, fake_tiktoken, reason):
     options, responses, seen = endpoint
     original = {"app.py": "def f():\n    print('old')\n"}
@@ -278,3 +301,11 @@ def test_markdown_context_and_literal_carriage_return_in_generated_diff():
         return {"choices": [{"message": {"content": "```diff\n" + patch + "```"}}]}
 
     assert generate_diff("", "change line endings", call_llm=respond) == patch
+
+
+@pytest.mark.parametrize("reply", [None, {}, {"choices": []}, {"choices": [{"message": {"content": None}}]}])
+def test_missing_assistant_text_is_explained(reply):
+    with pytest.raises(ValueError, match="no assistant text"):
+        generate_diff("files", "goal", call_llm=lambda **kw: reply)
+    with pytest.raises(core.SmartApplyError, match="no assistant text"):
+        core._apply_response(reply, "target.txt", 0)

@@ -11,6 +11,7 @@ import codecs
 import difflib
 import logging
 import re
+import stat
 from collections import Counter, defaultdict
 
 from ._diagnostics import diagnostic_logger
@@ -219,14 +220,64 @@ def _check_file_operation(original, patch, *, exact_positions=False):
     return None
 
 
-def apply_edit_files(project_dir, file_patches, *, original_files=None) -> bool:
+def _disk_targets(project_dir, paths, *, original_files=None):
+    """Check that distinct edits can be applied to distinct regular files."""
+    targets = {}
+    names = {}
+    inodes = {}
+    root = Path(project_dir).resolve()
+    checked = set()
+    for path in paths:
+        try:
+            target = resolve_within(project_dir, path)
+            canonical = target.resolve()
+            if canonical == root or ".." in Path(path).parts or target.is_symlink():
+                raise PatchError(f"Expected a regular project file: {path}")
+            for parent in target.parents:
+                if parent == Path(project_dir) or parent in checked:
+                    break
+                if parent.is_symlink() and not parent.is_dir():
+                    raise PatchError(f"Cannot create {path} under broken directory link {parent}")
+                checked.add(parent)
+            if canonical in names:
+                raise PatchError(f"Two paths name the same file: {names[canonical]} and {path}")
+            names[canonical] = path
+            try:
+                info = target.stat()
+            except FileNotFoundError:
+                pass
+            else:
+                if not stat.S_ISREG(info.st_mode):
+                    raise PatchError(f"Expected a regular project file: {path}")
+                identity = (info.st_dev, info.st_ino)
+                if info.st_ino and identity in inodes:
+                    raise PatchError(f"Two paths name the same file: {inodes[identity]} and {path}")
+                inodes[identity] = path
+                if original_files is not None and str(Path(path)) not in original_files:
+                    raise PatchError(f"{path} already exists outside the selected inputs. "
+                                     "Include it explicitly or use --call to review the proposal.")
+                if info.st_nlink > 1:
+                    raise PatchError(f"{path} has multiple hard links. Make an independent copy before editing it.")
+            targets[path] = target
+        except (OSError, RuntimeError) as exc:
+            raise PatchError(f"Cannot use {path} as a file: {exc}") from exc
+    for canonical, path in names.items():
+        for parent in canonical.parents:
+            if parent == root:
+                break
+            if parent in names:
+                raise PatchError(f"Cannot write both a file and its child: {names[parent]} and {path}")
+    return targets
+
+
+def apply_edit_files(project_dir, file_patches, *, original_files=None, check=False) -> bool:
     """Validate all SEARCH targets before writing. A failed --dumb attempt can be retried."""
     writes = []
     for path, patch in file_patches:
-        target = resolve_within(project_dir, path)
+        target = _disk_targets(project_dir, [path], original_files=original_files)[path]
         original = target.read_bytes() if target.exists() else None
-        if original_files is not None and path in original_files:
-            expected = original_files[path]
+        if original_files is not None and str(Path(path)) in original_files:
+            expected = original_files[str(Path(path))]
             if isinstance(expected, str):
                 expected = expected.encode("utf-8")
             # SEARCH can still identify its target after an unrelated edit.
@@ -241,6 +292,8 @@ def apply_edit_files(project_dir, file_patches, *, original_files=None) -> bool:
         data = updated.encode("utf-8")
         if data != original:
             writes.append((target, data))
+    if check:
+        return bool(writes)
     for target, data in writes:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
@@ -258,59 +311,52 @@ def apply_diff(project_dir: str | Path, diff_text: str) -> bool:
         True if at least one file was modified (or deleted/created) as a result of the patch,
         False otherwise.
     """
-    log = diagnostic_logger(logging.getLogger(__name__))
-
-    # Parse the diff into per-file patches.
     try:
-        file_patches = _patch_groups(diff_text)
-    except PatchError as exc:
-        log.info("%s", exc)
-        return False
-    if not file_patches:
-        log.info("No file patches found in diff.")
+        return _apply_local(project_dir, diff_text)
+    except ValueError as exc:
+        diagnostic_logger(logging.getLogger(__name__)).info("%s", exc)
         return False
 
-    if is_parsed_edit_block(file_patches[0][1][0]):
-        try:
-            return apply_edit_files(project_dir, [(path, sections[0]) for path, sections in file_patches])
-        except ValueError as exc:
-            log.info("%s", exc)
-            return False
 
-    # Reject any path that escapes project_dir before touching the filesystem.
-    for file_path, _ in file_patches:
-        try:
-            resolve_within(project_dir, file_path)
-        except UnsafePathError as exc:
-            log.info("%s", exc)
-            return False
+class LocalMatchError(PatchError):
+    """An ordinary unified hunk missed the local matcher and may be repairable."""
 
-    # The CLI retries with smart apply if a hunk fails. Validate every
-    # hunk before writing so that retry sees the original project.
+
+def _apply_local(project_dir, diff_text, *, check=False) -> bool:
+    """Return whether this changes files. Raise on refusal, including in check mode."""
+    groups = _patch_groups(diff_text)
+    if not groups:
+        raise PatchError("No file patches found in diff.")
+    targets = _disk_targets(project_dir, (path for path, _ in groups))
+    if is_parsed_edit_block(groups[0][1][0]):
+        return apply_edit_files(project_dir, [(path, sections[0]) for path, sections in groups], check=check)
+
+    # Validate all paths and hunks before writing. A model fallback must see
+    # the original project and must never run after a partial write failure.
     writes = []
-    for path, sections in file_patches:
-        target = Path(project_dir) / path
+    for path, sections in groups:
+        target = targets[path]
         try:
             original = target.read_bytes().decode("utf-8") if target.exists() else None
-        except UnicodeDecodeError:
-            log.info("Expected UTF-8 text in %s", path)
-            return False
+        except UnicodeDecodeError as exc:
+            raise PatchError(f"Expected UTF-8 text in {path}") from exc
         updated = original
         for patch in sections:
             try:
                 operation = _check_file_operation(updated, patch, exact_positions=True)
             except PatchError as exc:
-                log.info("%s: %s", path, exc)
-                return False
+                raise PatchError(f"{path}: {exc}") from exc
             if operation is not None:
                 _, updated = operation
             else:
                 updated = _apply_unified(updated or "", patch, exact_positions=True)
                 if updated is None:
-                    return False
+                    raise LocalMatchError(f"{path}: patch does not match the current file.")
         if updated != original:
             writes.append((target, None if updated is None else updated.encode("utf-8")))
 
+    if check:
+        return bool(writes)
     for target, updated in writes:
         if updated is None:
             target.unlink()
@@ -514,6 +560,11 @@ def _patch_groups(diff_text):
     i = 0
     while i < len(lines):
         line = lines[i]
+        # Restore a missing old marker only with a paired header and hunk.
+        # The normal path checks still reject a conflicting filename.
+        if (line.startswith("a/") and i + 2 < len(lines)
+                and lines[i + 1].startswith("+++ b/") and lines[i + 2].startswith("@@")):
+            line = "--- " + line
         git = _git_target(line)
         if git is not None:
             finish()
@@ -545,7 +596,7 @@ def _patch_groups(diff_text):
                     section = []
                 path = _unified_target(src, dest, git_preamble)
                 implicit_deletion = False
-                section.extend(lines[i:i + 2])
+                section.extend([line, lines[i + 1]])
                 git_preamble, in_hunk = None, False
                 i += 2
                 continue
@@ -674,7 +725,7 @@ def _rename_anchor_score(diff_line, file_line):
 
 
 def _ident_map_for_lines(
-    lines, contexts, start=0, end=None, *, score_line=_context_anchor_score, conflicts=None
+    lines, ops, start=0, end=None, *, score_line=_context_anchor_score, conflicts=None
 ):
     """Map drifted diff identifiers onto the names the file actually uses.
 
@@ -690,8 +741,8 @@ def _ident_map_for_lines(
     mapping = {}
     if conflicts is None:
         conflicts = set()
-    for text in contexts:
-        if _is_ellipsis(text):
+    for kind, text in ops:
+        if kind != "context" or _is_ellipsis(text):
             continue
         best_i = None
         best_s = _IDENT_PAIR_MIN
@@ -716,6 +767,13 @@ def _ident_map_for_lines(
                 conflicts.add(src)
     for src in conflicts:
         mapping.pop(src, None)
+    # A context guess must not undo a rename the +/- rows explicitly request.
+    if mapping:
+        removed = {name for kind, text in ops if kind == "del" for name in _IDENT_RE.findall(text)}
+        added = {name for kind, text in ops if kind == "add" for name in _IDENT_RE.findall(text)}
+        for src, dst in list(mapping.items()):
+            if dst in removed and dst not in added and src not in removed:
+                del mapping[src]
     return mapping
 
 
@@ -1106,9 +1164,8 @@ def apply_adapted_identifiers(original_content: str | None, patch: str) -> str |
         if located is None:
             return None
         start, end, replacement = located
-        contexts = [text for kind, text in ops if kind == "context"]
         mapping = _ident_map_for_lines(
-            lines, contexts, start - 40, end + 40, score_line=_rename_anchor_score
+            lines, ops, start - 40, end + 40, score_line=_rename_anchor_score
         )
         pieces.extend(lines[i] + ending(i) for i in range(cursor, start))
         if start > cursor:
@@ -1191,7 +1248,7 @@ def _locate_hunk(lines, ops, min_pos):
         return None
     conflicts = set()
     mapping = _ident_map_for_lines(
-        lines, before + after, start - 40, end + 40,
+        lines, ops, start - 40, end + 40,
         score_line=_rename_anchor_score, conflicts=conflicts,
     )
     replacement = []
@@ -1391,15 +1448,11 @@ def llm_output_respects_diff(original: str | None, updated: str | None, patch: s
         return clean.splitlines() == new
 
     deletions = Counter(_model_deletions(hunks, old))
-    present = set(old)
-    required = {text for _hint, ops in hunks for kind, text in ops
-                if kind == "del" and text in present}
-    additions = Counter()
+    added_lines = []
     for _hint, ops in hunks:
-        contexts = [text for kind, text in ops if kind == "context"]
-        ident_map = _ident_map_for_lines(old, contexts)
-        additions.update(_change_key(_apply_ident_map(text, ident_map))
-                         for kind, text in ops if kind == "add")
+        ident_map = _ident_map_for_lines(old, ops)
+        added_lines.extend(_apply_ident_map(text, ident_map) for kind, text in ops if kind == "add")
+    additions = Counter(map(_change_key, added_lines))
 
     i = j = 0
     while i < len(old) or j < len(new):
@@ -1414,9 +1467,17 @@ def llm_output_respects_diff(original: str | None, updated: str | None, patch: s
             i += 1
         else:
             return False
-    # An unchanged copy of a named deletion is only allowed when the
-    # patch also adds that line back.
-    return all(deletions[line] <= additions[_change_key(line)] for line in required)
+    # A partial edit is not a repair. Only an identical deletion and
+    # re-addition can have matched as a surviving line in the loop above.
+    if any(deletions.values()):
+        present = Counter(old)
+        for line in added_lines:
+            key = _change_key(line)
+            if deletions[line] and present[line] and additions[key]:
+                present[line] -= 1
+                deletions[line] -= 1
+                additions[key] -= 1
+    return not any(deletions.values()) and not any(additions.values())
 
 
 def output_collapsed(original: str | None, updated: str | None, patch: str | None) -> bool:

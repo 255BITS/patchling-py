@@ -5,6 +5,7 @@ from collections.abc import Awaitable, Callable
 from functools import cache
 import asyncio
 from contextlib import asynccontextmanager
+from http.client import HTTPException
 from pathlib import Path
 from types import SimpleNamespace
 from dataclasses import dataclass, field
@@ -19,7 +20,6 @@ import time
 import os
 import json
 import sys
-import fnmatch
 import argparse
 import pkgutil
 import contextvars
@@ -35,6 +35,7 @@ import warnings
 import httpx
 from openai import AsyncOpenAI, OpenAI
 import requests
+from pathspec import GitIgnoreSpec
 from ai_agent_toolbox import Toolbox, XMLParser
 from ._diagnostics import cli_diagnostics, diagnostic_logger
 from . import _completion
@@ -47,9 +48,8 @@ from .applydiff import (
     _check_file_operation,
     apply_diff,
     extract_diff_blocks,
-    resolve_within,
-    UnsafePathError,
     parse_diff_per_file,
+    _disk_targets,
     _patch_groups,
     apply_patch_to_content,
     apply_adapted_identifiers,
@@ -60,7 +60,7 @@ from .applydiff import (
 from .prompts import APPLY_REGION_PROMPT, APPLY_REMINDER, APPLY_SYSTEM_PROMPT, DIFF_TOOL_PROMPT, model_user_prompt
 from .repair_window import arepair_with_windows, repair_with_windows
 from .env import DEFAULT_BASE_URL, DEFAULT_MODEL, get_env
-from .relevance import count_tokens
+from .relevance import _http_status, count_tokens
 
 logger = logging.getLogger(__name__)
 VERBOSE = False
@@ -127,104 +127,47 @@ def color_code_diff(diff_text: str) -> str:
 
     return '\n'.join(colorized_lines)
 
-def load_gitignore_patterns(gitignore_path):
-    with open(gitignore_path, 'r') as f:
-        patterns = [
-            line.strip() for line in f if line.strip() and not line.startswith('#')
-        ]
-    return patterns
+def load_project_files(project_dir: str | Path, cwd: str | Path) -> list[tuple[str, str]]:
+    """Scan UTF-8 files using the ignore rules in cwd, independent of the process cwd.
 
-def is_ignored(filepath, gitignore_patterns):
-    filepath = Path(filepath).resolve()
-    ignored = False
-
-    for pattern in gitignore_patterns:
-        if pattern.startswith('!'):
-            negated_pattern = pattern[1:]
-            if fnmatch.fnmatch(str(filepath), negated_pattern) or fnmatch.fnmatch(str(filepath.relative_to(Path.cwd())), negated_pattern):
-                ignored = False
-        else:
-            relative_path = str(filepath.relative_to(Path.cwd()))
-            if fnmatch.fnmatch(str(filepath), pattern) or fnmatch.fnmatch(relative_path, pattern):
-                ignored = True
-                break
-            if pattern in relative_path:
-                ignored = True
-                break
-
-    # Ensure .gitignore itself is not ignored unless explicitly mentioned
-    if filepath.name == ".gitignore" and not any(pattern == ".gitignore" for pattern in gitignore_patterns):
-        ignored = False
-
-    return ignored
-
-def list_files_and_dirs(path, ignore_list=None):
-    if ignore_list is None:
-        ignore_list = []
-
-    result = []
-
-    # List all items in the current directory
-    for item in os.listdir(path):
-        item_path = os.path.join(path, item)
-
-        if is_ignored(item_path, ignore_list):
-            continue
-
-        # Add the item to the result list
-        result.append(item_path)
-
-        # If it's a directory, recurse into it
-        if os.path.isdir(item_path):
-            result.extend(list_files_and_dirs(item_path, ignore_list))
-
-    return result
-
-# Function to load project files considering .gitignore
-def load_project_files(project_dir: str | Path, cwd: str | Path) -> list[tuple[str, str]]: 
-    """Load project files while respecting .gitignore and .gptignore rules.
-    
-    Recursively scans directories, skipping:
-    - Files/directories matching patterns in .gitignore/.gptignore
-    - Binary files that can't be decoded as UTF-8 text
-    
-    Args:
-        project_dir: Root directory to scan for files
-        cwd: Base directory for resolving ignore files
-    
-    Returns:
-        List of (absolute_path, file_content) tuples
-    
-    Note:
-        Reports skipped files via logging
+    Return absolute paths in reproducible order. Directory traversal skips symlinks
+    so it cannot silently include an unrelated tree or follow a cycle.
     """
     log = diagnostic_logger(logger)
-    ignore_paths = [Path(cwd) / ".gitignore", Path(cwd) / ".gptignore"]
-    gitignore_patterns = [".gitignore", "diff.patch", "prompt.txt", ".*", ".gptignore", "*.pdf", "*.docx", ".git", "*.orig", "*.rej", "*.diff"]
+    root, base = Path(project_dir).absolute(), Path(cwd).absolute()
+    patterns = [".*", "diff.patch", "prompt.txt", "*.pdf", "*.docx", "*.orig", "*.rej", "*.diff"]
+    for name in (".gitignore", ".gptignore"):
+        source = base / name
+        if source.is_file():
+            patterns.extend(source.read_text(encoding="utf-8").splitlines())
+    rules = GitIgnoreSpec.from_lines(patterns)
+    if not root.is_relative_to(base):
+        base = root
 
-    for p in ignore_paths:
-        if p.exists():
-            with open(p, 'r') as f:
-                gitignore_patterns.extend([line.strip() for line in f if line.strip() and not line.startswith('#')])
-
-    project_files = []
-    for file in list_files_and_dirs(project_dir, gitignore_patterns):
-        if os.path.isfile(file):
-            try:
-                with open(file, 'r', newline='') as f:
-                    content = f.read()
-                log.debug("%s", file)
-                project_files.append((file, content))
-            except UnicodeDecodeError:
-                log.info("Skipping file %s due to UnicodeDecodeError", file)
+    def scan(directory):
+        for item in sorted(directory.iterdir()):
+            if item.is_symlink() or item.name == ".git":
                 continue
+            is_dir = item.is_dir()
+            relative = item.relative_to(base).as_posix() + ("/" if is_dir else "")
+            if rules.match_file(relative):
+                continue
+            if is_dir:
+                yield from scan(item)
+            elif item.is_file():
+                try:
+                    content = item.read_bytes().decode("utf-8")
+                except UnicodeDecodeError:
+                    log.info("Skipping non-UTF-8 file %s", item)
+                    continue
+                log.debug("%s", item)
+                yield str(item), content
 
-    if log is not logger:
-        log.info("")  # CLI separator after each directory scan
-    return project_files
+    return list(scan(root))
+
 
 def load_prepend_file(file):
-    with open(file, 'r') as f:
+    with open(file, 'r', encoding='utf-8') as f:
         return f.read()
 
 def domain_for_url(base_url):
@@ -270,8 +213,19 @@ def _convert_openai_message_to_anthropic(message):
 
 
 def resolve_api_key(api_key: str | None = None) -> str | None:
-    """Prefer an explicit key, then ``PATCHLING_LLM_API_KEY``."""
-    return api_key or get_env("PATCHLING_LLM_API_KEY")
+    """Use the environment only when the caller omitted the key."""
+    return get_env("PATCHLING_LLM_API_KEY") if api_key is None else api_key
+
+
+def _provider_key(api_key, *, repair=False):
+    # Passing None to the OpenAI SDK can reuse an unrelated OPENAI_API_KEY
+    # for the configured provider. Check only at the real transport boundary.
+    if not api_key or not api_key.strip():
+        message = "Set PATCHLING_LLM_API_KEY or pass api_key before sending a model request."
+        if repair:
+            message += " For the apply CLI, set PATCHLING_SMARTAPPLY_API_KEY or try --local-only."
+        raise ValueError(message)
+    return api_key.strip()
 
 
 def resolve_base_url(base_url: str | None = None) -> str:
@@ -282,6 +236,13 @@ def resolve_base_url(base_url: str | None = None) -> str:
 def resolve_model(model: str | None = None) -> str:
     """Prefer an explicit model, then ``PATCHLING_MODEL``, then ``DEFAULT_MODEL``."""
     return model or get_env("PATCHLING_MODEL", DEFAULT_MODEL) or DEFAULT_MODEL
+
+
+def _uses_anthropic_messages(base_url):
+    """Select the direct endpoint by origin, never by a substring in a proxy URL."""
+    parsed = urlparse(base_url)
+    return (parsed.scheme == "https" and parsed.hostname == "api.anthropic.com"
+            and parsed.port in (None, 443))
 
 
 def _anthropic_request(api_key, model, messages, max_tokens, temperature, budget_tokens, timeout):
@@ -327,10 +288,12 @@ def _anthropic_response(response_data):
     if 'error' in response_data:
         raise RuntimeError(f"Error from Anthropic API: {response_data['error']}")
     stop_reason = response_data.get("stop_reason")
-    if stop_reason in ("max_tokens", "model_context_window_exceeded", "pause_turn", "refusal"):
+    if stop_reason in ("max_tokens", "model_context_window_exceeded", "pause_turn", "refusal", "tool_use"):
         raise IncompleteCompletionError(f"LLM completion was incomplete (stop_reason: {stop_reason}).")
 
     # Get content from the response
+    if not isinstance(response_data.get("content"), list):
+        raise ValueError("Anthropic returned no content blocks.")
     thinking_items = [item["thinking"] for item in response_data["content"] if item["type"] == "thinking"]
     text_items = [item["text"] for item in response_data["content"] if item["type"] == "text"]
     if not text_items:
@@ -343,8 +306,9 @@ def _anthropic_response(response_data):
         message_content = text_content
 
     # Extract token usage information
-    input_tokens = response_data["usage"]["input_tokens"]
-    output_tokens = response_data["usage"]["output_tokens"]
+    usage = response_data.get("usage") or {}
+    input_tokens = usage.get("input_tokens", 0)
+    output_tokens = usage.get("output_tokens", 0)
     total_tokens = input_tokens + output_tokens
 
     usage = SimpleNamespace(prompt_tokens=input_tokens, completion_tokens=output_tokens, total_tokens=total_tokens)
@@ -370,7 +334,8 @@ def _chat_request(model, messages, max_tokens, temperature, reasoning_effort=Non
 def _checked_chat_response(response, request, reasoning_effort):
     choices = _completion.field(response, "choices")
     if choices:
-        _completion.check_finish_reason(_completion.field(choices[0], "finish_reason"))
+        _completion.check_finish_reason(_completion.field(choices[0], "finish_reason"),
+                                        _completion.field(choices[0], "message"))
     if reasoning_effort:
         note_effort_sent(response, request.get("reasoning_effort", ""))
     return response
@@ -390,7 +355,8 @@ def call_llm(
     on_token: Callable[[str], None] | None = None,
     max_retries: int = 3,
 ) -> Any:
-    if "api.anthropic.com" in base_url:
+    api_key = _provider_key(api_key)
+    if _uses_anthropic_messages(base_url):
         request = _anthropic_request(api_key, model, messages, max_tokens, temperature, budget_tokens, timeout)
 
         def send():
@@ -423,7 +389,8 @@ def call_llm(
 @asynccontextmanager
 async def _async_completion(api_key, base_url, max_retries=0):
     """Open one transport for a generation or relevance-filter operation."""
-    if "api.anthropic.com" in base_url:
+    api_key = _provider_key(api_key)
+    if _uses_anthropic_messages(base_url):
         async with httpx.AsyncClient(timeout=None) as client:
             async def complete(model, messages, max_tokens, temperature, budget_tokens=None,
                                reasoning_effort=None, on_token=None, timeout=None):
@@ -602,9 +569,7 @@ def _diff_request(system_prompt, user_prompt, files_content, model, base_url, im
 
 def _parse_diff_response(response, start_time, on_usage, _cli_logger=None):
     log = _cli_logger or logger
-    choice = _completion.field(response, "choices")[0]
-    _completion.check_finish_reason(_completion.field(choice, "finish_reason"))
-    full_response = _completion.field(_completion.field(choice, "message"), "content").strip()
+    full_response = _completion.assistant_text(response).strip()
     if log.isEnabledFor(logging.DEBUG):
         log.debug("Debug: Raw LLM Response\n---\n%s\n---", full_response)
     else:
@@ -958,6 +923,24 @@ def smartapply_detailed(
     )
 
 
+@dataclass
+class _RepairBatch:
+    """Stop new provider calls across files, repeated sections and excerpts."""
+
+    reason: str | None = None
+
+    def failed(self, exc, *, stop_on_error=False):
+        status = _http_status(exc)
+        if status in (401, 402, 403):
+            self.reason = f"Repair skipped after a provider rejection (HTTP {status})."
+        elif stop_on_error:
+            self.reason = "Repair skipped because another file failed."
+
+    def check(self):
+        if self.reason:
+            raise SmartApplyError(self.reason)
+
+
 def _run_smartapply(
     diff_text: str,
     files: dict[str, str],
@@ -982,18 +965,21 @@ def _run_smartapply(
     outcomes: dict[str, SmartApplyFileResult] = {}
     errors = []
     lock = Lock()
+    batch = _RepairBatch()
 
     def apply_file(path, original, patch):
         local = _try_local_apply(path, original, patch)
         if local is not None:
             return local
         updated = _model_repair(
-            path, original or "", patch, model, api_key=api_key, base_url=base_url,
+            path, original or "", patch, model, batch=batch, api_key=api_key, base_url=base_url,
             max_tokens=max_tokens, timeout=timeout,
         )
         return "llm", updated
 
     def process_file(file_patch):
+        if raise_errors and batch.reason:
+            return
         path, sections = file_patch
         try:
             status, content = "clean", originals[path]
@@ -1010,6 +996,7 @@ def _run_smartapply(
                     errors.append(exc)
                 else:
                     outcomes[path] = SmartApplyFileResult(path, "failed", str(exc))
+                batch.failed(exc, stop_on_error=raise_errors)
 
     with ThreadPoolExecutor(max_workers=concurrency) as pool:
         list(pool.map(process_file, parsed_diffs))
@@ -1099,7 +1086,7 @@ async def asmartapply(
         return result
 
     async with AsyncOpenAI(
-        api_key=resolve_api_key(api_key), base_url=resolve_base_url(base_url), max_retries=0,
+        api_key=_provider_key(resolve_api_key(api_key), repair=True), base_url=resolve_base_url(base_url), max_retries=0,
     ) as client:
         async def rewrite(item):
             path, original, sections = item
@@ -1135,7 +1122,8 @@ async def asmartapply(
 def parse_arguments():
     from . import __version__
 
-    parser = argparse.ArgumentParser(description='Preview a prompt, generate a diff for review, or apply it to the project.')
+    parser = argparse.ArgumentParser(allow_abbrev=False,
+                                     description='Preview a prompt, generate a diff for review, or apply it to the project.')
     parser.add_argument('--version', action='version', version=f'%(prog)s {__version__}')
     parser.add_argument('prompt', type=str, help='Prompt that runs on the codebase.')
     parser.add_argument('--apply', action='store_true', help='Generate a diff and apply it to disk. Takes precedence over --call.')
@@ -1157,32 +1145,32 @@ def parse_arguments():
 
     parser.add_argument('--image', action='append', default=[], help='Path to an image file to include in the request. Can be provided multiple times.')
 
-    parser.add_argument('--nowarn', action='store_true', help='Disable large token warning')
+    parser.add_argument('--nowarn', action='store_true', help='Skip confirmation before filtering or generating with over 10,000 estimated text tokens and no explicit paths.')
     parser.add_argument('--anthropic_budget_tokens', type=int, default=None, help='Budget tokens for Anthropic extended thinking')
     parser.add_argument('--verbose', action='store_true', help='Enable verbose output with detailed information')
     parser.add_argument(
         '--filter-relevant', action='store_true',
-        help='Ask a cheap model which files are relevant to the prompt, and send only the yes files to generate the diff.')
+        help='Ask a model which files are relevant before generating a diff. Unclear answers keep the file.')
     parser.add_argument(
         '--filter-model', type=str, default=None,
         help='Model for --filter-relevant (default: $PATCHLING_FILTER_MODEL or xiaomi/mimo-v2.6-flash).')
     parser.add_argument(
-        '--filter-concurrency', type=int, default=8,
+        '--filter-concurrency', type=int,
         help='Maximum number of relevance checks to run at once (default: 8).')
     parser.add_argument(
         '--filter-cache', type=str, default=None,
         help='On-disk JSON cache for relevance decisions. The key hashes prompt version, model, output-token limit, the effort actually sent, task, file path, mode, preview note, and the body sent.')
     parser.add_argument(
         '--filter-max-bytes', type=int, default=None,
-        help='Skip the relevance model for files larger than this many bytes (default: 200000; 0 disables).')
+        help='Apply --filter-oversize above this byte limit (default: 200000; 0 disables).')
     parser.add_argument(
         '--filter-max-tokens', type=int, default=None,
-        help='Skip the relevance model for files larger than this many tokens (default: 12000; 0 disables).')
+        help='Apply --filter-oversize above this token estimate (default: 12000; 0 disables).')
     parser.add_argument(
-        '--filter-oversize', choices=('include', 'exclude', 'truncate'), default='truncate',
+        '--filter-oversize', choices=('include', 'exclude', 'truncate'),
         help='What to do with files over the size/token threshold: include, exclude, or truncate (default: truncate).')
     parser.add_argument(
-        '--filter-binary', choices=('include', 'exclude', 'truncate'), default='exclude',
+        '--filter-binary', choices=('include', 'exclude', 'truncate'),
         help='What to do with binary files: include, exclude, or truncate to a path-only preview (default: exclude).')
     parser.add_argument(
         '--filter-decisions', type=str, default=None,
@@ -1199,7 +1187,34 @@ def parse_arguments():
     parse_fn = parser.parse_args
     if hasattr(parser, "parse_intermixed_args"):
         parse_fn = parser.parse_intermixed_args
-    return parse_fn()
+    args = parse_fn()
+    if not args.prompt.strip():
+        parser.error("Enter a nonempty goal.")
+    if args.max_tokens is not None and args.max_tokens <= 0:
+        parser.error("--max_tokens must be positive.")
+    if not 0 <= args.temperature <= 2:
+        parser.error("--temperature must be between 0 and 2.")
+    # Do not silently send an unfiltered prompt when a caller supplied
+    # exclusions or other filter settings but missed the opt-in flag.
+    if not args.filter_relevant:
+        for name, value in vars(args).items():
+            if name.startswith("filter_") and value is not None and value is not False:
+                parser.error(f"Add --filter-relevant to use --{name.replace('_', '-')}.")
+    for name in ("model", "applymodel", "filter_model", "filter_cache", "filter_decisions"):
+        value = getattr(args, name)
+        if value is not None and not value.strip():
+            parser.error(f"--{name.replace('_', '-')} needs a value.")
+    if any(not pattern.strip() for pattern in args.filter_skip_pattern or ()):
+        parser.error("--filter-skip-pattern needs a pattern.")
+    if args.filter_concurrency is None:
+        args.filter_concurrency = 8
+    args.filter_oversize = args.filter_oversize or "truncate"
+    args.filter_binary = args.filter_binary or "exclude"
+    if args.filter_concurrency <= 0:
+        parser.error("--filter-concurrency must be positive.")
+    if any(n is not None and n < 0 for n in (args.filter_max_bytes, args.filter_max_tokens)):
+        parser.error("Filter limits must be nonnegative. Use 0 to disable a limit.")
+    return args
 
 def absolute_to_relative(absolute_path):
     cwd = os.getcwd()
@@ -1209,8 +1224,9 @@ def absolute_to_relative(absolute_path):
 def colorize_warning_warning(message):
     return f"\033[91m\033[1m{message}\033[0m"
 
-def _model_repair(path, original, patch, model, *, force_model=False, **kwargs):
+def _model_repair(path, original, patch, model, *, batch, force_model=False, **kwargs):
     def repair(source, diff, windowed):
+        batch.check()
         options = {**kwargs, "windowed": True} if windowed else kwargs
         response = call_llm_for_apply_with_think_tool_available(
             path, source, diff, model, preserve_whitespace=True, **options,
@@ -1244,7 +1260,7 @@ def _validated_rewrite(path, original, patch, updated, force_model=False):
         raise SmartApplyError(f"LLM output for {path} is empty or drastically shorter than the file")
     if not llm_output_respects_diff(original, updated, patch):
         raise SmartApplyError(
-            f"LLM output for {path} changed lines other than the diff's additions and deletions"
+            f"LLM output for {path} did not match the diff's additions and deletions"
         )
     return updated
 
@@ -1345,7 +1361,8 @@ def call_llm_for_apply(
         >>> print(updated)
         def new(): pass"""
     request = _apply_request(file_path, original_content, file_diff, model, extra_prompt, max_tokens, timeout, windowed)
-    client = OpenAI(api_key=resolve_api_key(api_key), base_url=resolve_base_url(base_url), max_retries=0)
+    client = OpenAI(api_key=_provider_key(resolve_api_key(api_key), repair=True),
+                    base_url=resolve_base_url(base_url), max_retries=0)
     start_time = time.time()
     response = client.chat.completions.create(**request)
     return _apply_response(response, file_path, start_time)
@@ -1377,11 +1394,10 @@ Diff to apply:
 
 
 def _apply_response(response, file_path, start_time):
-    choice = response.choices[0]
-    _completion.check_finish_reason(_completion.field(choice, "finish_reason"))
-    full_response = choice.message.content
-    if full_response is None:
-        raise SmartApplyError(f"LLM returned no content while applying {file_path}")
+    try:
+        full_response = _completion.assistant_text(response)
+    except ValueError as exc:
+        raise SmartApplyError(f"LLM returned no content while applying {file_path}. {exc}") from exc
     elapsed = time.time() - start_time
     minutes, seconds = divmod(int(elapsed), 60)
     time_str = f"{minutes}m {seconds}s" if minutes else f"{seconds}s"
@@ -1432,16 +1448,16 @@ def smart_apply_patch(project_dir, diff_text, user_prompt, args, original_files=
     a project-wide transaction. The in-memory public ``smartapply`` API keeps
     its existing return and exception contract.
     """
-    from pathlib import Path
     start_time = time.time()
     try:
         parsed_diffs = _patch_groups(diff_text)
-    except PatchError as exc:
+        if original_files is not None:
+            original_files = {str(Path(path)): text for path, text in original_files.items()}
+        targets = _disk_targets(project_dir, (path for path, _ in parsed_diffs), original_files=original_files)
+    except (ValueError, OSError, RuntimeError) as exc:
         print(colorize_warning_warning(str(exc)))
         return SmartApplyResult(error=str(exc))
-    print("Found", len(parsed_diffs), "files in diff, processing smart apply concurrently:")
     green = "\033[92m"
-    red = "\033[91m"
     blue = "\033[94m"
     reset = "\033[0m"
 
@@ -1451,25 +1467,37 @@ def smart_apply_patch(project_dir, diff_text, user_prompt, args, original_files=
         if args.beep:
             print("\a")
         return SmartApplyResult(error=message)
+    noun = "file" if len(parsed_diffs) == 1 else "files"
+    print(f"Applying patch to {len(parsed_diffs)} {noun}.")
     success_files = []
     skipped_files = []
     failures = {}
     success_lock = Lock()
+    batch = _RepairBatch()
+
+    def record(file_path, changed):
+        with success_lock:
+            if changed:
+                print(f"Updated {file_path}.")
+                success_files.append(file_path)
+            else:
+                print(f"No changes needed for {file_path}.")
+                skipped_files.append(file_path)
 
     def process_file(file_patch):
         file_path, sections = file_patch
         try:
-            full_path = resolve_within(project_dir, file_path)
+            full_path = targets[file_path]
             if VERBOSE:
                 print(f"Processing file: {file_path}")
             if is_parsed_edit_block(sections[0]):
-                apply_edit_files(project_dir, [(file_path, sections[0])], original_files=original_files)
-                with success_lock:
-                    success_files.append(file_path)
+                changed = apply_edit_files(project_dir, [(file_path, sections[0])], original_files=original_files)
+                record(file_path, changed)
                 return
             # Compare the prompt snapshot with disk before requesting repairs
             # and recheck before writing, including for creates and deletes.
             def read_current():
+                _disk_targets(project_dir, [file_path], original_files=original_files)
                 try:
                     return full_path.read_bytes().decode("utf-8")
                 except FileNotFoundError:
@@ -1482,8 +1510,8 @@ def smart_apply_patch(project_dir, diff_text, user_prompt, args, original_files=
                     skipped_files.append(file_path)
                 return
 
-            if original_files is not None and file_path in original_files:
-                mapped = original_files[file_path]
+            if original_files is not None and str(Path(file_path)) in original_files:
+                mapped = original_files[str(Path(file_path))]
                 if isinstance(mapped, (bytes, bytearray)):
                     mapped = bytes(mapped).decode("utf-8")
                 if original_content != mapped:
@@ -1511,7 +1539,6 @@ def smart_apply_patch(project_dir, diff_text, user_prompt, args, original_files=
             else:
                 base_url = resolve_base_url(None)
 
-            print(f"Running smartapply in parallel for '{file_path}' using model '{green}{model}{reset}' from '{blue}{domain_for_url(base_url)}{reset}'...")
             with cli_diagnostics(getattr(args, "verbose", False)):
                 updated_content = original_content
                 for file_diff in sections:
@@ -1519,25 +1546,27 @@ def smart_apply_patch(project_dir, diff_text, user_prompt, args, original_files=
                     if operation is not None:
                         _, updated_content = operation
                     else:
+                        batch.check()
+                        print(f"Applying {file_path} using model {green}{model}{reset} at {blue}{domain_for_url(base_url)}{reset}.")
                         updated_content = _model_repair(
-                            file_path, updated_content or "", file_diff, model, force_model=True,
+                            file_path, updated_content or "", file_diff, model, batch=batch, force_model=True,
                             api_key=api_key, base_url=base_url,
                             extra_prompt=f"This changeset is from the following instructions:\n{user_prompt}",
                             max_tokens=args.max_tokens)
             if read_current() != original_content:
                 raise SmartApplyError("File changed while applying the patch")
-            if updated_content is None:
+            changed = updated_content != original_content
+            if changed and updated_content is None:
                 full_path.unlink(missing_ok=True)
-            elif updated_content != original_content:
+            elif changed:
                 full_path.parent.mkdir(parents=True, exist_ok=True)
                 full_path.write_text(updated_content, encoding="utf-8", newline='')
-            print(f"\033[1;32mSuccessful 'smartapply' update {file_path}.\033[0m")
-            with success_lock:
-                success_files.append(file_path)
+            record(file_path, changed)
         except Exception as e:
-            print(f"\033[1;31mFailed to process {file_path}: {str(e)}\033[0m")
             with success_lock:
+                batch.failed(e)
                 failures[file_path] = str(e)
+            print(f"\033[1;31mFailed to process {file_path}: {str(e)}\033[0m")
 
     with ThreadPoolExecutor(max_workers=_DEFAULT_APPLY_CONCURRENCY) as pool:
         list(pool.map(process_file, parsed_diffs))
@@ -1545,12 +1574,14 @@ def smart_apply_patch(project_dir, diff_text, user_prompt, args, original_files=
     minutes, seconds = divmod(int(elapsed), 60)
     time_str = f"{minutes}m {seconds}s" if minutes else f"{seconds}s"
     if failures:
-        print(f"\033[1;31mSmart apply completed in {time_str} with failures for {len(failures)} files:\033[0m")
+        failed = "file" if len(failures) == 1 else "files"
+        print(f"\033[1;31mSmart apply completed in {time_str} with failures for {len(failures)} {failed}:\033[0m")
         for file, message in sorted(failures.items()):
             print(f"  - {file}: {message}")
         print("Successful file changes may remain; inspect the project before retrying.")
     else:
-        print(f"\033[1;32mSmart apply completed successfully in {time_str}: {len(success_files)} files changed, {len(skipped_files)} already absent.\033[0m")
+        written = "file" if len(success_files) == 1 else "files"
+        print(f"\033[1;32mSmart apply completed successfully in {time_str}: {len(success_files)} {written} changed, {len(skipped_files)} unchanged or already absent.\033[0m")
     if args.beep:
         print("\a")
     return SmartApplyResult(
@@ -1570,12 +1601,13 @@ def save_files(files_dict: dict[str, str], target_directory: str | Path) -> None
         target_directory (str or Path): The directory where files will be saved.
     """
     target_directory = Path(target_directory)
+    targets = _disk_targets(target_directory, files_dict)
     # Create the target directory if it doesn't exist.
     target_directory.mkdir(parents=True, exist_ok=True)
     
     for file_path, content in files_dict.items():
         # Create the full path for the file.
-        full_path = resolve_within(target_directory, file_path)
+        full_path = targets[file_path]
         
         # Ensure parent directories exist.
         full_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1586,11 +1618,10 @@ def save_files(files_dict: dict[str, str], target_directory: str | Path) -> None
         logger.info("Saved: %s", full_path)
 
 def _apply_relevance_filter(project_files, task, args):
-    """Keep only files the relevance filter marks yes.
+    """Narrow the generation prompt, retaining inconclusive answers.
 
-    ``project_files`` is the CLI's list of ``(absolute_path, content)``.
-    Decisions are keyed by the path relative to the working directory, which
-    is also the path serialized into the environment.
+    Decisions use working-directory-relative paths, just like the prompt.
+    The caller keeps the original snapshot for stale checks and repair.
     """
     from .relevance import dump_decisions, filter_relevant, format_filter_summary
 
@@ -1630,15 +1661,27 @@ def _apply_relevance_filter(project_files, task, args):
         print(f"\033[1;31mRelevance filter failed: {exc}\033[0m")
         sys.exit(1)
 
-    print(format_filter_summary(result, verbose=getattr(args, "verbose", False)))
+    if not result.rejected_status:
+        print(format_filter_summary(result, verbose=getattr(args, "verbose", False)))
     if getattr(args, "filter_decisions", None):
         dump_decisions(result, args.filter_decisions)
         print(f"Wrote relevance decisions to {args.filter_decisions}")
 
+    if result.rejected_status:
+        action = "Check your balance." if result.rejected_status == 402 else "Check your key and model access."
+        raise ValueError(f"Provider rejected the filter (HTTP {result.rejected_status}). {action}")
+
+    generating = getattr(args, "call", False) or getattr(args, "apply", False)
+    checked = [d for d in result.decisions if d.skipped_reason in (None, "truncated")]
+    if generating and checked and all(d.failed_open for d in checked):
+        raise ValueError("All answers were uncertain. Check the filter model or rerun without --filter-relevant.")
     kept = set(result.files)
     narrowed = [(file, content) for rel, file, content in order if rel in kept]
     if not narrowed:
-        print("\033[1;33mRelevance filter kept 0 files. The diff will be generated with an empty environment.\033[0m")
+        if generating:
+            print("Relevance filter kept 0 files. Generating from the goal without source files.")
+        else:
+            print("Relevance filter kept 0 files. The prompt will contain no source files.")
     return narrowed
 
 
@@ -1646,13 +1689,130 @@ def _save_review_diff(path: Path, diff_text: str) -> None:
     """Publish the complete patch without replacing a concurrent writer's file."""
     if not parse_diff_per_file(diff_text):
         raise ValueError("the response contains no file patches")
+    _save_new_text(path, diff_text)
+
+
+def _save_new_text(path: Path, text: str) -> None:
+    """Publish a complete, private UTF-8 file only if the path is still unused."""
     staged = tempfile.NamedTemporaryFile(dir=path.parent, prefix=".patchling-", delete=False)
     try:
         with staged:
-            staged.write(diff_text.encode("utf-8"))
+            staged.write(text.encode("utf-8"))
         os.link(staged.name, path)
     finally:
         Path(staged.name).unlink(missing_ok=True)
+
+
+def _check_filter_output(path, option, *, cache=False):
+    if path.is_symlink():
+        raise ValueError(f"{option} cannot replace a symbolic link: {path}")
+    if not path.exists():
+        for parent in path.parents:
+            if parent.exists() or parent.is_symlink():
+                if not parent.is_dir() or not os.access(parent, os.W_OK | os.X_OK):
+                    raise ValueError(f"{option} requires a writable directory: {parent}")
+                break
+        return
+    if not path.is_file() or path.stat().st_nlink > 1:
+        raise ValueError(f"{option} requires a separate regular file: {path}")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (UnicodeError, json.JSONDecodeError):
+        data = None
+    valid = isinstance(data, dict) and (
+        (data.get("version") == 1 and isinstance(data.get("entries"), dict))
+        if cache else
+        (isinstance(data.get("decisions"), list) and isinstance(data.get("files"), list))
+    )
+    if not valid:
+        raise ValueError(f"{option} would overwrite an unrelated file: {path}. Choose another path.")
+
+
+def _filter_outputs(args) -> set[Path]:
+    """Keep previous reports out of their own inputs and refuse unrelated destinations."""
+    outputs = set()
+    if not args.filter_relevant:
+        return outputs
+    for name, value in (("--filter-cache", args.filter_cache), ("--filter-decisions", args.filter_decisions)):
+        if not value:
+            continue
+        path = Path(value)
+        resolved = path.resolve()
+        reserved = outputs | {Path("diff.patch").resolve(), Path("prompt.txt").resolve()}
+        if any(resolved.is_relative_to(other) or other.is_relative_to(resolved) for other in reserved):
+            raise ValueError(f"{name} needs a separate output file: {path}")
+        _check_filter_output(path, name, cache=name == "--filter-cache")
+        outputs.add(resolved)
+    return outputs
+
+
+def _cli_project_files(args, root):
+    outputs = _filter_outputs(args)
+    files = {}
+    for name in args.files or [root]:
+        path = Path(name)
+        if path.is_file():
+            if path.resolve() in outputs:
+                raise ValueError(f"A filter output is also an input: {path}. Choose another output.")
+            try:
+                files[absolute_to_relative(path)] = path.read_bytes().decode("utf-8")
+            except UnicodeDecodeError as exc:
+                raise ValueError(f"Expected a UTF-8 text file: {path}") from exc
+        elif path.is_dir():
+            for file, text in load_project_files(path, root):
+                if not outputs or Path(file).resolve() not in outputs:
+                    files[absolute_to_relative(file)] = text
+        else:
+            raise ValueError(f"Input file or directory not found: {path}")
+    return list(files.items())
+
+
+def _cli_prepend(value):
+    if not value:
+        return ""
+    if value.lower().startswith(("http://", "https://")):
+        import urllib.request
+        try:
+            with urllib.request.urlopen(value, timeout=30) as response:
+                value = response.read().decode("utf-8")
+        except (OSError, ValueError, HTTPException) as exc:
+            raise ValueError(f"Could not read the complete --prepend URL as UTF-8: {exc}") from exc
+    elif os.path.isfile(value):
+        value = load_prepend_file(value)
+    return value + "\n" if value else ""
+
+
+def _clipboard_command():
+    if sys.platform == "darwin" and shutil.which("pbcopy"):
+        return ["pbcopy"]
+    if sys.platform.startswith("linux"):
+        if shutil.which("wl-copy"):
+            return ["wl-copy"]
+        if shutil.which("xclip"):
+            return ["xclip", "-selection", "clipboard"]
+    return None
+
+
+def _save_preview(prompt):
+    command = _clipboard_command()
+    if command:
+        try:
+            subprocess.run(command, input=prompt.encode("utf-8"), check=True)
+            return f"clipboard ({command[0]})"
+        except (OSError, subprocess.SubprocessError) as exc:
+            print(f"Clipboard write failed: {exc}. Trying prompt.txt.")
+    _save_new_text(Path("prompt.txt"), prompt)
+    return "prompt.txt"
+
+
+def _cli_files_content(project_files, *, verbose=False):
+    parts = []
+    for file, content in project_files:
+        rel = absolute_to_relative(file)
+        if verbose:
+            print(f"Including {_count_prompt_tokens(content):5d} tokens", rel)
+        parts.append(f"File: {rel}\nContent:\n{content}\n")
+    return "".join(parts)
 
 
 def main():
@@ -1670,126 +1830,75 @@ def main():
     if args.call and not args.apply and os.path.lexists(review_path):
         print(f"Refusing to overwrite {review_path}. Move it before generating a new patch.")
         return 1
+    if not args.call and not args.apply and not _clipboard_command() and os.path.lexists("prompt.txt"):
+        print("Refusing to overwrite prompt.txt. Move it before creating another preview.")
+        return 1
+
+    if (args.apply or args.call) and not (resolve_api_key() or "").strip():
+        print("Set PATCHLING_LLM_API_KEY before generating a diff.")
+        return 1
 
     try:
+        with cli_diagnostics(args.verbose):
+            original_project_files = _cli_project_files(args, project_dir)
         encoded_images = load_images(args.image)
-    except FileNotFoundError as e:
-        print(f"\033[1;31mError loading image: {e}\033[0m")
-        sys.exit(1)
+        prepend = _cli_prepend(args.prepend)
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(f"Could not prepare the prompt: {exc}")
+        return 1
 
-    with cli_diagnostics(args.verbose):
-        # Load project files, defaulting to current working directory if no additional paths are specified
-        if not args.files:
-            project_files = load_project_files(project_dir, project_dir)
-        else:
-            project_files = []
-            for additional_path in args.files:
-                if os.path.isfile(additional_path):
-                    with open(additional_path, 'r', newline='') as f:
-                        project_files.append((additional_path, f.read()))
-                elif os.path.isdir(additional_path):
-                    project_files.extend(load_project_files(additional_path, project_dir))
+    system_prompt = prepend + "Output a full unified git diff into a ```diff block(diff --git ...)"
+    prompt_prefix = f"{system_prompt}\n\n{user_prompt}\n\n"
+    # The filter itself can send every input, even during a preview.
+    if not args.nowarn and not args.files and (args.filter_relevant or args.call or args.apply):
+        token_count = _count_prompt_tokens(prompt_prefix + _cli_files_content(original_project_files))
+        if token_count > 10000:
+            action = "filtering" if args.filter_relevant else "generation"
+            print(f"This is a larger request ({token_count} estimated text tokens before {action}). "
+                  "Disable this warning with --nowarn. Send it? [y/N]")
+            try:
+                confirmation = input().strip().lower()
+            except EOFError:
+                confirmation = ""
+            if confirmation not in ("y", "yes"):
+                print("Request canceled")
+                return 0
 
-    # Keep every loaded file. The filter narrows only the prompt; --apply
-    # still patches the full original map, including files left out of the diff prompt.
-    original_project_files = list(project_files)
+    # Filtering narrows generation only. Compare disk with the full snapshot before writing.
+    project_files = original_project_files
     if args.filter_relevant:
-        project_files = _apply_relevance_filter(project_files, user_prompt, args)
-
-    prepend = args.prepend or ""
-    if prepend.lower().startswith(("http://", "https://")):
         try:
-            import urllib.request
-            with urllib.request.urlopen(prepend) as response:
-                prepend = response.read().decode('utf-8')
-        except Exception as e:
-            print(f"Error fetching prepend content from URL {prepend}: {e}")
-            prepend = ""
-    elif os.path.isfile(prepend):
-        prepend = load_prepend_file(prepend)
+            project_files = _apply_relevance_filter(project_files, user_prompt, args)
+        except ValueError as exc:
+            print(f"Filter stopped. No diff requested. {exc}")
+            return 1
+        except OSError as exc:
+            print(f"Could not save the relevance decisions: {exc}")
+            return 1
 
-    if prepend:
-        prepend += "\n"
-
-    system_prompt = prepend + f"Output a full unified git diff into a ```diff block(diff --git ...)"
-
-    files_content = ""
-    for file, content in project_files:
-        if VERBOSE:
-            print(f"Including {_count_prompt_tokens(content):5d} tokens", absolute_to_relative(file))
-        files_content += f"File: {absolute_to_relative(file)}\nContent:\n{content}\n"
-
-    full_prompt = f"{system_prompt}\n\n{user_prompt}\n\n{files_content}"
-    token_count = _count_prompt_tokens(full_prompt)
+    files_content = _cli_files_content(project_files, verbose=VERBOSE)
     if args.model is None:
         args.model = resolve_model(None)
 
     if not args.call and not args.apply:
-        """
-        For convenience:
-          • macOS & Linux  → copy prompt directly to the system clipboard
-          • Windows        → fall back to prompt.txt (no reliable native clipboard CLI)
-        """
-        wrote_location = None
-
+        full_prompt = prompt_prefix + files_content
+        token_count = _count_prompt_tokens(full_prompt)
         try:
-            if os.name == "nt":
-                # Windows: keep legacy behaviour
-                with open("prompt.txt", "w") as f:
-                    f.write(full_prompt)
-                wrote_location = "prompt.txt"
-            else:
-                # macOS first
-                if sys.platform == "darwin" and shutil.which("pbcopy"):
-                    subprocess.run(["pbcopy"], input=full_prompt.encode(), check=True)
-                    wrote_location = "clipboard (pbcopy)"
-                # Linux – prefer wl-copy, then xclip
-                elif shutil.which("wl-copy"):
-                    subprocess.run(["wl-copy"], input=full_prompt.encode(), check=True)
-                    wrote_location = "clipboard (wl-copy)"
-                elif shutil.which("xclip"):
-                    subprocess.run(
-                        ["xclip", "-selection", "clipboard"],
-                        input=full_prompt.encode(),
-                        check=True,
-                    )
-                    wrote_location = "clipboard (xclip)"
-                # No clipboard utility available – revert to file
-                else:
-                    with open("prompt.txt", "w") as f:
-                        f.write(full_prompt)
-                    wrote_location = "prompt.txt (clipboard utility not found)"
-        except Exception as e:
-            # Any failure falls back to prompt.txt as a safe default
-            print(
-                f"\033[1;31mClipboard write failed: {e}. Falling back to prompt.txt\033[0m"
-            )
-            with open("prompt.txt", "w") as f:
-                f.write(full_prompt)
-            wrote_location = "prompt.txt (clipboard write failed)"
-
+            destination = _save_preview(full_prompt)
+        except FileExistsError:
+            print("Refusing to overwrite prompt.txt. Move it before creating another preview.")
+            return 1
+        except OSError as exc:
+            print(f"Could not save the preview: {exc}")
+            return 1
         print(f"Total tokens: {token_count:5d}")
-        print(f"\033[1;32mWrote full prompt to {wrote_location}.\033[0m")
-        if wrote_location.startswith("prompt.txt"):
-            print(
-                "Tip: install 'xclip' or 'wl-clipboard' to enable automatic clipboard copy on Linux."
-            )
-        exit(0)
-    else:
-        # Validate API key presence before any API operations
-        if not get_env("PATCHLING_LLM_API_KEY"):
-            print("\033[1;31mError: PATCHLING_LLM_API_KEY environment variable required\033[0m")
-            print("Set it with: export PATCHLING_LLM_API_KEY='your-key'")
-            sys.exit(1)
+        print(f"Wrote text preview to {destination}.")
+        if encoded_images:
+            print(f"Image attachments omitted from preview: {len(encoded_images)}.")
+        sys.exit(0)
 
-        # Confirm large requests without specified files
-        if (not args.nowarn) and (not args.files) and token_count > 10000 and (args.call or args.apply):
-            print(f"\033[1;33mThis is a larger request ({token_count} tokens). Disable this warning with --nowarn. Are you sure you want to send it? [y/N]\033[0m")
-            confirmation = input().strip().lower()
-            if confirmation != 'y':
-                print("Request canceled")
-                sys.exit(0)
-        generate_max_tokens = args.max_tokens if args.max_tokens is not None else 30000
+    generate_max_tokens = args.max_tokens if args.max_tokens is not None else 30000
+    try:
         with cli_diagnostics(args.verbose) as cli_logger:
             full_text, diff_text, prompt_tokens, completion_tokens, total_tokens = call_llm_for_diff(
                 system_prompt, user_prompt, files_content, args.model,
@@ -1801,6 +1910,9 @@ def main():
                 images=encoded_images,
                 _cli_logger=cli_logger,
             )
+    except Exception as exc:
+        print(f"Diff generation failed. No proposal saved or applied. {exc}")
+        return 1
 
     exit_status = 0
     if not diff_text.strip():
@@ -1923,15 +2035,27 @@ def strip_bad_output(updated: str, original: str) -> str:
     if close_idx is None:
         return updated
 
+    source = original.splitlines()
+    if open_idx:
+        # Preserve a Markdown document containing its own examples.
+        existing = set(source)
+        if (sum(line.lstrip().startswith("```") for line in source)
+                >= sum(line.lstrip().startswith("```") for line in lines)
+                or any(line.strip() and line.rstrip("\r\n") in existing for line in lines[:open_idx])):
+            return updated
+
     inner = "".join(lines[open_idx + 1:close_idx])
 
-    # If the opener was a bare ``` and the model put the language on the next
-    # line instead (e.g. "```\npython\n..."), drop that stray language tag.
-    if lines[open_idx].strip() == "```":
+    # Only discard a misplaced language label followed by the original first line.
+    if lines[open_idx].strip() == "```" and source and source[0].strip():
         inner_lines = inner.splitlines(keepends=True)
         if len(inner_lines) > 1:
             first_inner = inner_lines[0].strip()
-            if first_inner and " " not in first_inner and first_inner.lower() != "diff":
+            languages = {"python", "py", "javascript", "js", "typescript", "ts", "jsx", "tsx", "html",
+                         "css", "json", "yaml", "rust", "go", "bash", "sh", "ruby", "java", "cpp", "c",
+                         "markdown", "md"}
+            if (first_inner.lower() in languages and first_inner != source[0].strip()
+                    and inner_lines[1].rstrip("\r\n") == source[0]):
                 inner = "".join(inner_lines[1:])
 
     return inner

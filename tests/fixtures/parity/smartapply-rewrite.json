@@ -143,6 +143,51 @@
       "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -1 +1 @@\n-export const timeout = 2500;\n+export const timeout = 5000;\n",
       "modelOutput": "export const timeout = 5000;\nexport const retryDelay = 5000;",
       "expected": "SmartApplyError"
+    },
+    {
+      "id": "unanchored_echo",
+      "original": {
+        "f.txt": "title\nold\nfooter with lots of useful context\nold\nend\n"
+      },
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -12,3 +12,4 @@\n stale upper\n-OLD\n+new\n+extra\n end\n",
+      "modelOutput": "title\nold\nfooter with lots of useful context\nold\nend\n",
+      "expected": "SmartApplyError"
+    },
+    {
+      "id": "unanchored_only_deletion",
+      "original": {
+        "f.txt": "title\nold\nfooter with lots of useful context\nold\nend\n"
+      },
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -12,3 +12,4 @@\n stale upper\n-OLD\n+new\n+extra\n end\n",
+      "modelOutput": "title\nold\nfooter with lots of useful context\nend\n",
+      "expected": "SmartApplyError"
+    },
+    {
+      "id": "unanchored_partial",
+      "original": {
+        "f.txt": "title\nold\nfooter with lots of useful context\nold\nend\n"
+      },
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -12,3 +12,4 @@\n stale upper\n-OLD\n+new\n+extra\n end\n",
+      "modelOutput": "title\nold\nfooter with lots of useful context\nnew\nend\n",
+      "expected": "SmartApplyError"
+    },
+    {
+      "id": "unanchored_only_additions",
+      "original": {
+        "f.txt": "title\nold\nfooter with lots of useful context\nold\nend\n"
+      },
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -12,3 +12,4 @@\n stale upper\n-OLD\n+new\n+extra\n end\n",
+      "modelOutput": "title\nold\nfooter with lots of useful context\nnew\nextra\nold\nend\n",
+      "expected": "SmartApplyError"
+    },
+    {
+      "id": "unanchored_complete",
+      "original": {
+        "f.txt": "title\nold\nfooter with lots of useful context\nold\nend\n"
+      },
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -12,3 +12,4 @@\n stale upper\n-OLD\n+new\n+extra\n end\n",
+      "modelOutput": "title\nold\nfooter with lots of useful context\nnew\nextra\nend\n",
+      "expected": "accept"
     }
   ]
 }
