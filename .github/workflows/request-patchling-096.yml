@@ -1,0 +1,23 @@
+name: Request Patchling 0.9.6 publication
+on:
+  push:
+    branches: [codex/publish-096-069637db]
+    paths: [.github/workflows/request-patchling-096.yml]
+permissions: {}
+jobs:
+  dispatch:
+    if: github.repository == '255BITS/patchling-py' && github.actor == 'mikkel' && github.run_attempt == 1
+    permissions:
+      actions: write
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Dispatch the existing publisher only for the approved main revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api repos/255BITS/patchling-py/commits/main --jq .sha)" = "069637dbf9b8f48e99d0a309d8c884fa1cde6dea"
+          test "$(gh api repos/255BITS/patchling-py/contents/.github/pypi-release.txt?ref=main --jq .content | base64 --decode)" = "0.9.6 071a58d858a1fa3a806dbe48136a63b98c05746c"
+          gh workflow run publish.yml --repo 255BITS/patchling-py --ref main --field version=0.9.6
