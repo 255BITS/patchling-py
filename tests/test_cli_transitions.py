@@ -167,6 +167,54 @@ def test_scan_skips_cycles_and_links(workspace):
     assert load_project_files(src, workspace) == []
 
 
+@pytest.mark.parametrize("root", ["src/../src", "other/../src", "src/sub/.."])
+def test_parent_components_neither_hide_wanted_files_nor_bypass_exclusions(workspace, monkeypatch, root):
+    Path("src/sub").mkdir(parents=True)
+    Path("other").mkdir()
+    Path("src/keep.py").write_text("wanted")
+    Path("src/private.py").write_text("private")
+    Path(".gptignore").write_text("/src/private.py\n")
+    assert load_project_files(root, "other/..") == [(str(workspace / "src/keep.py"), "wanted")]
+    assert load_project_files(root, ".", exclude_paths=["src/keep.py"]) == []
+    assert cli(monkeypatch, "goal", root, "src/sub/../keep.py") == 0
+    text = Path("prompt.txt").read_text()
+    assert text.count(f"File: {Path('src/keep.py')}") == 1
+    assert "wanted" in text and "private" not in text
+
+
+def test_link_parent_cannot_select_one_file_and_authorize_another(workspace, monkeypatch, capsys):
+    Path("src/sub").mkdir(parents=True)
+    Path("src/note.txt").write_text("before\n")
+    Path("note.txt").write_text("before\n")
+    try:
+        Path("via").symlink_to("src/sub", target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks unavailable")
+    monkeypatch.setenv("PATCHLING_LLM_API_KEY", "test")
+    classify = Mock(side_effect=AssertionError("unexpected filter request"))
+    monkeypatch.setattr(core, "call_llm", classify)
+    assert Path("via/../note.txt").samefile("src/note.txt")
+    for path, direct in (("via/..", "src"), ("via/../note.txt", "src/note.txt")):
+        assert cli(monkeypatch, "edit", path, "--apply", "--filter-relevant") == 1
+        assert f"Use the direct path {str(workspace / direct)!r}" in capsys.readouterr().out
+    with pytest.raises(ValueError, match="directory link"):
+        load_project_files("via/..", ".")
+    with pytest.raises(ValueError, match="directory link"):
+        load_project_files("src", "via/..")
+    classify.assert_not_called()
+    core.call_llm_for_diff.assert_not_called()
+    core.smart_apply_patch.assert_not_called()
+    assert Path("src/note.txt").read_text() == Path("note.txt").read_text() == "before\n"
+    assert cli(monkeypatch, "edit", "src/note.txt") == 0
+    assert f"File: {Path('src/note.txt')}" in Path("prompt.txt").read_text()
+
+
+def test_missing_directory_before_parent_cannot_broaden_a_scan(workspace):
+    Path("private.py").write_text("must not be selected")
+    with pytest.raises(ValueError, match="directory not found"):
+        load_project_files("missing/..", ".")
+
+
 @pytest.mark.parametrize("flags", [
     ("--filter-skip-pattern", "private*"), ("--filter-model", "example"),
     ("--filter-no-skip-generated",), ("--filter-max-tokens", "0"),

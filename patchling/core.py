@@ -128,6 +128,26 @@ def color_code_diff(diff_text: str) -> str:
 
     return '\n'.join(colorized_lines)
 
+
+def _input_path(name: str | Path, *, file: bool = False) -> Path:
+    """Remove parent components before matching ignores or naming prompt files."""
+    path = Path(name).absolute()
+    if ".." not in path.parts:
+        return path
+    # abspath/relpath collapse '..' even when its predecessor is a symlink.
+    # Compare the directory on disk. Keep the named leaf so that disk
+    # validation can still reject symbolic links as write targets.
+    directory = path.parent if file else path
+    shorter = Path(os.path.abspath(directory))
+    if not directory.is_dir():
+        raise ValueError(f"Input directory not found: {directory}")
+    if not shorter.is_dir() or not directory.samefile(shorter):
+        direct = directory.resolve() / path.name if file else directory.resolve()
+        raise ValueError(f"A directory link changes what '..' selects in {str(path)!r}. "
+                         f"Use the direct path {str(direct)!r} instead.")
+    return shorter / path.name if file else shorter
+
+
 def load_project_files(project_dir: str | Path, cwd: str | Path, *, exclude_paths=()) -> list[tuple[str, str]]:
     """Scan UTF-8 files using the ignore rules in cwd, independent of the process cwd.
 
@@ -139,7 +159,7 @@ def load_project_files(project_dir: str | Path, cwd: str | Path, *, exclude_path
     if not os.fspath(project_dir).strip() or not os.fspath(cwd).strip():
         raise ValueError("Specify a project directory and ignore root. Use '.' for the current directory.")
     log = diagnostic_logger(logger)
-    root, base = Path(project_dir).absolute(), Path(cwd).absolute()
+    root, base = _input_path(project_dir), _input_path(cwd)
     if isinstance(exclude_paths, (str, os.PathLike)):
         exclude_paths = [exclude_paths]
     excluded = {Path(path).resolve() for path in exclude_paths}
@@ -1807,6 +1827,7 @@ def _cli_project_files(args, root, outputs):
         if outputs and any(path.resolve().is_relative_to(output) for output in outputs):
             raise ValueError(f"A filter output is also an input: {path}. Choose another output.")
         if path.is_file():
+            path = _input_path(path, file=True)
             try:
                 files[absolute_to_relative(path)] = path.read_bytes().decode("utf-8")
             except UnicodeDecodeError as exc:

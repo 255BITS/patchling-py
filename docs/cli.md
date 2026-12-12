@@ -43,7 +43,9 @@ After review, `git apply diff.patch` applies an exact Git-compatible patch. [`pa
 
 With no paths, Patchling scans the current directory. A directory scan skips symlinks, Git metadata and undecodable text. Built-in patterns exclude dotfiles, `prompt.txt`, `diff.patch` and some document and patch formats. The scanner reads Git-style patterns from `.gitignore` and then `.gptignore` in the working directory. A later `!` rule can re-include an ignored file if its parent is scanned.
 
-Files passed explicitly bypass scan exclusions. A missing path or an explicitly named file that cannot be read as UTF-8 stops the command. Overlapping paths contribute each file once. Inspect the preview, especially for credentials and private text.
+Files passed explicitly bypass scan exclusions. If you name a link directly, Patchling can read the file or scan the directory it points to. The scanner skips links encountered inside the directory. A missing path or an explicitly named file that cannot be read as UTF-8 stops the command. Overlapping paths contribute each file once. Inspect the preview, especially for credentials and private text.
+
+An existing path like `src/../src` uses the same scan rules as `src`. If a directory link would make `..` lead to a different directory from the shortened name, the command stops before requesting a patch. Check the direct path shown in the message and use it if it selects the files you intended.
 
 Check shell variables before using them as paths. In this checkout a blank argument such as `patchling "edit" "" --call` stops before scanning or sending files. Version 0.9.6 silently skips an empty file argument and can still send the goal. Use `.` to select the current directory explicitly. As with other explicit paths, this skips the large-scan confirmation.
 
