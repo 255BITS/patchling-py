@@ -7,6 +7,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 
 def _metrics():
     path = Path(__file__).resolve().parents[1] / "bench" / "relevance" / "metrics.py"
@@ -279,7 +281,7 @@ def test_smartapply_failure_keeps_the_diff(monkeypatch):
     run = _bench_run()
 
     def generate(files, task, model, api_key, base_url):
-        return "DIFF", {"prompt_tokens": 2, "completion_tokens": 2, "total_tokens": 4}
+        return "--- a/a.py\n+++ b/a.py\n@@\n-old\n+new\n", {"prompt_tokens": 2, "completion_tokens": 2, "total_tokens": 4}
 
     def explode(*args, **kwargs):
         raise RuntimeError("apply boom")
@@ -287,7 +289,7 @@ def test_smartapply_failure_keeps_the_diff(monkeypatch):
     monkeypatch.setattr(run, "generate_diff_with_usage", generate)
     monkeypatch.setattr("patchling.smartapply", explode)
     outcome = run.run_pipeline({"a.py": "old\n"}, "task", "m", "m", "k", "http://example.test/v1")
-    assert outcome["diff"] == "DIFF"
+    assert outcome["diff"] == "--- a/a.py\n+++ b/a.py\n@@\n-old\n+new\n"
     assert outcome["applied"] is None
     assert "apply boom" in outcome["error"]
 
@@ -297,7 +299,7 @@ def test_both_pipelines_store_diffs_and_applied_files(monkeypatch):
 
     def generate(files, task, model, api_key, base_url):
         body = files.get("a.py", "")
-        return f"diff:{body}", {"prompt_tokens": 2, "completion_tokens": 1, "total_tokens": 3}
+        return f"--- a/a.py\n+++ b/a.py\n@@\n-{body}+new\n", {"prompt_tokens": 2, "completion_tokens": 1, "total_tokens": 3}
 
     monkeypatch.setattr(run, "generate_diff_with_usage", generate)
     monkeypatch.setattr(
@@ -322,8 +324,67 @@ def test_both_pipelines_store_diffs_and_applied_files(monkeypatch):
         diff_full=full,
         diff_filtered=filtered,
     )
-    assert report["pipelines"]["full"]["diff"] == "diff:old\n"
+    assert report["pipelines"]["full"]["diff"] == "--- a/a.py\n+++ b/a.py\n@@\n-old\n+new\n"
     assert report["pipelines"]["full"]["applied"]["b.py"] == "b\n!"
     assert report["pipelines"]["filtered"]["applied"] == {"a.py": "old\n!"}
     assert report["pipelines"]["full"]["error"] is None
     assert report["diff_quality"] is not None
+
+
+def test_filtered_and_full_proposals_share_the_same_original(monkeypatch):
+    run = _bench_run()
+    original = {"keep": "keep\n", "drop": "remove\n"}
+    kept = {"keep": "keep\n"}
+    prompts = []
+
+    def generate(files, *args):
+        prompts.append(files)
+        return "--- a/drop\n+++ /dev/null\n@@ -1 +0,0 @@\n-remove\n", {}
+
+    monkeypatch.setattr(run, "generate_diff_with_usage", generate)
+    full, filtered = [
+        run.run_pipeline(files, "remove", "m", "m", "k", "http://example.test/v1", apply_to=original)
+        for files in (original, kept)
+    ]
+    assert prompts == [original, kept]
+    assert full["applied"] == filtered["applied"] == kept
+    report = run.build_report(
+        repo="repo", task="remove", files=original, prices=_PRICES, filter_model="m",
+        decisions=[{"path": "keep", "decision": "yes"}, {"path": "drop", "decision": "no"}],
+        relevant=["drop"], diff_full=full, diff_filtered=filtered,
+    )
+    assert report["diff_quality"]["applied_exact_match"]
+    assert report["diff_quality"]["changed_paths_filtered"] == ["drop"]
+    assert original["drop"] == "remove\n"
+
+
+@pytest.mark.parametrize("bad", [
+    [], [{"path": "a", "decision": "maybe"}], [{"path": "missing", "decision": "yes"}],
+    [{"path": "a", "decision": "yes"}, {"path": "./a", "decision": "no"}],
+    [{"path": "a", "decision": "yes", "prompt_tokens": -1}],
+    {"task": "different task", "decisions": [{"path": "a", "decision": "yes"}]},
+])
+def test_invalid_or_stale_saved_answers_fail_before_generation(tmp_path, monkeypatch, bad):
+    run = _bench_run()
+    monkeypatch.setenv("LIVE_LLM", "1")
+    monkeypatch.setenv("PATCHLING_LLM_API_KEY", "test")
+    monkeypatch.setattr(run, "run_pipeline", lambda *a, **kw: pytest.fail("unexpected generation"))
+    monkeypatch.chdir(tmp_path)
+    Path("a").write_text("before\n")
+    Path("labels.txt").write_text("a\n")
+    Path("decisions.json").write_text(json.dumps(bad))
+    assert run.main(["--repo", ".", "--task", "edit", "--labels", "labels.txt",
+                     "--decisions", "decisions.json"]) == 2
+
+
+def test_live_filter_refuses_to_overwrite_existing_inputs(tmp_path, monkeypatch):
+    run = _bench_run()
+    monkeypatch.setenv("LIVE_LLM", "1")
+    monkeypatch.setenv("PATCHLING_LLM_API_KEY", "test")
+    monkeypatch.setattr("patchling.filter_relevant", lambda *a, **kw: pytest.fail("unexpected filtering"))
+    monkeypatch.chdir(tmp_path)
+    Path("a").write_text("before\n")
+    Path("labels.txt").write_text("a\n")
+    for flag in ("--output", "--cache"):
+        assert run.main(["--repo", ".", "--task", "edit", "--labels", "labels.txt", flag, "a"]) == 2
+        assert Path("a").read_text() == "before\n"

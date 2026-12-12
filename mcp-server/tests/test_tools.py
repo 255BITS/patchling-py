@@ -267,3 +267,24 @@ def test_explicit_and_inherited_line_endings(work, original, body, expected):
     (root / name).write_bytes(original.encode())
     call("apply_patch", diff=diff, paths=[name])
     assert (root / name).read_bytes() == expected.encode()
+
+
+@pytest.mark.parametrize("tool", ["generate_and_apply", "filter_relevant"])
+def test_blank_goal_stops_before_provider_or_workspace_changes(work, tool):
+    root, call = work
+    with pytest.raises(ToolError, match="non-empty goal"):
+        call(tool, goal=" \t", paths=["note.txt"])
+    assert (root / "note.txt").read_text() == "old\n"
+
+
+def test_model_preserves_leading_spaces_and_final_newline(work, monkeypatch):
+    _, call = work
+    monkeypatch.setenv("PATCHLING_LLM_API_KEY", "fixture")
+    monkeypatch.setattr(patches, "apply_patch_to_content", lambda *a: None)
+    monkeypatch.setattr(patches, "apply_changes_only", lambda *a: None)
+    monkeypatch.setattr(patches.core, "call_llm_for_apply", lambda *a, **kw: "    new\n")
+    diff = DIFF.replace("-old", "-    old").replace("+new", "+    new")
+    # Route the response through the real reasoning and whitespace cleanup.
+    monkeypatch.setattr(patches, "standard", lambda *a: (False, None))
+    result = call("apply_patch", diff=diff, files={"note.txt": "    old\n"})
+    assert result["files"] == {"note.txt": "    new\n"}

@@ -192,6 +192,7 @@ def apply_one(patch, original):
                 text,
                 patch.body,
                 model,
+                preserve_whitespace=True,
                 **options,
             )
             updated = core.strip_bad_output(raw, text)

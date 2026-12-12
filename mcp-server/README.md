@@ -8,35 +8,35 @@ Apply a patch from your editor, ask Patchling to generate an edit, or find the f
 
 Choose the physical absolute path to the project this server may edit (`pwd -P` inside the project). Replace `/abs/project` in the examples with that path. The server requires `--root` at startup. A client tool call cannot change it.
 
-The examples use the package name for the PyPI release. **Before publication**, clone this repository and insert `--from /abs/patchling-py/mcp-server` between `uvx` and `patchling-mcp` in each example. You can also use the path to a built wheel. Test the local installation with:
+Use a checkout of [patchling-py](https://github.com/255BITS/patchling-py) and `uvx`. Replace `/abs/patchling-py` with the absolute path to your checkout. This directory supplies the server code. It is separate from the project the server can edit. Check that the server starts and prints its options.
 
 ```sh
 uvx --from /abs/patchling-py/mcp-server patchling-mcp --help
 ```
 
-**Claude Code** — run in the project:
+For **Claude Code**, run this in the project.
 
 ```sh
-claude mcp add --transport stdio --scope local patchling -- uvx patchling-mcp --root /abs/project
+claude mcp add --transport stdio --scope local patchling -- uvx --from /abs/patchling-py/mcp-server patchling-mcp --root /abs/project
 ```
 
-**Cursor** — add this entry to the project's `.cursor/mcp.json`:
+For **Cursor**, add this entry to the project's `.cursor/mcp.json`.
 
 ```json
 {
   "mcpServers": {
     "patchling": {
       "command": "uvx",
-      "args": ["patchling-mcp", "--root", "/abs/project"]
+      "args": ["--from", "/abs/patchling-py/mcp-server", "patchling-mcp", "--root", "/abs/project"]
     }
   }
 }
 ```
 
-**Codex** — register the same stdio command:
+For **Codex**, register the same stdio command.
 
 ```sh
-codex mcp add patchling -- uvx patchling-mcp --root /abs/project
+codex mcp add patchling -- uvx --from /abs/patchling-py/mcp-server patchling-mcp --root /abs/project
 ```
 
 ## Call the tools
@@ -56,7 +56,11 @@ Try this `apply_patch` call in MCP Inspector. It runs in memory and needs no mod
 }
 ```
 
-For a workspace edit, replace `files` with `"paths": ["note.txt"]`. Select exact relative file names, including any intended new files. Their parent directories must exist. For an in-memory creation, declare the new name with a JSON `null` value. Deletions omit the key from the returned map.
+The result includes `"changed": ["note.txt"]` and the in-memory text `"new\n"`. The workspace stays untouched.
+
+For a workspace edit, put `old` followed by a newline in `note.txt` under the chosen root. Replace the entire `"files"` entry with `"paths": ["note.txt"]`. **This writes to the workspace.** The server reads the current text on each call. After a successful edit, read the new version before sending another patch.
+
+Select exact relative file names, including any intended new files. Their parent directories must exist. For an in-memory creation, declare the new name with a JSON `null` value. Deletions omit the key from the returned map. The server expects one unified section per selected target. A creation needs a missing file and a deletion needs an existing file. Other selected files may be left unchanged.
 
 Git applies standard hunks in a private scratch directory. On a context mismatch Patchling tries its deterministic appliers, then its model-assisted rewrite with output checks. For model use, provide `PATCHLING_LLM_API_KEY` in the server process environment through your client's local configuration. `PATCHLING_LLM_BASE_URL`, `PATCHLING_MODEL`, `PATCHLING_SMARTAPPLY_MODEL`, and `PATCHLING_FILTER_MODEL` configure the provider and models. A configured key allows an ambiguous `apply_patch` call to send the affected file and hunk to the provider. Review the selected paths before approving a tool call.
 

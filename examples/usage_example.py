@@ -27,21 +27,23 @@ def recorded_completion(**request):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--live", action="store_true", help="Send the two example files to your configured model.")
     args = parser.parse_args()
-    if args.live and not resolve_api_key():
+    if args.live and not (resolve_api_key() or "").strip():
         parser.error("Set PATCHLING_LLM_API_KEY for --live, or omit --live for the offline example.")
 
-    diff = generate_diff(
-        build_environment(FILES), GOAL,
-        call_llm=None if args.live else recorded_completion,
-    )
-    print(diff)
-    if {path for path, _ in parse_diff_per_file(diff)} != FILES.keys():
-        raise SystemExit("Expected an edit to both example files and no other paths.")
-
-    candidate = smartapply(diff, FILES)
+    try:
+        diff = generate_diff(
+            build_environment(FILES), GOAL,
+            call_llm=None if args.live else recorded_completion,
+        )
+        print(diff)
+        if {path for path, _ in parse_diff_per_file(diff)} != FILES.keys():
+            raise SystemExit("Expected an edit to both example files and no other paths.")
+        candidate = smartapply(diff, FILES)
+    except Exception as exc:
+        raise SystemExit(f"Could not complete the example. No files written. {exc}") from None
     if candidate != {"settings.py": "TIMEOUT = 30\n", "README.md": "Timeout: 30 seconds\n"}:
         raise SystemExit("The proposal did not make the requested changes exactly.")
     print("Verified both edits in memory. No files written.")

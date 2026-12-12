@@ -105,6 +105,8 @@ def create_server(root_fd):
     )
     async def filter_relevant(goal: str, paths: list[str]) -> dict[str, Any]:
         """Send selected workspace files to the configured relevance model and return matching paths."""
+        if not goal.strip():
+            raise ValueError("Supply a non-empty goal")
         return await run(select, goal, paths)
 
     return server

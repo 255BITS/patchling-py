@@ -2,21 +2,26 @@
 
 Compare `filter_relevant` with sending every file in a repository to `generate_diff`.
 
-You supply:
-
-- a repo path (scanned with the same `.gitignore` / `.gptignore` rules as the CLI)
-- the task, in plain language
-- a hand-labeled list of files that are actually relevant
+Supply a repository, a task in plain language and a hand-labeled list of relevant files. The scanner uses the CLI’s `.gitignore` and `.gptignore` rules. It leaves out the specified labels, saved decisions, cache and output report. Keep these files outside the project so other scans cannot include them.
 
 The script reports precision, recall, and F1. Paths in the label list that the scan did not see are listed separately and are not counted as false negatives. Every other file is treated as not relevant, so an extra `yes` is a false positive.
 
 It also reports tokens and estimated cost against sending the whole tree. Prices are USD per million tokens and default to placeholders (`--filter-input-price`, `--filter-output-price`, `--diff-input-price`, `--diff-output-price`). Replace them with the prices for the models you run. `smartapply` does not report usage, so its tokens are not in the total.
 
-With a live key it then runs `generate_diff` and `smartapply` twice: once on every file, once on the files the filter kept. Both diffs are applied back onto the original tree (files the filter dropped stay untouched) and the script reports whether the diffs match, how similar they are, and which paths ended up with different contents. The JSON report stores each pipeline's diff text and applied file map. If one `generate_diff` or `smartapply` call fails, that error is recorded and the other pipeline is still written; the script does not stop.
+By default the benchmark requests two proposals. The first uses all files. The second uses just the files the filter kept. **Both proposals apply in memory to separate copies of the same full project.** A proposal can still change or delete a file omitted from the generation prompt. The report compares the diffs and the resulting files. No proposal is written to the source tree. A JSON report can include the entire source, so keep it private and use a new path.
 
 ## Run
 
-Live calls are gated. Nothing is sent unless `LIVE_LLM=1` and `PATCHLING_LLM_API_KEY` are set (same key and `PATCHLING_LLM_BASE_URL` as the rest of the library).
+Use the matching Patchling checkout, for example with `python -m pip install -e .` from the repository root.
+
+| Flags | Possible provider calls |
+| --- | --- |
+| `--decisions previous.json --skip-diff` | None. Score a saved list against the same task and paths |
+| `--skip-diff` | Relevance checks only |
+| `--decisions previous.json` | Two generations and any repairs |
+| Neither flag | Relevance checks, two generations and any repairs |
+
+Live calls require `LIVE_LLM=1` and `PATCHLING_LLM_API_KEY`. Check `PATCHLING_LLM_BASE_URL` and prices before enabling them. The following command can send the entire scanned project. Replace the example labels with your own.
 
 ```bash
 export LIVE_LLM=1
@@ -32,9 +37,11 @@ python bench/relevance/run.py \
 
 Labels are either a JSON list, a JSON object with a `relevant` array, or a text file with one path per line (`#` comments are ignored). Paths are relative to the repo root.
 
-`--skip-diff` scores the filter only. Filter usage comes from the classifier responses. The diff comparison uses estimated input sizes and omits diff completions. `--decisions report.json` rescores a saved decision list; together with `--skip-diff` this does not call a model and does not require `LIVE_LLM`.
+`--skip-diff` uses estimated generation input sizes and omits completion tokens. Live comparisons use reported generation usage. `--decisions` accepts a saved list or a JSON report with one yes or no decision per scanned path. It checks the task when the report includes it. Keep the same file contents when replaying. A matching path list cannot prove the texts are unchanged.
 
-`--cache path.json` is the on-disk relevance cache (prompt version, model, output-token limit, the effort actually sent, task, file path, mode, preview note, and the body sent). Clear yes/no answers are stored. A cache read error is a miss and the model is called. The default filter model is `xiaomi/mimo-v2.6-flash`. The printed summary counts every file included because the answer was empty or malformed or the call failed after retries.
+Use `--cache path.json` with a live filter to reuse clear answers. A miss can make a request. The runner refuses an unrelated or corrupt cache file. The filter and generation default to `xiaomi/mimo-v2.6-flash`. Choose different models with `--filter-model`, `--diff-model` and `--apply-model`. Repair inherits the generation model unless the apply flag or `PATCHLING_SMARTAPPLY_MODEL` overrides it.
+
+Input errors exit `2`. A rejected filter or an entirely uncertain set of answers stops before generation and exits `1`. If generation or repair fails, the script saves the failure with any other results and exits `1`. It skips the second proposal after HTTP 401, 402 or 403. Partial runs do not report a cost saving or an exact match. A completed comparison exits `0` even when the results differ.
 
 ## Flask routes fixture
 
