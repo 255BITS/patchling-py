@@ -76,7 +76,7 @@ The server accepts unified text diffs with paired file headers, including creati
 
 ## Recover from a failed request
 
-A blank key stops a model request locally. After a 401 or 403, check the server key and model access. A 402 calls for a balance check. Keep keys in the server environment. Restart the server after changing that environment. The 0.9.6 relevance filter reports a general classification error when a provider rejects a request. The updated library can identify the rejection status.
+A blank key stops a model request locally. After a 401 or 403, check the server key and model access. A 402 calls for a balance check. Keep keys in the server environment. Restart the server after changing that environment. The 0.9.6 relevance filter reports a general classification error when a provider rejects a request. Patchling 0.9.7 reports the rejection status separately.
 
 If the model returns no patch, check the goal and selected paths. For a truncated reply, reduce the edit size or check the model's output limit. These failures happen before the server writes files. Read the current files before retrying, especially if an editor was open during the call.
 

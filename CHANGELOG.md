@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.7 — 2026-12-12
 
 - Directory scans such as `src/../src` keep the expected files. If shortening an input path across a directory link would name a different directory, the CLI and scanner request a direct path.
 - The CLI preview now includes the same text instructions as generation. The CLI distinguishes model replies from saved proposals and completed writes. It separates preview estimates, reported generation usage and cached filter decisions. A failed apply lists how many files changed, stayed the same or failed.

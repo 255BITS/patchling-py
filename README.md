@@ -6,7 +6,7 @@ Generate a unified diff from a goal, review it, and apply it to a dictionary of 
 
 ## Try a patch without a key
 
-Install the published package with `python -m pip install patchling` on Python 3.10+. For the behavior documented on this branch, run `python -m pip install -e .` from the checkout. Releases can lag behind the source.
+On Python 3.10 or newer, run `python -m pip install --upgrade patchling`. This guide covers 0.9.7. Check your installation with `patchling --version`.
 
 This exact edit runs locally. The original dictionary stays available for comparison.
 
@@ -75,9 +75,9 @@ patchling "Increase the timeout to 30 seconds" settings.py --call
 git apply --check diff.patch
 ```
 
-Read `diff.patch`. To apply exactly what Git checked, use `git apply diff.patch`. This checkout also supports [`patchling-apply --check diff.patch`](docs/patchling-apply.md) to test Patchling’s local matcher, followed by `patchling-apply --local-only diff.patch` to write without a model. Check `patchling-apply --help` for availability in your installation.
+Read `diff.patch`. To apply exactly what Git checked, use `git apply diff.patch`. Patchling 0.9.7 also supports [`patchling-apply --check diff.patch`](https://gptdiff.255labs.xyz/patchling-apply/) to test Patchling’s local matcher, followed by `patchling-apply --local-only diff.patch` to write without a model. Check `patchling-apply --help` for availability in your installation.
 
-`patchling-apply diff.patch --dumb` tries local matching first and can fall back to a model. Plain `patchling-apply diff.patch` and `patchling "goal" --apply` use the CLI model path for ordinary unified edits and write directly to disk. The latter generates a fresh proposal. In this checkout, `--apply` can create new files and edit existing files from your original selection. Version 0.9.6 can also change other existing files. Check the proposed targets separately.
+`patchling-apply diff.patch --dumb` tries local matching first and can fall back to a model. Plain `patchling-apply diff.patch` and `patchling "goal" --apply` use the CLI model path for ordinary unified edits and write directly to disk. The latter generates a fresh proposal. In 0.9.7, `--apply` can create new files and edit existing files from your original selection. Version 0.9.6 can also change other existing files. Check the proposed targets separately.
 
 A failing apply exits with status `1` and can leave successful changes on disk. Inspect `git status --short` and `git diff` before retrying. See [CLI options](https://github.com/255BITS/patchling-py/blob/main/docs/cli.md) and [bounded verification](https://github.com/255BITS/patchling-py/blob/main/docs/examples/automation.md). The legacy commands `gptdiff` and `gptpatch` remain available.
 
