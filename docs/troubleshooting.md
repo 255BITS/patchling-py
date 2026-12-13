@@ -2,7 +2,7 @@
 
 ## No patch appeared
 
-A command without `--call` or `--apply` previews the prompt. Check the terminal for the clipboard or `prompt.txt` destination. In 0.9.7, `--call` creates a new `diff.patch`. An older release can behave differently. Run `patchling --version` and check [installation](installation.md).
+A command without `--call` or `--apply` previews the prompt. Check the terminal for the clipboard or `prompt.txt` destination. `--call` creates a new `diff.patch`. An older release can behave differently. Run `patchling --version` and check [installation](installation.md).
 
 If `diff.patch` exists, move it before generating another patch. The CLI checks for an existing file before contacting the model. A save failure after generation prints the proposed diff and returns a failure status. Use a directory where you can create and link files.
 

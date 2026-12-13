@@ -22,7 +22,7 @@ reserve the adjacent `.lock` directory for their claims.
 ## Reasoning effort
 
 Both filters and their cache key helpers choose `none` for
-`xiaomi/mimo-v2.6-flash` and `xiaomi/mimo-v2.6-pro`. Other model IDs use
+`tencent/hy4-flash`, `xiaomi/mimo-v2.6-flash` and `xiaomi/mimo-v2.6-pro`. Other model IDs use
 `low`. An explicit string overrides that choice. To omit the parameter,
 pass `reasoningEffort: null` in JavaScript or `reasoning_effort=None` in
 Python. For the Python key helper the keyword is `effort`.

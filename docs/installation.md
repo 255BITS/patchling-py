@@ -10,7 +10,7 @@ patchling --version
 patchling-apply --version
 ```
 
-The [PyPI release history](https://pypi.org/project/patchling/#history) lists published versions. This guide covers 0.9.7. Check for `--check` and `--local-only` in `patchling-apply --help` before using the offline commands. To see your installed package’s actual defaults, run the following command.
+The [PyPI release history](https://pypi.org/project/patchling/#history) lists published versions. This guide covers 0.9.8. Check for `--check` and `--local-only` in `patchling-apply --help` before using the offline commands. To see your installed package’s actual defaults, run the following command.
 
 ```bash
 python -c "import patchling as p; print(p.__version__, p.DEFAULT_MODEL, p.DEFAULT_FILTER_MODEL)"
@@ -37,14 +37,14 @@ On Linux or macOS, use a shell such as Bash.
 
 ```bash
 export PATCHLING_LLM_API_KEY='your-provider-key'
-export PATCHLING_MODEL='xiaomi/mimo-v2.6-flash'
+export PATCHLING_MODEL='tencent/hy4-flash'
 ```
 
 On Windows, use PowerShell.
 
 ```powershell
 $env:PATCHLING_LLM_API_KEY = 'your-provider-key'
-$env:PATCHLING_MODEL = 'xiaomi/mimo-v2.6-flash'
+$env:PATCHLING_MODEL = 'tencent/hy4-flash'
 ```
 
 By default the endpoint is [NanoGPT](https://nano-gpt.com/api) at `https://nano-gpt.com/api/v1/`. To use an OpenAI-compatible endpoint, set `PATCHLING_LLM_BASE_URL` to its API base, including the version path if required. Choose model IDs the endpoint supports for each role you use.
@@ -56,11 +56,11 @@ By default the endpoint is [NanoGPT](https://nano-gpt.com/api) at `https://nano-
 | CLI repair | `PATCHLING_SMARTAPPLY_MODEL` | `patchling --applymodel` or `patchling-apply --model` |
 | Relevance | `PATCHLING_FILTER_MODEL` | `filter_relevant(..., model=...)` or `patchling --filter-model` |
 
-All four roles default to `xiaomi/mimo-v2.6-flash` in this source revision. CLI repair and relevance each have their own setting. Changing `PATCHLING_MODEL` alone leaves those defaults intact. See the [recorded model comparison](https://github.com/255BITS/patchling-py#choosing-a-model).
+All four roles default to [Hy4 Flash](https://nano-gpt.com/models/text/tencent/hy4-flash) (`tencent/hy4-flash`) in Patchling 0.9.8. CLI repair and relevance each have their own setting. Changing `PATCHLING_MODEL` alone leaves those defaults intact. To keep the previous defaults, set all three model variables to `xiaomi/mimo-v2.6-flash`. See [choosing a model](https://github.com/255BITS/patchling-py#choosing-a-model) for context.
 
 The CLI repair step also accepts `PATCHLING_SMARTAPPLY_API_KEY` and `PATCHLING_SMARTAPPLY_BASE_URL`. Omitted values inherit the corresponding `PATCHLING_LLM_*` settings. When changing providers, ensure each key belongs to its endpoint.
 
-In 0.9.7, passing `api_key=""` disables the configured key for that call. Built-in clients stop before sending a request if the key is blank or missing. The library only checks this when it needs a provider. In 0.9.6, the OpenAI SDK can fall back to `OPENAI_API_KEY` if the Patchling key is missing. Supply the key for your chosen endpoint explicitly.
+Passing `api_key=""` disables the configured key for that call. Built-in clients stop before sending a request if the key is blank or missing. The library only checks this when it needs a provider. In 0.9.6, the OpenAI SDK can fall back to `OPENAI_API_KEY` if the Patchling key is missing. Supply the key for your chosen endpoint explicitly.
 
 ## Optional token counting
 

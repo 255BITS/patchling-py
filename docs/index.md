@@ -1,10 +1,20 @@
 # Patchling for Python
 
-Turn an editing request into a unified diff. Inspect the proposal, apply it in memory, then decide whether to write any files. You can also start with a diff from another tool.
+Turn an editing request into a unified diff or bring a patch of your own. Inspect the changes in memory and choose what to write.
+
+[Quickstart →](quickstart.md){ .md-button .md-button--primary }
+[API reference](api.md){ .md-button }
+[CLI reference](cli.md){ .md-button }
 
 ## Try a local edit
 
-After [installation](installation.md), run this example in Python. The hunk matches exactly, so it needs no API key or network connection.
+Install the package with Python 3.10 or newer. See [installation](installation.md) for virtual environments and provider settings.
+
+```bash
+python -m pip install patchling
+```
+
+Now change the timeout in a copy of `settings.py`. This patch matches exactly, so you can run this example offline without an API key.
 
 ```python
 from patchling import smartapply
@@ -16,12 +26,14 @@ diff = """--- a/settings.py
 -TIMEOUT = 10
 +TIMEOUT = 30
 """
-candidate = smartapply(diff, files)
+candidate = smartapply(diff, files, api_key="")
 print(candidate["settings.py"])  # TIMEOUT = 30
 assert files["settings.py"] == "TIMEOUT = 10\n"
 ```
 
-For a difficult hunk, `smartapply` may send file content and the patch to a model. Review the actual result before saving. The [quickstart](quickstart.md) covers generation, review and local verification.
+You should see `TIMEOUT = 30`. The original dictionary still holds `TIMEOUT = 10`.
+
+**When does a model get involved?** The empty key keeps this example local in Patchling 0.9.7 and later. With a configured key, `smartapply` can send difficult hunks and file content for repair. The [quickstart](quickstart.md) walks through generation and review.
 
 ## Where to start
 
@@ -37,6 +49,6 @@ For a difficult hunk, `smartapply` may send file content and the patch to a mode
 
 ## Other runtimes
 
-[JavaScript](https://github.com/255BITS/patchling) supports browser and Node applications. The [Rust crate](https://github.com/255BITS/patchling/tree/main/rust) provides a native in-memory subset from source. Try the [browser examples](https://255bits.github.io/patchling-examples/) or explore the [Python examples](https://github.com/255BITS/patchling-py/tree/main/examples).
+[JavaScript](https://github.com/255BITS/patchling) supports browser and Node applications. The [Rust crate](https://github.com/255BITS/patchling/tree/main/rust) provides a native in-memory subset from source. Try the [browser examples](https://255bits.github.io/patchling-examples/gallery.html) or explore the [Python examples](https://github.com/255BITS/patchling-py/tree/main/examples).
 
-These pages cover Patchling 0.9.7. Check your installed version with `patchling --version` and consult the [changelog](https://github.com/255BITS/patchling-py/blob/main/CHANGELOG.md) for changes between versions.
+These pages cover Patchling 0.9.8. Check your installed version with `patchling --version` and consult the [changelog](https://github.com/255BITS/patchling-py/blob/main/CHANGELOG.md) for changes between versions.

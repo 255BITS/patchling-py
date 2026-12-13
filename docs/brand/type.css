@@ -1,0 +1,41 @@
+/* Latin variable fonts, served locally. See the adjacent Open Font Licenses. */
+@font-face {
+  font-family: "DM Sans";
+  src: url("dm-sans.woff2") format("woff2");
+  font-weight: 100 1000;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Bricolage Grotesque";
+  src: url("bricolage-grotesque.woff2") format("woff2");
+  font-weight: 200 800;
+  font-style: normal;
+  font-display: swap;
+}
+:root {
+  --patch-sans: "DM Sans", system-ui, sans-serif;
+  --patch-display: "Bricolage Grotesque", "DM Sans", system-ui, sans-serif;
+  --patch-mono: ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  --patch-paper: #faf9f4;
+  --patch-surface: #fffefa;
+  --patch-ink: #132f2c;
+  --patch-muted: #506660;
+  --patch-green: #006953;
+  --patch-mint: #e6f3ea;
+  --patch-line: #d5ddd5;
+  --patch-sun: #ffb546;
+  --patch-coral: #e65738;
+}
+.patch-wordmark {
+  display: inline-flex;
+  align-items: center;
+  gap: .42rem;
+  font: 800 1.65rem/1 var(--patch-display);
+  letter-spacing: -.04em;
+  text-decoration: none;
+  color: inherit;
+  white-space: nowrap;
+}
+.patch-wordmark img { width: 1.32em; height: 1.32em; flex: none; }
+.patch-wordmark:hover { color: inherit; text-decoration: none; }

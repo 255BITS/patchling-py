@@ -5,8 +5,8 @@ file, a cheap OpenAI-compatible model is asked whether the file is relevant
 to the task. The result keeps ``yes`` and uncertain answers, plus files
 included by policy. Callers decide which file map to pass to each step.
 
-Prompt version 4. The default budget is 1024 output tokens. MiMo 2.6 Flash
-and Pro use ``reasoning_effort="none"``, other models use ``"low"``. A 4xx that
+Prompt version 4. The default budget is 1024 output tokens. Hy4 Flash and
+MiMo 2.6 Flash and Pro use ``reasoning_effort="none"``, other models use ``"low"``. A 4xx that
 names the parameter or a client rejecting the keyword triggers one retry
 without it. The cache key is
 the SHA-256 of length-prefixed fields: prompt version, model, token limit,
@@ -46,9 +46,10 @@ from functools import partial
 from typing import Awaitable, Callable, Optional
 
 from ._completion import IncompleteCompletionError, check_finish_reason
+from .env import DEFAULT_MODEL
 from .prompts import model_user_prompt
 
-DEFAULT_FILTER_MODEL = "xiaomi/mimo-v2.6-flash"
+DEFAULT_FILTER_MODEL = DEFAULT_MODEL
 DEFAULT_CONCURRENCY = 8
 DEFAULT_MAX_BYTES = 200_000
 DEFAULT_MAX_TOKENS = 12_000
@@ -615,7 +616,7 @@ def output_token_budget(model: Optional[str], requested: int) -> int:
 
 def reasoning_effort_for(model: Optional[str]) -> str:
     """Use exact catalog IDs so custom and thinking variants keep their defaults."""
-    if model in ("xiaomi/mimo-v2.6-flash", "xiaomi/mimo-v2.6-pro"):
+    if model in (DEFAULT_FILTER_MODEL, "xiaomi/mimo-v2.6-flash", "xiaomi/mimo-v2.6-pro"):
         return REASONING_EFFORT
     return "low"
 
@@ -1144,7 +1145,7 @@ def filter_relevant(
     """Ask a cheap model which files are relevant to ``task``.
 
     ``timeout`` is the provider request timeout in seconds for each attempt.
-    ``reasoning_effort`` defaults to ``"none"`` for MiMo 2.6 Flash and Pro,
+    ``reasoning_effort`` defaults to ``"none"`` for Hy4 Flash and MiMo 2.6 Flash and Pro,
     ``"low"`` otherwise. Pass ``None`` to omit it.
 
     Parallel to JS ``filterRelevant(files, task, { model, concurrency, cache })``.

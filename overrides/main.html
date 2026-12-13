@@ -1,12 +1,10 @@
 {% extends "base.html" %}
 
-{#
-  Top announcement bar shown on every page. Points at patchling.app (the
-  hub for both the JS and Python ports) and the live browser demos.
-#}
-{% block announce %}
-  <a href="https://patchling.app" target="_blank" rel="noopener">patchling.app</a>
-  — natural-language code patching for JavaScript &amp; Python
-  &nbsp;·&nbsp;
-  <a href="https://255bits.github.io/patchling-examples/" target="_blank" rel="noopener">live demos</a>
+{% block content %}
+  <nav class="guide-path" aria-label="Current guide">
+    <a href="{{ nav.homepage.url | url }}">Python docs</a>
+    <span aria-hidden="true">/</span>
+    {% if page and page.parent %}{{ page.parent.title | e }}{% elif page and not page.is_homepage %}{{ page.title | e }}{% else %}Overview{% endif %}
+  </nav>
+  {{ super() }}
 {% endblock %}

@@ -60,7 +60,7 @@ from .applydiff import (
 from .prompts import APPLY_REGION_PROMPT, APPLY_REMINDER, APPLY_SYSTEM_PROMPT, DIFF_TOOL_PROMPT, model_user_prompt
 from .repair_window import arepair_with_windows, repair_with_windows
 from .env import DEFAULT_BASE_URL, DEFAULT_MODEL, get_env
-from .relevance import RelevanceCache, _http_status, count_tokens
+from .relevance import DEFAULT_FILTER_MODEL, RelevanceCache, _http_status, count_tokens
 
 logger = logging.getLogger(__name__)
 VERBOSE = False
@@ -349,15 +349,29 @@ def _anthropic_response(response_data):
     return _completion.completion(message_content, usage, stop_reason)
 
 
-def _chat_request(model, messages, max_tokens, temperature, reasoning_effort=None, on_token=None, timeout=None):
-    request = {"model": model, "messages": messages, "temperature": temperature}
+def _chat_request(model, messages, max_tokens, temperature, reasoning_effort=None, on_token=None, timeout=None,
+                  *, base_url):
+    # Preserve the wire format for NanoGPT and other compatible endpoints.
+    endpoint = urlparse(base_url)
+    gpt6 = (endpoint.scheme == "https" and endpoint.hostname == "api.openai.com"
+            and endpoint.port in (None, 443) and re.match(r"^gpt-6(?:[.-]|$)", model))
+    request = {"model": model, "messages": messages}
+    if not gpt6:
+        request["temperature"] = temperature
     if timeout is not None:
         request["timeout"] = timeout
+    # extra_body also works on SDKs predating these keyword arguments.
+    extra = {}
     if max_tokens is not None:
-        request["max_tokens"] = max_tokens
+        if gpt6:
+            extra["max_completion_tokens"] = max_tokens
+        else:
+            request["max_tokens"] = max_tokens
     if on_token is not None:
-        # extra_body also works on SDKs predating the stream_options keyword.
-        request.update(stream=True, extra_body={"stream_options": {"include_usage": True}})
+        request["stream"] = True
+        extra["stream_options"] = {"include_usage": True}
+    if extra:
+        request["extra_body"] = extra
     # Relevance checks set this so a reasoning model does not spend the
     # whole completion budget on hidden reasoning and return an empty answer.
     if reasoning_effort:
@@ -402,7 +416,7 @@ def call_llm(
         return _anthropic_response(response.json())
 
     client = OpenAI(api_key=api_key, base_url=base_url, max_retries=0)
-    request = _chat_request(model, messages, max_tokens, temperature, reasoning_effort, on_token, timeout)
+    request = _chat_request(model, messages, max_tokens, temperature, reasoning_effort, on_token, timeout, base_url=base_url)
 
     def send():
         return client.chat.completions.create(**request)
@@ -442,7 +456,7 @@ async def _async_completion(api_key, base_url, max_retries=0):
         async with AsyncOpenAI(api_key=api_key, base_url=base_url, max_retries=0) as client:
             async def complete(model, messages, max_tokens, temperature, budget_tokens=None,
                                reasoning_effort=None, on_token=None, timeout=None):
-                request = _chat_request(model, messages, max_tokens, temperature, reasoning_effort, on_token, timeout)
+                request = _chat_request(model, messages, max_tokens, temperature, reasoning_effort, on_token, timeout, base_url=base_url)
 
                 async def send():
                     return await client.chat.completions.create(**request)
@@ -901,7 +915,7 @@ def smartapply(
     Args:
         diff_text: Unified diff string compatible with git apply
         files: Dictionary of {file_path: content} to modify
-        model: LLM to use for conflict resolution (default: DEFAULT_MODEL, xiaomi/mimo-v2.6-flash)
+        model: LLM to use for conflict resolution (default: DEFAULT_MODEL)
         api_key: Optional API key override
         timeout: Provider request timeout in seconds for each file
         concurrency: Maximum files processed at once (default 8)
@@ -1121,15 +1135,16 @@ async def asmartapply(
     if not pending:
         return result
 
+    base_url = resolve_base_url(base_url)
     async with AsyncOpenAI(
-        api_key=_provider_key(resolve_api_key(api_key), repair=True), base_url=resolve_base_url(base_url), max_retries=0,
+        api_key=_provider_key(resolve_api_key(api_key), repair=True), base_url=base_url, max_retries=0,
     ) as client:
         async def rewrite(item):
             path, original, sections = item
 
             async def repair(source, diff, windowed):
                 request = await asyncio.to_thread(
-                    _apply_request, path, source, diff, model, None, max_tokens, timeout, windowed,
+                    _apply_request, path, source, diff, model, None, max_tokens, timeout, windowed, base_url,
                 )
                 start_time = time.time()
                 response = await client.chat.completions.create(**request)
@@ -1192,7 +1207,7 @@ def parse_arguments():
              'An unclear answer keeps the file. Repair can still use files omitted from the prompt.')
     parser.add_argument(
         '--filter-model', type=str, default=None,
-        help='Model for --filter-relevant (default: $PATCHLING_FILTER_MODEL or xiaomi/mimo-v2.6-flash).')
+        help=f'Model for --filter-relevant (default: $PATCHLING_FILTER_MODEL or {DEFAULT_FILTER_MODEL}).')
     parser.add_argument(
         '--filter-concurrency', type=int,
         help='Maximum number of relevance checks to run at once (default: 8).')
@@ -1397,19 +1412,20 @@ def call_llm_for_apply(
         ...     file_diff='''@@ -1 +1 @@
         ...                  -def old()
         ...                  +def new()''',
-        ...     model='xiaomi/mimo-v2.6-flash'
+        ...     model='tencent/hy4-flash'
         ... )
         >>> print(updated)
         def new(): pass"""
-    request = _apply_request(file_path, original_content, file_diff, model, extra_prompt, max_tokens, timeout, windowed)
+    base_url = resolve_base_url(base_url)
+    request = _apply_request(file_path, original_content, file_diff, model, extra_prompt, max_tokens, timeout, windowed, base_url)
     client = OpenAI(api_key=_provider_key(resolve_api_key(api_key), repair=True),
-                    base_url=resolve_base_url(base_url), max_retries=0)
+                    base_url=base_url, max_retries=0)
     start_time = time.time()
     response = client.chat.completions.create(**request)
     return _apply_response(response, file_path, start_time)
 
 
-def _apply_request(file_path, original_content, file_diff, model, extra_prompt, max_tokens, timeout, windowed):
+def _apply_request(file_path, original_content, file_diff, model, extra_prompt, max_tokens, timeout, windowed, base_url):
     system_prompt = APPLY_REGION_PROMPT if windowed else APPLY_SYSTEM_PROMPT
     user_prompt = f"""File: {file_path}
 {'Excerpt' if windowed else 'File contents'}:
@@ -1431,7 +1447,7 @@ Diff to apply:
     ]
     if max_tokens is None:
         max_tokens = sized_max_tokens(original_content, file_diff)
-    return _chat_request(model, messages, max_tokens, 0.0, timeout=timeout)
+    return _chat_request(model, messages, max_tokens, 0.0, timeout=timeout, base_url=base_url)
 
 
 def _apply_response(response, file_path, start_time):

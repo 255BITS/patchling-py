@@ -1070,7 +1070,7 @@ def test_skip_patterns_are_configurable():
     assert calls["n"] == 2
 
 
-def test_default_filter_model_is_mimo_flash(monkeypatch):
+def test_default_filter_model_is_hy4_flash(monkeypatch):
     monkeypatch.delenv("PATCHLING_FILTER_MODEL", raising=False)
     seen = {}
 
@@ -1085,8 +1085,8 @@ def test_default_filter_model_is_mimo_flash(monkeypatch):
         api_key="from-arg",
         call_llm=fake_call_llm,
     )
-    assert seen["model"] == "xiaomi/mimo-v2.6-flash"
-    assert result.model == "xiaomi/mimo-v2.6-flash"
+    assert seen["model"] == "tencent/hy4-flash"
+    assert result.model == "tencent/hy4-flash"
 
 
 def test_cli_skip_generated_flags(monkeypatch):
@@ -1898,7 +1898,7 @@ def test_cli_apply_uses_the_full_original_file_map(tmp_path, monkeypatch, fake_t
 # sha256 of tests/fixtures/parity/relevance.json. That file is a byte-identical
 # copy of test/fixtures/parity/relevance.json on 255BITS/patchling.
 # A mismatch fails CI.
-RELEVANCE_FIXTURE_SHA256 = "8dc03a2e48d702c3a86591bd743965db0c6ca30557af232ad2fa64ee246e8d37"
+RELEVANCE_FIXTURE_SHA256 = "a40df523ae20b1a6af9c7c2b935225ccc2ee34bead1911278ca8db2bdc666183"
 
 
 def test_vendored_relevance_fixture_matches_library():

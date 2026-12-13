@@ -6,7 +6,7 @@ Generate a unified diff from a goal, review it, and apply it to a dictionary of 
 
 ## Try a patch without a key
 
-On Python 3.10 or newer, run `python -m pip install --upgrade patchling`. This guide covers 0.9.7. Check your installation with `patchling --version`.
+On Python 3.10 or newer, run `python -m pip install --upgrade patchling`. This guide covers 0.9.8. Check your installation with `patchling --version`.
 
 This exact edit runs locally. The original dictionary stays available for comparison.
 
@@ -75,15 +75,17 @@ patchling "Increase the timeout to 30 seconds" settings.py --call
 git apply --check diff.patch
 ```
 
-Read `diff.patch`. To apply exactly what Git checked, use `git apply diff.patch`. Patchling 0.9.7 also supports [`patchling-apply --check diff.patch`](https://gptdiff.255labs.xyz/patchling-apply/) to test Patchling’s local matcher, followed by `patchling-apply --local-only diff.patch` to write without a model. Check `patchling-apply --help` for availability in your installation.
+Read `diff.patch`. To apply exactly what Git checked, use `git apply diff.patch`. Patchling also supports [`patchling-apply --check diff.patch`](https://gptdiff.255labs.xyz/patchling-apply/) to test Patchling’s local matcher, followed by `patchling-apply --local-only diff.patch` to write without a model. Check `patchling-apply --help` for availability in your installation.
 
-`patchling-apply diff.patch --dumb` tries local matching first and can fall back to a model. Plain `patchling-apply diff.patch` and `patchling "goal" --apply` use the CLI model path for ordinary unified edits and write directly to disk. The latter generates a fresh proposal. In 0.9.7, `--apply` can create new files and edit existing files from your original selection. Version 0.9.6 can also change other existing files. Check the proposed targets separately.
+`patchling-apply diff.patch --dumb` tries local matching first and can fall back to a model. Plain `patchling-apply diff.patch` and `patchling "goal" --apply` use the CLI model path for ordinary unified edits and write directly to disk. The latter generates a fresh proposal. `--apply` can create new files and edit existing files from your original selection. Version 0.9.6 can also change other existing files. Check the proposed targets separately.
 
 A failing apply exits with status `1` and can leave successful changes on disk. Inspect `git status --short` and `git diff` before retrying. See [CLI options](https://github.com/255BITS/patchling-py/blob/main/docs/cli.md) and [bounded verification](https://github.com/255BITS/patchling-py/blob/main/docs/examples/automation.md). The legacy commands `gptdiff` and `gptpatch` remain available.
 
 ## Choosing a Model
 
-The source default is `xiaomi/mimo-v2.6-flash`. It matched the expected file map on all 30 small tasks in the recorded JavaScript run below and had the lowest list-price total among the four models that passed all 30. This snapshot covers code, JSON, SVG and Markdown edits. It does not predict accuracy or billing for your project.
+Patchling uses [Hy4 Flash](https://nano-gpt.com/models/text/tencent/hy4-flash) (`tencent/hy4-flash`) for generation, repair and filtering. It accepts text and images. Its filter requests disable reasoning to keep the yes or no response short. Check [NanoGPT’s catalog](https://nano-gpt.com/models/text) for current rates and other IDs. Set `PATCHLING_MODEL`, `PATCHLING_SMARTAPPLY_MODEL` and `PATCHLING_FILTER_MODEL` to `xiaomi/mimo-v2.6-flash` to keep the previous defaults for all three tasks.
+
+The December 3 JavaScript benchmark below predates this change. It measured 30 small code, JSON, SVG and Markdown edits. Hy4 Flash was not part of that run.
 
 Patchling JS · NanoGPT transformations · 2026-12-03 UTC
 
@@ -108,9 +110,9 @@ Patchling JS · NanoGPT transformations · 2026-12-03 UTC
 | --- | --- | --- |
 | `PATCHLING_LLM_API_KEY` | Model requests | Supply a provider key |
 | `PATCHLING_LLM_BASE_URL` | OpenAI-compatible endpoint | `https://nano-gpt.com/api/v1/` |
-| `PATCHLING_MODEL` | Library generation and repair, CLI generation | `xiaomi/mimo-v2.6-flash` |
-| `PATCHLING_FILTER_MODEL` | Relevance checks | `xiaomi/mimo-v2.6-flash` |
-| `PATCHLING_SMARTAPPLY_MODEL` | CLI repair only | `xiaomi/mimo-v2.6-flash`, independent of `PATCHLING_MODEL` |
+| `PATCHLING_MODEL` | Library generation and repair, CLI generation | `tencent/hy4-flash` |
+| `PATCHLING_FILTER_MODEL` | Relevance checks | `tencent/hy4-flash` |
+| `PATCHLING_SMARTAPPLY_MODEL` | CLI repair only | `tencent/hy4-flash`, independent of `PATCHLING_MODEL` |
 | `PATCHLING_SMARTAPPLY_API_KEY` / `PATCHLING_SMARTAPPLY_BASE_URL` | CLI repair credentials and endpoint | Corresponding `PATCHLING_LLM_*` settings |
 
 For the library, pass `model=`, `api_key=` or `base_url=` to override settings per call. CLI generation accepts `--model`. CLI repair accepts `patchling --applymodel` or `patchling-apply --model`. Legacy `GPTDIFF_` names still work when the corresponding `PATCHLING_` name is absent.
@@ -118,7 +120,7 @@ For the library, pass `model=`, `api_key=` or `base_url=` to override settings p
 ## Other runtimes and integrations
 
 - [JavaScript](https://github.com/255BITS/patchling) for browser and Node, and [Rust](https://github.com/255BITS/patchling/tree/main/rust) for the native in-memory subset, available from source.
-- [Browser demos](https://255bits.github.io/patchling-examples/), [patchling.app](https://patchling.app) and [Nanoodle](https://nanoodle.com).
+- [Browser demos](https://255bits.github.io/patchling-examples/gallery.html), [patchling.app](https://patchling.app) and [Nanoodle](https://nanoodle.com).
 - [Python notebook in Colab](https://colab.research.google.com/github/255BITS/patchling-examples/blob/master/notebooks/catalog.ipynb) for editing a three-file catalog and filtering a larger tree. It runs without a key after installation. Set `LIVE = True` to use NanoGPT.
 - [Framework examples](https://github.com/255BITS/patchling-py/blob/main/examples/integrations/README.md) for OpenAI Agents SDK, Claude Agent SDK and LangChain. [MCP server](https://github.com/255BITS/patchling-py/blob/main/mcp-server/README.md) for editor integrations.
 
