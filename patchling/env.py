@@ -17,7 +17,7 @@ import os
 
 # Used by ``generate_diff`` and ``smartapply`` when ``PATCHLING_MODEL`` is unset.
 # Also the CLI repair fallback. See the JS benchmark/models results for 2026-12-03.
-DEFAULT_MODEL: str = "xiaomi/mimo-v2.6-flash"
+DEFAULT_MODEL: str = "tencent/hy4-flash"
 DEFAULT_BASE_URL: str = "https://nano-gpt.com/api/v1/"
 
 _PREFIX = "PATCHLING_"

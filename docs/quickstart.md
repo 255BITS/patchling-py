@@ -4,14 +4,14 @@ Change a timeout and its documentation together. Start with an exact patch, then
 
 ## 1. Install
 
-Use Python 3.10 or newer. From a checkout of [patchling-py](https://github.com/255BITS/patchling-py), install the local source to run the examples on this page.
+Use Python 3.10 or newer. For the interactive examples, [install the package](installation.md) and skip to step 2. To run the example script too, start in a checkout of [patchling-py](https://github.com/255BITS/patchling-py) and install the local source.
 
 ```bash
 python -m pip install -e .
 python examples/usage_example.py
 ```
 
-The script uses a recorded completion and prints `Verified both edits in memory. No files written.` It requires no API key. To use the published package instead, see [installation](installation.md).
+The script uses a recorded completion and prints `Verified both edits in memory. No files written.` It requires no API key.
 
 ## 2. Apply and check an edit
 
@@ -42,7 +42,7 @@ For all-or-error behavior, `smartapply(diff, files)` returns a new dictionary or
 
 ## 3. Ask a model for the patch
 
-This step uses a provider and can incur charges. Configure [a key and model](installation.md#configuration), then run `python examples/usage_example.py --live`. To inspect the raw proposal first, continue in the interpreter with the original `files` dictionary.
+This step uses a provider and can incur charges. Configure [a key and model](installation.md#configuration). Continue in the interpreter with the original `files` dictionary to inspect the proposal. From a source checkout, `python examples/usage_example.py --live` runs the entire example in one go.
 
 ```python
 from patchling import build_environment, generate_diff, parse_diff_per_file
@@ -69,6 +69,6 @@ git apply --check diff.patch
 
 The first command copies a preview to the clipboard or writes `prompt.txt`. The second generates a new `diff.patch` without editing source files. The Git command checks whether the patch applies. Review the file before using `git apply diff.patch`.
 
-If Git rejects a reviewed patch, inspect the mismatched lines. Patchling 0.9.7 also provides [`patchling-apply --check diff.patch`](patchling-apply.md) to test Patchling’s local matcher without writing. If that passes and you approve the edit, `patchling-apply --local-only diff.patch` runs the same matcher and writes the result without contacting a model. Use `patchling-apply --help` to check your installed options.
+If Git rejects a reviewed patch, inspect the mismatched lines. Patchling also provides [`patchling-apply --check diff.patch`](patchling-apply.md) to test Patchling’s local matcher without writing. If that passes and you approve the edit, `patchling-apply --local-only diff.patch` runs the same matcher and writes the result without contacting a model. Use `patchling-apply --help` to check your installed options.
 
 Check `git status --short` for new or deleted files and `git diff` for changes to tracked files. Run your own tests before accepting the result. Running `patchling "goal" --apply` at this point would generate a fresh proposal.

@@ -43,9 +43,10 @@ if {path for path, _ in parse_diff_per_file(diff)} != {"calc.py"}:
 print(diff)
 ```
 
-- `model`, `api_key` and `base_url` override [configuration](installation.md#configuration) for this request. The default endpoint uses OpenAI-compatible chat completions. With the direct `https://api.anthropic.com` endpoint, generation and filtering use the Messages API. An OpenAI-compatible proxy that mentions Anthropic in its path stays on the configured host in 0.9.7.
+- `model`, `api_key` and `base_url` override [configuration](installation.md#configuration) for this request. The default endpoint uses OpenAI-compatible chat completions. With the direct `https://api.anthropic.com` endpoint, generation and filtering use the Messages API. An OpenAI-compatible proxy that mentions Anthropic in its path stays on the configured host.
 - `prepend` adds instructions to the system prompt. HTTP(S) URLs are literal text in the library. Passing an existing local file path is deprecated and still reads it with a warning. Prefer `Path("guide.txt").read_text(encoding="utf-8")`.
 - `images` takes image file paths. The library reads each file and sends base64 data with the prompt. Choose a model that accepts images.
+- For GPT-6 models at `https://api.openai.com/v1`, Patchling omits temperature and sends `max_tokens` as `max_completion_tokens`. That limit includes reasoning tokens. Other providers keep their own request format.
 - `max_tokens` limits output. The OpenAI-compatible client omits it by default. Direct Anthropic generation defaults to 32,000 tokens and accepts `anthropic_budget_tokens` for thinking.
 - `timeout` is in seconds per request. Generation retries HTTP 429 and 5xx up to three times with exponential backoff starting at 1.5 seconds. A numeric `Retry-After` can override the delay up to 30 seconds.
 - `on_token` receives raw text deltas for an OpenAI-compatible stream. Anthropic requests are non-streaming. Use the returned diff for edits because partial text can arrive before an error.
@@ -101,14 +102,14 @@ assert "old.py" in files
 - A deletion using `+++ /dev/null` with hunks must remove the **complete** existing file. A stale or partial deletion fails. Deleting a missing path is harmless. Include hunks when you want the original text checked.
 - Local matching preserves untouched rows and their endings. Replacements inherit nearby line endings unless an LF-framed Git hunk supplies explicit carriage returns. Use Git’s final-newline marker when needed.
 - Git-quoted UTF-8 paths are supported. Binary Git patches, explicit Git rename/copy operations and conflicting headers are rejected. For an identifier rename, supply ordinary text edits.
-- In 0.9.7, a missing `---` before `a/path` can be recovered when `+++ b/path` and a hunk follow. Explicitly replacing an identifier wins over a reverse rename inferred from stale context. References outside the changed lines stay untouched. Run your project checks to catch any references the proposal missed.
+- A missing `---` before `a/path` can be recovered when `+++ b/path` and a hunk follow. Explicitly replacing an identifier wins over a reverse rename inferred from stale context. References outside the changed lines stay untouched. Run your project checks to catch any references the proposal missed.
 - Aider-style [SEARCH/REPLACE and whole-file blocks](examples/basic.md#search-and-replace) run locally. Missing or ambiguous search text raises `SmartApplyError`.
 
 ### Error handling
 
 `SmartApplyError` indicates an edit refusal, including an unsafe model rewrite. For a parseable hunk, the checks reject omitted edits and changes to unrelated lines. An empty or drastically shortened rewrite of a nonblank file can also fail. Provider exceptions such as authentication failures or timeouts propagate. The caller's original dictionary stays unchanged.
 
-In 0.9.7, the first failed file stops new repairs in `smartapply`. Already running requests can finish before the exception reaches you. Set `concurrency=1` to limit this to one request at a time.
+The first failed file stops new repairs in `smartapply`. Already running requests can finish before the exception reaches you. Set `concurrency=1` to limit this to one request at a time.
 
 `IncompleteCompletionError` covers provider truncation, filtering, explicit errors, cancellations, tool requests, unfinished streams or text arriving after the terminal choice. It also covers Anthropic stop reasons `max_tokens`, `model_context_window_exceeded`, `pause_turn`, `tool_use` and `refusal`. Discard any partial text.
 
@@ -118,7 +119,7 @@ An empty or unrecognized diff can produce a fresh copy with no edits. Check `par
 
 Accepts the same arguments as `smartapply`. Its `SmartApplyDetailedResult` contains `files` and a `results` list of `SmartApplyFileResult` records, one per path in first-appearance order. Each record has `path`, `status` and `error`. The error is `None` on success. Parsing or argument errors may still raise before file processing.
 
-An ordinary per-file failure leaves other repairs eligible. HTTP 401, 402 or 403 stops new repair requests for this batch in 0.9.7. Local edits still run. Check the `error` of each failed path to see which requests were skipped.
+An ordinary per-file failure leaves other repairs eligible. HTTP 401, 402 or 403 stops new repair requests for this batch. Local edits still run. Check the `error` of each failed path to see which requests were skipped.
 
 | Status | Meaning |
 | --- | --- |
@@ -186,14 +187,14 @@ Each retry uses the original goal, latest failure and current files. `SmartApply
 
 `filter_relevant(files, task, model=None, concurrency=8, cache=None, *, ...) -> FilterRelevantResult`
 
-Each eligible path and its text or preview go to a model with the task. The provider uses the same `api_key` and `base_url` settings as generation, with a separate `PATCHLING_FILTER_MODEL`. Set a key when an uncached model check is required.
+Each eligible path and its text or preview go to a model with the task. The provider uses the same `api_key` and `base_url` settings as generation, with a separate `PATCHLING_FILTER_MODEL`. An uncached model check requires a nonblank key, even with an injected transport. Pass a dummy `api_key` with your offline test client.
 
 | Keyword | Default and behavior |
 | --- | --- |
 | `max_bytes` / `max_tokens` | 200,000 bytes and 12,000 estimated input tokens per file. `None` disables the respective limit |
 | `on_oversize` / `on_binary` | `"truncate"` and `"exclude"`. `"include"` or `"exclude"` bypasses inference. `"truncate"` sends a prefix or a redacted binary preview |
 | `max_output_tokens` | 1,024 per check |
-| `reasoning_effort` | `"none"` for `xiaomi/mimo-v2.6-flash` and `xiaomi/mimo-v2.6-pro`, `"low"` for other IDs. Pass a string to override, or `None` to omit |
+| `reasoning_effort` | `"none"` for `tencent/hy4-flash`, `xiaomi/mimo-v2.6-flash` and `xiaomi/mimo-v2.6-pro`, `"low"` for other IDs. Pass a string to override, or `None` to omit |
 | `skip_patterns` | `DEFAULT_SKIP_PATTERNS` covers lockfiles, build outputs and minified files. Pass `()` to disable or supply replacement globs |
 | `max_attempts` / `retry_backoff` | 3 attempts, exponential backoff starting at 0.5 seconds for transient errors |
 | `timeout` | Seconds per attempt, omitted by default |
@@ -203,7 +204,7 @@ Each eligible path and its text or preview go to a model with the task. The prov
 
 ### Shared contract (prompt v4)
 
-In 0.9.7, `result.rejected_status` records HTTP 401, 402 or 403. These responses stop new checks in the current batch. Requests already in flight can finish. The result marks unchecked paths as uncertain and leaves them uncached, so you can retry after correcting the account issue.
+`result.rejected_status` records HTTP 401, 402 or 403. These responses stop new checks in the current batch. Requests already in flight can finish. The result marks unchecked paths as uncertain and leaves them uncached, so you can retry after correcting the account issue.
 
 - A leading standalone `yes` or `no`, including supported quotes or Markdown wrappers, counts as a decision. An empty, malformed or incomplete response or exhausted request includes the file and is never cached. Missing credentials can raise before checks start.
 - If a provider rejects `reasoning_effort`, the filter can retry once without it. Cache keys distinguish the literal string `"none"` from an omitted parameter. A fallback record may satisfy the same rejected setting.
@@ -215,8 +216,8 @@ In 0.9.7, `result.rejected_status` records HTTP 401, 402 or 403. These responses
 
 | Function | Behavior |
 | --- | --- |
-| `load_project_files(project_dir, cwd)` | Returns a list of path/text pairs. Directory scanning uses patterns in `cwd/.gitignore` and `cwd/.gptignore` plus built-in exclusions. Patchling 0.9.7 normalizes parent components before matching rules and refuses ambiguous link paths. Pass `exclude_paths=[absolute_path, ...]` to omit specific files or directories before reading. Relative exclusions use the process working directory |
-| `save_files(files_dict, target_directory)` | Writes each supplied relative path as UTF-8 and creates directories as needed. Existing targets are overwritten. Omitted paths remain on disk. Patchling 0.9.7 checks for a blank directory, path conflicts, symbolic links as file targets and multiple hard links before writing |
+| `load_project_files(project_dir, cwd)` | Returns a list of path/text pairs. Directory scanning uses patterns in `cwd/.gitignore` and `cwd/.gptignore` plus built-in exclusions. Patchling normalizes parent components before matching rules and refuses ambiguous link paths. Pass `exclude_paths=[absolute_path, ...]` to omit specific files or directories before reading. Relative exclusions use the process working directory |
+| `save_files(files_dict, target_directory)` | Writes each supplied relative path as UTF-8 and creates directories as needed. Existing targets are overwritten. Omitted paths remain on disk. Patchling checks for a blank directory, path conflicts, symbolic links as file targets and multiple hard links before writing |
 | `apply_diff(project_dir, diff_text)` | Tries a local patch directly on disk with no model. Returns `True` when at least one path changed or `False` on no change or a rejected patch. I/O errors can raise |
 
 The disk applier checks hunk positions and validates edits before starting writes. A filesystem failure during writes can still leave partial changes. Use [a disposable directory](examples/basic.md#write-a-reviewed-snapshot) for review. The CLI has [different repair behavior](patchling-apply.md).

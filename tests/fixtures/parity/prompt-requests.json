@@ -2,6 +2,8 @@
   "contractSha256": "dadb89845fb7a97b28cc0282f832f668cfe86f45f8aca13986c2ca33e0d95a9c",
   "models": [
     { "id": "gemini", "repeat": true },
+    { "id": "tencent/hy4-flash", "repeat": false },
+    { "id": "google/gemini-4-neon", "repeat": true },
     { "id": "gemini-2.5-flash-lite", "repeat": true },
     { "id": "google/gemini-3-pro", "repeat": true },
     { "id": "models/gemini-2.0-flash", "repeat": true },

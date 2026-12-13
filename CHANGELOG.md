@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.8 — 2026-12-13
+
+- Switched the generation, repair and filter defaults to `tencent/hy4-flash`. Explicit model choices still take precedence. The CLI, Python API and MCP server use the same defaults. Set `PATCHLING_SMARTAPPLY_MODEL` to select a separate CLI repair model.
+- Relevance checks request `none` for Hy4 Flash and both MiMo 2.6 models. Cached decisions stay separate by model and reasoning effort.
+- Direct OpenAI GPT-6 requests omit temperature and use `max_completion_tokens` for output limits.
+
 ## 0.9.7 — 2026-12-12
 
 - Directory scans such as `src/../src` keep the expected files. If shortening an input path across a directory link would name a different directory, the CLI and scanner request a direct path.

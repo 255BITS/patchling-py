@@ -473,3 +473,35 @@ async def test_async_repair_continues_from_prior_section(transport, fake_tiktoke
     result = await patchling.asmartapply(first + FUZZY + last, initial, api_key="offline")
     assert result["app.py"] == "def f():\n    return 1\n"
     assert len(calls) == 1 and "def first():" not in calls[0]
+
+
+@pytest.mark.parametrize("base_url,direct", [
+    ("https://API.OPENAI.COM:443/v1", True),
+    ("https://proxy.test/api.openai.com/v1", False),
+    ("https://api.openai.com.example.test/v1", False),
+])
+async def test_gpt6_caps_and_sampling_match_across_transports(base_url, direct, transport, monkeypatch, fake_tiktoken):
+    sent = []
+    fixed = ORIGINAL["app.py"].replace("old", "new")
+
+    def respond(request):
+        sent.append(json.loads(request.content))
+        return completion("```diff\n" + FUZZY + "```" if len(sent) <= 2 else fixed)
+
+    transport(respond)
+    with httpx.Client(transport=httpx.MockTransport(respond)) as http:
+        monkeypatch.setattr(core, "OpenAI", lambda **opts: openai.OpenAI(http_client=http, **opts))
+        options = dict(base_url=base_url, api_key="fixture", model="gpt-6.3-astra", max_tokens=4096)
+        diff = patchling.generate_diff("files", "edit", **options)
+        assert await patchling.agenerate_diff("files", "edit", **options) == diff
+        assert patchling.smartapply(FUZZY, ORIGINAL, **options) == {"app.py": fixed}
+        assert await patchling.asmartapply(FUZZY, ORIGINAL, **options) == {"app.py": fixed}
+    assert len(sent) == 4
+    assert sent[0] == sent[1] and sent[2] == sent[3]
+    for i, body in enumerate(sent):
+        if direct:
+            assert body["max_completion_tokens"] == 4096
+            assert "temperature" not in body and "max_tokens" not in body
+        else:
+            assert body["temperature"] == (1 if i < 2 else 0)
+            assert body["max_tokens"] == 4096 and "max_completion_tokens" not in body

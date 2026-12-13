@@ -3,6 +3,9 @@
   "maxOutputTokens": 1024,
   "reasoningEffort": "none",
   "reasoningEffortByModel": {
+    "tencent/hy4-flash": "none",
+    "qwen/qwen4-35b-a3b": "low",
+    "thinkingmachines/inkling-2-mini": "low",
     "xiaomi/mimo-v2.6-flash": "none",
     "xiaomi/mimo-v2.6-pro": "none",
     "z-ai/glm-5.3-flash": "low",

@@ -31,7 +31,7 @@ python bench/relevance/run.py \
   --repo /path/to/repo \
   --task "Add structured logging to the API handlers" \
   --labels bench/relevance/labels.example.json \
-  --filter-model xiaomi/mimo-v2.6-flash \
+  --filter-model tencent/hy4-flash \
   --output report.json
 ```
 
