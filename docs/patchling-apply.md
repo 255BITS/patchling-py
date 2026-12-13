@@ -2,7 +2,7 @@
 
 Use `patchling-apply` (legacy name `gptpatch`) with a proposal you already reviewed. It reads the patch you supply. **Running it without a mode can send file contents to a repair model and write the result immediately.**
 
-The two offline modes require Patchling or later. Run `patchling-apply --help` to confirm they are available. If your installed release lacks them, [upgrade Patchling](installation.md#install-via-pip) or use Git for local checks.
+Patchling 0.9.7 and later support two offline modes. Use **`--check`** to test a patch without changing files and **`--local-only`** to apply it without calling a model. If either flag is missing from `patchling-apply --help`, [upgrade Patchling](installation.md#install-via-pip) or use Git for local checks.
 
 ## Pick the application method
 
@@ -28,11 +28,13 @@ Provide a UTF-8 patch file or pass the patch text with `--diff`. The patch file 
 patchling-apply --check diff.patch --project-dir ./checkout
 ```
 
-After a successful check, run the following command only if you want to change that directory. It checks the current text again.
+If you see `Patch matches locally. No files written.`, the patch matches the current files. To write the changes, run the following command. It checks the files again before writing.
 
 ```bash
 patchling-apply --local-only diff.patch --project-dir ./checkout
 ```
+
+Look for `Patch applied locally.` before testing the result. If either command reports `Local check failed.`, compare the named file with the patch. A previous run may already have applied the edit. Check for that change before retrying.
 
 | Option | Behavior |
 | --- | --- |
@@ -47,7 +49,7 @@ See [configuration](installation.md#configuration) for repair credentials and ba
 
 ## Exit status and recovery
 
-Successful application or a successful check exits `0`. A missing deletion target or an identical file creation can be a valid no-op. The local modes report that no changes are needed and skip model repair. An empty or invalid patch, a refused edit, an unsafe target or a failed write produces a nonzero exit. Check for stale input, incomplete deletion hunks and explicit creates that would replace an existing file.
+Successful application or a successful check exits `0`. A missing deletion target or an identical file creation can be a valid no-op. In that case the offline modes print `Patch matched. No changes needed.` and exit successfully. An empty or invalid patch, a refused edit, an unsafe target or a failed write produces a nonzero exit. Check for stale input, incomplete deletion hunks and explicit creates that would replace an existing file.
 
 HTTP 401, 402 or 403 stops new repair requests in the same batch. Fix the key, account access or balance before retrying. Up to eight requests may already be running. Local operations such as deletions can still succeed.
 
