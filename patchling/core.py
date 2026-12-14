@@ -1253,6 +1253,8 @@ def parse_arguments():
     parser.add_argument('--nobeep', action='store_false', dest='beep', default=True, help='Disable completion notification beep')
     parser.add_argument('--call', action='store_true',
                         help='Generate a diff and save it to a new diff.patch for review. Without --call or --apply, preview the prompt on the clipboard or in prompt.txt.')
+    parser.add_argument('--save-diff', metavar='PATH',
+                        help='Write the generated patch to a new file before --apply, or choose the output for --call.')
     parser.add_argument('files', nargs='*', default=[],
                         help='Select files or directories. Omitting paths scans the current directory. Explicit files bypass ignore rules.')
     parser.add_argument('--temperature', type=float, default=1.0, help='Temperature parameter for model creativity (0.0 to 2.0)')
@@ -1326,6 +1328,11 @@ def parse_arguments():
         parser.error("Enter a nonempty goal.")
     if args.local_first and not args.apply:
         parser.error("--local-first requires --apply.")
+    if args.save_diff is not None:
+        if not args.save_diff.strip():
+            parser.error("--save-diff needs a path.")
+        if not (args.call or args.apply):
+            parser.error("--save-diff requires --call or --apply.")
     if any(not name.strip() for name in args.files):
         parser.error("Empty input path. Specify a file or directory, or use '.' for the current directory.")
     if args.max_tokens is not None and args.max_tokens <= 0:
@@ -1942,7 +1949,10 @@ def _filter_artifacts(files, *, cache=None, reserved=()):
 def _filter_outputs(args):
     if not args.filter_relevant:
         return set(), None
-    paths = _filter_artifacts([args.filter_decisions], cache=args.filter_cache, reserved=("diff.patch", "prompt.txt"))
+    reserved = ["diff.patch", "prompt.txt"]
+    if getattr(args, "save_diff", None):
+        reserved.append(args.save_diff)
+    paths = _filter_artifacts([args.filter_decisions], cache=args.filter_cache, reserved=reserved)
     if args.filter_cache:
         _check_filter_output(Path(args.filter_cache), "--filter-cache", cache=True)
     previous = None
@@ -2031,10 +2041,16 @@ def main():
 
     user_prompt = args.prompt
     project_dir = os.getcwd()
-    review_path = Path("diff.patch")
-    if args.call and not args.apply and os.path.lexists(review_path):
-        print(f"Refusing to overwrite {review_path}. Move it before generating a new patch.")
-        return 1
+    destination = getattr(args, "save_diff", None)
+    review_path = Path(destination or "diff.patch")
+    save_proposal = destination is not None or (args.call and not args.apply)
+    if save_proposal:
+        if os.path.lexists(review_path):
+            print(f"Refusing to overwrite {review_path}. Move it before generating a new patch.")
+            return 1
+        if not review_path.parent.is_dir() or not os.access(review_path.parent, os.W_OK | os.X_OK):
+            print(f"Choose an existing, writable directory for {review_path}.")
+            return 1
     if not args.call and not args.apply and not _clipboard_command() and os.path.lexists("prompt.txt"):
         print("Refusing to overwrite prompt.txt. Move it before creating another preview.")
         return 1
@@ -2156,6 +2172,20 @@ def main():
             print("\a")
         return 1
 
+    if save_proposal:
+        # Save the exact generated text before local matching or model-based
+        # repairs. A failed save must not leave a partially applied tree.
+        try:
+            _save_review_diff(review_path, diff_text)
+        except (OSError, ValueError) as exc:
+            print(f"Could not save {review_path}: {exc}")
+            print(diff_text)
+            return 1
+        if args.apply:
+            print(f"Saved the generated proposal to {review_path} before application.")
+        else:
+            print(f"Wrote {review_path} for review. No source files changed.")
+
     if args.apply:
         print("\nApplying the generated patch to disk.")
         print(color_code_diff(diff_text))
@@ -2168,16 +2198,6 @@ def main():
         )
         if not outcome.ok:
             exit_status = 1
-    else:
-        try:
-            _save_review_diff(review_path, diff_text)
-        except (OSError, ValueError) as exc:
-            print(f"Could not save {review_path}: {exc}")
-            print(diff_text)
-            exit_status = 1
-        else:
-            print(f"Wrote {review_path} for review. No source files changed.")
-
     if args.beep:
         print("\a")
 

@@ -542,3 +542,12 @@ def test_local_first_keeps_ambiguous_drift_for_model(monkeypatch, tmp_path):
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     assert invoke(monkeypatch, tmp_path, "apply", patch, ["--local-first", "--openai"]) == 1
     assert path.read_text() == original
+
+
+def test_saved_proposal_cannot_be_an_apply_target(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "kept.txt").write_text("old\n")
+    diff = change("kept.txt") + "--- /dev/null\n+++ b/edits.patch\n@@ -0,0 +1 @@\n+wrong\n"
+    assert invoke(monkeypatch, tmp_path, "generate", diff, ["--local-first", "--save-diff", "edits.patch"]) == 1
+    assert (tmp_path / "edits.patch").read_text() == diff
+    assert (tmp_path / "kept.txt").read_text() == "old\n"

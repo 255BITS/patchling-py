@@ -440,3 +440,81 @@ def test_large_scan_confirmed_only_once(monkeypatch, args, expected):
     assert cli(monkeypatch, "goal", *args, "--filter-relevant", "--call") == 0
     assert answer.call_count == expected
     assert Path("diff.patch").read_text() == CREATE
+
+
+def test_save_diff_survives_failed_apply_unchanged(monkeypatch):
+    monkeypatch.setenv("PATCHLING_LLM_API_KEY", "test")
+    Path("note.txt").write_text("before\n")
+    Path("artifacts").mkdir()
+    generated = EDIT + "--- /dev/null\n+++ b/flags\n@@ -0,0 +1 @@\n+spaces  \n"
+    target = Path("artifacts/attempt.patch")
+    core.call_llm_for_diff.side_effect = None
+    core.call_llm_for_diff.return_value = ("answer", generated, 20, 13, 33)
+
+    def reject(root, patch, *args, **kwargs):
+        assert target.read_bytes() == generated.encode() == patch.encode()
+        return core.SmartApplyResult(error="test refusal")
+
+    core.smart_apply_patch.side_effect = reject
+    assert cli(monkeypatch, "edit", "note.txt", "--apply", "--save-diff", str(target)) == 1
+    core.smart_apply_patch.assert_called_once()
+    assert target.read_bytes() == generated.encode()
+    assert Path("note.txt").read_text() == "before\n"
+    assert not Path("diff.patch").exists()
+    if sys.platform != "win32":
+        assert target.stat().st_mode & 0o077 == 0
+
+
+def test_call_custom_output_leaves_previous_diff_alone(monkeypatch):
+    monkeypatch.setenv("PATCHLING_LLM_API_KEY", "test")
+    Path("diff.patch").write_text("prior\n")
+    Path("note.txt").write_text("before\n")
+    core.call_llm_for_diff.side_effect = None
+    core.call_llm_for_diff.return_value = ("reply", EDIT, 1, 2, 3)
+    assert cli(monkeypatch, "edit", "note.txt", "--call", "--save-diff", "next.patch") == 0
+    assert Path("next.patch").read_text() == EDIT
+    assert Path("diff.patch").read_text() == "prior\n"
+    core.smart_apply_patch.assert_not_called()
+
+
+@pytest.mark.parametrize("opts,status", [
+    ([], 2), (["--apply"], 1), (["--call"], 1),
+    (["--apply", "--filter-relevant", "--filter-cache", "proposed.patch"], 1),
+    (["--call", "--filter-relevant", "--filter-decisions", "./proposed.patch"], 1),
+])
+def test_save_diff_rejects_output_conflicts_before_payment(monkeypatch, opts, status):
+    monkeypatch.setenv("PATCHLING_LLM_API_KEY", "test")
+    Path("note.txt").write_text("before\n")
+    if len(opts) == 1:
+        Path("proposed.patch").write_text("existing proposal\n")
+    assert cli(monkeypatch, "edit", "note.txt", *opts, "--save-diff", "proposed.patch") == status
+    if len(opts) == 1:
+        assert Path("proposed.patch").read_text() == "existing proposal\n"
+    core.call_llm_for_diff.assert_not_called()
+    core.smart_apply_patch.assert_not_called()
+
+
+@pytest.mark.parametrize("path,status", [(" ", 2), ("missing/attempt.patch", 1), ("link.patch", 1)])
+def test_save_diff_bad_path_is_local(monkeypatch, path, status):
+    monkeypatch.setenv("PATCHLING_LLM_API_KEY", "test")
+    Path("note.txt").write_text("before\n")
+    Path("link.patch").symlink_to("future.patch")
+    assert cli(monkeypatch, "edit", "note.txt", "--apply", "--save-diff", path) == status
+    core.call_llm_for_diff.assert_not_called()
+    assert not Path("future.patch").exists()
+
+
+def test_save_diff_race_aborts_before_apply(monkeypatch):
+    monkeypatch.setenv("PATCHLING_LLM_API_KEY", "test")
+    Path("note.txt").write_text("before\n")
+
+    def generate(*args, **kwargs):
+        Path("race.patch").write_text("other process\n")
+        return "reply", EDIT, 1, 2, 3
+
+    core.call_llm_for_diff.side_effect = generate
+    assert cli(monkeypatch, "edit", "note.txt", "--apply", "--save-diff", "race.patch") == 1
+    core.smart_apply_patch.assert_not_called()
+    assert Path("race.patch").read_text() == "other process\n"
+    assert not list(Path.cwd().glob(".patchling-*"))
+    assert Path("note.txt").read_text() == "before\n"
