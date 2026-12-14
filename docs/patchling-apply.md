@@ -46,6 +46,13 @@ The saved proposal contains the original edits. If a model repaired a
 section during the first application, the saved proposal alone may be
 insufficient to reproduce the result.
 
+When generation used `--anchored-context`, include it on both commands
+above. This adds a fallback for a single stale context row near the edge
+of a hunk with unique exact lines on both sides of the change. It keeps
+the actual source row. See the [matching conditions](cli.md#scope-and-options).
+It requires `--smart-match` in offline modes. For model-assisted application
+use it with `--local-first`. All other modes reject this flag.
+
 ## Usage
 
 Provide a UTF-8 patch file or pass the patch text with `--diff`. The patch file path is relative to your shell’s working directory. `--project-dir` must name an existing directory. For the current directory, omit the option or use `.`. Patchling rejects a blank value. Check the patch first.

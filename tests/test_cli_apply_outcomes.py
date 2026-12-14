@@ -816,6 +816,53 @@ def test_local_first_keeps_ambiguous_drift_for_model(monkeypatch, tmp_path):
     assert path.read_text() == original
 
 
+@pytest.mark.parametrize("entrypoint", ["apply", "generate", "offline"])
+def test_anchored_context_in_cli_modes(tmp_path, monkeypatch, entrypoint):
+    # Without both exact anchors, the stale first row needs a model repair.
+    original = ("use_current_settings()\nprepare_the_context()\nbefore()\n"
+                "after()\nrelease_the_context()\nrestore_the_defaults()\ngo\nand\nend\n")
+    patch = """--- a/a.txt
++++ b/a.txt
+@@ -18,6 +18,7 @@
+ }
+ prepare_the_context()
+ before()
++new_step()
+ after()
+ release_the_context()
+ restore_the_defaults()
+@@ -24,3 +25,3 @@
+-go
++begin
+ and
+-end
++finish
+"""
+    path = tmp_path / "a.txt"
+    path.write_bytes(original.encode())
+    flags = ["--anchored-context", "--local-first"]
+    if entrypoint == "offline":
+        entrypoint = "apply"
+        flags = ["--smart-match", "--anchored-context"]
+        assert invoke(monkeypatch, tmp_path, entrypoint, patch, ["--check", "--smart-match"]) == 1
+        assert invoke(monkeypatch, tmp_path, entrypoint, patch, ["--check", *flags]) == 0
+        assert path.read_bytes() == original.encode()
+        flags.append("--local-only")
+    assert invoke(monkeypatch, tmp_path, entrypoint, patch, flags) == 0
+    expected = original.replace("after()", "new_step()\nafter()").replace("go\nand\nend", "begin\nand\nfinish")
+    assert path.read_bytes() == expected.encode()
+
+
+@pytest.mark.parametrize("entrypoint,extra", [
+    ("generate", []), ("apply", []), ("apply", ["--dumb"]),
+    ("apply", ["--check"]), ("apply", ["--local-only"]),
+])
+def test_anchored_context_needs_a_local_matcher(tmp_path, monkeypatch, entrypoint, extra):
+    with pytest.raises(SystemExit) as stopped:
+        invoke(monkeypatch, tmp_path, entrypoint, change("a"), ["--anchored-context", *extra])
+    assert stopped.value.code == 2
+
+
 def test_saved_proposal_cannot_be_an_apply_target(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     (tmp_path / "kept.txt").write_text("old\n")

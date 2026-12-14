@@ -12,11 +12,13 @@ This tool uses the same patch-application logic as gptdiff.
 
 import sys
 import argparse
+from functools import partial
 from pathlib import Path
 from patchling._diagnostics import cli_diagnostics
 from patchling.applydiff import LocalMatchError, _apply_local
 from patchling.core import (
-    _add_local_first_option, _add_openai_option, _effort, _OPENAI_MODEL, smart_apply_patch, color_code_diff,
+    _add_anchored_context_option, _add_local_first_option, _add_openai_option, _effort, _OPENAI_MODEL,
+    smart_apply_patch, color_code_diff,
     _try_cli_match, SmartApplyError,
 )
 
@@ -65,6 +67,7 @@ def parse_arguments():
     parser.add_argument('--verbose', action='store_true', help='Enable verbose output with detailed information')
     mode = parser.add_mutually_exclusive_group()
     _add_local_first_option(mode)
+    _add_anchored_context_option(parser)
     mode.add_argument('--check', action='store_true', help='Check the local match without writing or calling a model.')
     mode.add_argument('--local-only', action='store_true', help='Apply locally. Stop on a mismatch without calling a model.')
     parser.add_argument('--smart-match', action='store_true',
@@ -74,6 +77,8 @@ def parse_arguments():
     args = parser.parse_args()
     if args.smart_match and not (args.check or args.local_only):
         parser.error("--smart-match requires --check or --local-only.")
+    if args.anchored_context and not (args.smart_match or args.local_first):
+        parser.error("--anchored-context requires --smart-match or --local-first.")
     if not args.project_dir.strip():
         parser.error("Empty --project-dir. Use '.' for the current directory.")
     if args.applymodel is not None and not args.applymodel.strip():
@@ -112,8 +117,9 @@ def main():
     if args.check or args.local_only or args.dumb:
         try:
             with cli_diagnostics(args.verbose):
+                matcher = partial(_try_cli_match, anchored_context=args.anchored_context)
                 changed = _apply_local(project_dir, diff_text, check=args.check,
-                                       matcher=_try_cli_match if args.smart_match else None)
+                                       matcher=matcher if args.smart_match else None)
         except LocalMatchError as exc:
             if not args.dumb:
                 print(f"Local check failed. {exc} No files written.")
