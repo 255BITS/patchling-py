@@ -145,7 +145,7 @@ class RelevanceDecision:
     count reported for that call (0 if missing or no call was made).
     ``cached`` is true when the
     judgment was reused. ``skipped_reason`` is set when the file was not sent
-    in full (``binary``, ``oversize``, ``truncated``, ``ignored``, or ``kept``).
+    in full (``binary``, ``oversize``, ``truncated``, ``ignored``, ``budget`` or ``kept``).
     ``error`` is set when the call failed or the answer was empty or
     malformed; the file is still included. ``failed_open`` marks that case.
     """
@@ -1125,6 +1125,7 @@ def filter_relevant(
     reasoning_effort=_AUTO_EFFORT,
     skip_patterns=None,
     keep_paths: Optional[Iterable[str]] = None,
+    budget_exclusions: Optional[Iterable[str]] = None,
     max_attempts: int = DEFAULT_MAX_ATTEMPTS,
     retry_backoff: float = DEFAULT_RETRY_BACKOFF,
     sleep: Optional[Callable[[float], None]] = None,
@@ -1152,6 +1153,9 @@ def filter_relevant(
     ``keep_paths`` reserves exact input paths without querying the model or
     consulting their score cache. Missing paths and conflicts with exclusion
     policies raise ``ValueError`` before any request.
+    ``budget_exclusions`` lists exact optional paths the caller knows cannot
+    fit. Local policies take precedence. Otherwise the file is excluded
+    without consulting the model or cache.
     HTTP 401, 402 and 403 stop new requests and set ``rejected_status``.
     Unchecked files stay in the result as uncertain and are never cached.
 
@@ -1199,6 +1203,7 @@ def filter_relevant(
         files, task, model, concurrency, cache, api_key, base_url, max_bytes, max_tokens,
         on_oversize, on_binary, max_output_tokens, skip_patterns, max_attempts, retry_backoff, timeout,
         reasoning_effort=reasoning_effort, call_llm=call_llm, api=api, threshold=threshold, keep_paths=keep_paths,
+        budget_exclusions=budget_exclusions,
     )
     if api == "decisions" and call_llm is None:
         transport = _decisions.transport(batch.api_key)
@@ -1253,6 +1258,7 @@ async def afilter_relevant(
     reasoning_effort=_AUTO_EFFORT,
     skip_patterns=None,
     keep_paths: Optional[Iterable[str]] = None,
+    budget_exclusions: Optional[Iterable[str]] = None,
     max_attempts: int = DEFAULT_MAX_ATTEMPTS,
     retry_backoff: float = DEFAULT_RETRY_BACKOFF,
     sleep: Optional[Callable[[float], Awaitable[None]]] = None,
@@ -1272,6 +1278,7 @@ async def afilter_relevant(
         _prepare_filter, files, task, model, concurrency, cache, api_key, base_url, max_bytes,
         max_tokens, on_oversize, on_binary, max_output_tokens, skip_patterns, max_attempts, retry_backoff, timeout,
         reasoning_effort=reasoning_effort, call_llm=call_llm, api=api, threshold=threshold, keep_paths=keep_paths,
+        budget_exclusions=budget_exclusions,
     )
     if sleep is None:
         sleep = asyncio.sleep
@@ -1353,16 +1360,24 @@ class _FilterBatch:
 def _prepare_filter(
     files, task, model, concurrency, cache, api_key, base_url, max_bytes, max_tokens,
     on_oversize, on_binary, max_output_tokens, skip_patterns, max_attempts, retry_backoff, timeout,
-    *, reasoning_effort, call_llm, api="chat", threshold=None, keep_paths=None,
+    *, reasoning_effort, call_llm, api="chat", threshold=None, keep_paths=None, budget_exclusions=None,
 ):
     if not isinstance(files, dict):
         raise TypeError("files must be a dict of path -> content")
-    if isinstance(keep_paths, (str, bytes)):
-        raise TypeError("keep_paths must be a collection of paths, not a single string")
-    keep = frozenset(() if keep_paths is None else keep_paths)
-    for path in keep:
-        if not isinstance(path, str) or path not in files:
-            raise ValueError(f"keep_paths requires an exact input path: {path!r}")
+
+    def exact_paths(name, paths):
+        if isinstance(paths, (str, bytes)):
+            raise TypeError(f"{name} must be a collection of paths, not a single string")
+        values = frozenset(() if paths is None else paths)
+        for path in values:
+            if not isinstance(path, str) or path not in files:
+                raise ValueError(f"{name} requires an exact input path: {path!r}")
+        return values
+
+    keep = exact_paths("keep_paths", keep_paths)
+    excluded = exact_paths("budget_exclusions", budget_exclusions)
+    if keep & excluded:
+        raise ValueError("keep_paths and budget_exclusions must be disjoint")
     if not isinstance(task, str) or task.strip() == "":
         raise ValueError("task is required")
     concurrency = int(concurrency)
@@ -1422,6 +1437,9 @@ def _prepare_filter(
         # belongs to this run and must never overwrite a cached model vote.
         if path in keep:
             by_path[path] = _skip_decision(path, "yes", "kept", "included without a relevance request")
+            return
+        if path in excluded:
+            by_path[path] = _skip_decision(path, "no", "budget", "full source exceeds remaining byte budget")
             return
         item = pending(path, body, note, skipped, mode, task, model, output_budget, effort)
         groups.setdefault(item["key"], []).append(item)

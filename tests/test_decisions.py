@@ -217,11 +217,20 @@ def test_cli_ranks_whole_sources_keeps_pins_and_reuses_raw_cache(monkeypatch, tm
 
     limit = len(source("BCE").encode("utf-8"))
     opts = ["--filter-keep", "./E", "--filter-keep", "E", "--filter-budget-bytes"]
+    # A short classifier preview cannot make the full source fit. A skip
+    # never fills the cache, so the next run can still audit the raw score.
+    local, text = run("--filter-skip-over-budget", "--filter-no-score-kept", *opts, str(limit))
+    assert text.endswith(source("BCE"))
+    assert sorted(requests) == list("ABCF")
+    assert local["billed_tokens"] == 4 * 34
+    assert local["decisions"][3]["skipped_reason"] == "budget"
+    assert "probability" not in local["decisions"][3]
     local, text = run("--filter-no-score-kept", *opts, str(limit))
     assert local["files"] == list("BCE")
     assert text.endswith(source("BCE"))
     assert sorted(requests) == list("ABCDF")
-    assert local["billed_tokens"] == 5 * 34
+    assert local["billed_tokens"] == 34
+    assert sum(d["cached"] for d in local["decisions"]) == 4
     pin = local["decisions"][4]
     assert pin["path"] == "E" and pin["skipped_reason"] == "kept"
     assert pin["decision"] == "yes" and "probability" not in pin
@@ -235,6 +244,16 @@ def test_cli_ranks_whole_sources_keeps_pins_and_reuses_raw_cache(monkeypatch, tm
     assert "--filter-keep" in decisions["E"]["reason"]
     assert "--filter-budget-bytes" in decisions["D"]["reason"]
     assert decisions["D"]["decision"] == "no" and decisions["D"]["probability"] == .99
+    # B fits by exactly one emoji. Lowering the limit by one byte makes
+    # even this very high-scoring file ineligible, including on a warm cache.
+    fit = len(source("BE").encode())
+    exact, text = run("--filter-skip-over-budget", *opts, str(fit))
+    assert text.endswith(source("BE")) and exact["decisions"][1]["cached"]
+    tight, text = run("--filter-skip-over-budget", *opts, str(fit - 1))
+    assert text.endswith(source("CE"))
+    assert tight["decisions"][1]["skipped_reason"] == "budget"
+    assert not tight["decisions"][1]["cached"]
+    assert len(requests) == len(files)
     # A multibyte character makes the exact byte boundary matter.
     smaller, text = run(*opts, str(limit - 1))
     assert smaller["files"] == list("BE")
@@ -257,13 +276,16 @@ def test_skip_kept_previews_and_leave_cache_intact(monkeypatch, tmp_path, asynch
 
     intercept(monkeypatch, respond)
 
-    def run(keep):
+    def run(keep, excluded=None):
         opts = dict(api="decisions", api_key="test", cache=tmp_path / "cache", max_bytes=4,
-                    keep_paths=keep, concurrency=1)
+                    keep_paths=keep, budget_exclusions=excluded, concurrency=1)
         if asynchronous:
             return asyncio.run(afilter_relevant(files, "change", **opts))
         return filter_relevant(files, "change", **opts)
 
+    excluded = run(["three"], ["one"])
+    assert [d.skipped_reason for d in excluded.decisions] == ["budget", None, "kept"]
+    assert list(excluded.files) == ["three"]
     first = run(["one", "three"])
     assert paths == ["two"]
     assert list(first.files.items()) == [("one", "long text"), ("three", "b")]
