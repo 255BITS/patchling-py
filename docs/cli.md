@@ -48,8 +48,11 @@ patchling "Update the menu" src/ --apply --local-first --save-diff ../menu.patch
 The CLI saves the generated diff before the first edit or repair. This gives
 you the original proposal even if a later file fails. Review the patch against
 a clean copy of the same starting files. For a local replay, use
-`patchling-apply --local-only ../menu.patch` there. A local replay can fail
-when the original application needed a model.
+`patchling-apply --local-only ../menu.patch` there. This checks the line
+positions in the patch. When the generator got those positions wrong, try
+[offline smart matching](patchling-apply.md#replay-a-local-first-proposal)
+to use the same matcher as `--local-first`. A proposal omits any subsequent
+model repairs.
 
 With `--call`, `--save-diff PATH` chooses the review file in place of
 `diff.patch`. Choose a fresh path in an existing writable directory.

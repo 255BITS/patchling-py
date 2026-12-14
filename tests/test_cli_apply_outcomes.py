@@ -525,6 +525,60 @@ def test_local_first_rejects_preview_and_conflicting_modes(monkeypatch):
     assert stopped.value.code == 2
 
 
+@pytest.mark.parametrize("extra", [[], ["--dumb"], ["--local-first"]])
+def test_smart_match_requires_explicit_offline_mode(tmp_path, monkeypatch, extra):
+    with pytest.raises(SystemExit) as stopped:
+        invoke(monkeypatch, tmp_path, "apply", change("a"), ["--smart-match", *extra])
+    assert stopped.value.code == 2
+
+
+def test_offline_smart_replay_uses_the_local_first_matcher(tmp_path, monkeypatch):
+    path = tmp_path / "field.txt"
+    path.write_bytes(_EDGE_BODY.replace("\n", "\r\n").encode())
+    old = path.read_bytes()
+    patch = _EDGE_PATCH.replace("leading_value, y23", "leading_value, y24")
+    for flag in ("--check", "--local-only"):
+        assert invoke(monkeypatch, tmp_path, "apply", patch, [flag]) == 1
+    assert invoke(monkeypatch, tmp_path, "apply", patch, ["--check", "--smart-match"]) == 0
+    assert path.read_bytes() == old
+    assert invoke(monkeypatch, tmp_path, "apply", patch, ["--local-only", "--smart-match"]) == 0
+    expected = old.replace(b"first", b"revised first").replace(b"second", b"revised second")
+    assert path.read_bytes() == expected
+
+
+@pytest.mark.parametrize("mode", ["--check", "--local-only"])
+def test_smart_match_stages_all_files_before_writing(tmp_path, monkeypatch, mode):
+    a, b = tmp_path / "a", tmp_path / "b"
+    a.write_bytes(b"intro\nold\n")
+    b.write_bytes(b"old\n")
+    opts = [mode, "--smart-match", "--openai"]
+    for invalid in (change("b", "absent text"), deletion("a"),
+                    "--- /dev/null\n+++ b/b\n@@ -0,0 +1 @@\n+collision\n"):
+        assert invoke(monkeypatch, tmp_path, "apply", change("a") + invalid, opts) == 1
+        assert a.read_bytes() == b"intro\nold\n" and b.read_bytes() == b"old\n"
+    repeated = change("a") + change("a", "updated", "done") + deletion("b")
+    assert invoke(monkeypatch, tmp_path, "apply", repeated, opts) == 0
+    assert b.exists() == (mode == "--check")
+    assert a.read_bytes() == (b"intro\nold\n" if mode == "--check" else b"intro\ndone\n")
+
+
+def test_smart_match_detects_changes_before_the_first_write(tmp_path, monkeypatch):
+    a, b = tmp_path / "a", tmp_path / "b"
+    a.write_text("old\n")
+    b.write_text("old\n")
+    original = core._try_local_apply
+
+    def race(path, *args):
+        if path == "b":
+            a.write_text("other writer\n")
+        return original(path, *args)
+
+    monkeypatch.setattr(core, "_try_local_apply", race)
+    flags = ["--local-only", "--smart-match"]
+    assert invoke(monkeypatch, tmp_path, "apply", change("a") + change("b"), flags) == 1
+    assert a.read_text() == "other writer\n" and b.read_text() == "old\n"
+
+
 def test_dumb_success_avoids_smart_apply(tmp_path, monkeypatch):
     (tmp_path / "file.txt").write_text("old\n")
     assert invoke(monkeypatch, tmp_path, "apply", change("file.txt"), ["--dumb"]) == 0
