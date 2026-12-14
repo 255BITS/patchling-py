@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added `--filter-no-score-kept` and Python `keep_paths` to skip relevance requests for required source files. File exclusions and generation limits still apply.
+
 - Use `--save-diff PATH` to retain the original proposal before `--apply` or to select a review file for `--call`. The CLI only creates new files.
 
 - Added opt-in GPT-6 Luna predicates for relevance checks with `--openai --filter-relevant --filter-api decisions` or `filter_relevant(..., api="decisions")`. Cached scores support offline threshold changes.

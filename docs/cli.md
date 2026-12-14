@@ -175,6 +175,7 @@ patchling "Add logging to the request handlers" src/ --filter-relevant \
 | `--filter-api chat\|decisions` | Defaults to chat. Decisions requires `--openai` and uses GPT-6 Luna. |
 | `--filter-threshold P` | Decisions keeps scores at or above P. Default 0.10, range 0 through 1. |
 | `--filter-keep PATH` | Keep an exact input path even when the filter votes no. Repeat for more paths. |
+| `--filter-no-score-kept` | Skip relevance requests for all `--filter-keep` paths. Generation still receives the complete files. |
 | `--filter-budget-bytes N` | Limit the complete source section sent to generation to N UTF-8 bytes, including each file's header. |
 | `--filter-reasoning-effort VALUE` | Override the filter's default reasoning effort |
 | `--filter-concurrency N` | Maximum simultaneous checks, default 8 |
@@ -195,7 +196,14 @@ patchling "Change the routing cost" src/ --openai --filter-relevant \
   --filter-budget-bytes 120000 --filter-decisions ../selection.json --call
 ```
 
-Paths use the working directory. Pinned files still receive a relevance check.
+Paths use the working directory. Pinned files receive a relevance check by
+default, which lets you audit the classifier. Add `--filter-no-score-kept`
+when you already know these files are necessary and want to avoid paying for
+their scores. The report marks these local inclusions with `skipped_reason`
+set to `kept`. The filter leaves any cached score in place for future runs.
+Python callers can pass `keep_paths=["src/contracts.py"]` to `filter_relevant`
+or `afilter_relevant` for the same local inclusion.
+
 An unknown pin, a pin excluded by a skip or size policy, or a budget too small
 for required files stops generation. The filter reserves space for pins,
 explicit policy inclusions and uncertain answers. It considers the remaining
