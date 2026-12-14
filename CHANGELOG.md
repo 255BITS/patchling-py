@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Opt into direct OpenAI with `patchling --openai`, `patchling-apply --openai` or `openai_options()`. NanoGPT remains the default.
+- Set reasoning effort independently for generation, repair and relevance checks. Sync and async APIs accept `reasoning_effort`.
+- Set `--generation-timeout` for longer diff requests without changing repair or filtering.
+
 ## 0.9.8 — 2026-12-13
 
 - Switched the generation, repair and filter defaults to `tencent/hy4-flash`. Explicit model choices still take precedence. The CLI, Python API and MCP server use the same defaults. Set `PATCHLING_SMARTAPPLY_MODEL` to select a separate CLI repair model.

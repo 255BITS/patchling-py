@@ -39,6 +39,21 @@ After review, `git apply diff.patch` applies an exact Git-compatible patch. [`pa
 
 `--apply` takes precedence if both flags are present and skips writing `diff.patch`. Ordinary unified edits go through the CLI model applier, even if they would match locally. Deletions are local. A failed file or invalid patch returns status `1`. Successful writes to other paths can remain. See [exit status and recovery](patchling-apply.md#exit-status-and-recovery).
 
+## Direct OpenAI
+
+With `--openai`, all model calls use `OPENAI_API_KEY` and `https://api.openai.com/v1/chat/completions`. The CLI ignores Patchling and GPTDIFF key, model and base URL settings for that invocation. Each role defaults to `gpt-6-luna`. Explicit model flags override individual roles. The normal NanoGPT defaults still apply on the next invocation without the flag.
+
+This example sends the selected text to OpenAI and **writes edits immediately**. Run in a disposable copy. Filtering, generation and application can each incur charges.
+
+```bash
+patchling "Update the error page and its test" src/ tests/ --openai --apply \
+  --filter-relevant --filter-model gpt-6-luna --filter-reasoning-effort none \
+  --model gpt-6.3-astra --reasoning-effort xhigh \
+  --applymodel gpt-6-luna --apply-reasoning-effort none
+```
+
+For review first, replace `--apply` with `--call` and remove the apply options. Each effort is independent. Omit the generation or repair flag to use that model's default. The literal value `none` requests disabled reasoning where supported. Check the provider's supported values for each model. GPT-6 on direct OpenAI counts reasoning toward the completion limit and omits temperature.
+
 ## Scope and options
 
 With no paths, Patchling scans the current directory. A directory scan skips symlinks, Git metadata and undecodable text. Built-in patterns exclude dotfiles, `prompt.txt`, `diff.patch` and some document and patch formats. The scanner reads Git-style patterns from `.gitignore` and then `.gptignore` in the working directory. A later `!` rule can re-include an ignored file if its parent is scanned.
@@ -56,6 +71,10 @@ Use `--call` to review edits to files with multiple hard links. Before applying,
 | Option | Behavior |
 | --- | --- |
 | `--model ID` | Generation model, overriding `PATCHLING_MODEL` |
+| `--openai` | Use the direct OpenAI credential, endpoint and defaults for all model requests |
+| `--reasoning-effort VALUE` | Effort for generation only |
+| `--generation-timeout SECONDS` | Positive provider timeout per generation attempt. Omit for the client default. Filtering and repair keep their own timeouts |
+| `--apply-reasoning-effort VALUE` | Effort for the model used with `--apply` |
 | `--applymodel ID` | CLI apply model, overriding `PATCHLING_SMARTAPPLY_MODEL`. Independent of `--model` |
 | `--temperature NUMBER` | Generation temperature, default `1.0` |
 | `--max_tokens N` | Cap for generation and apply requests. By default generation uses 30,000 and repair sizes the output budget from the input |
@@ -82,6 +101,7 @@ patchling "Add logging to the request handlers" src/ --filter-relevant \
 | Option | Behavior |
 | --- | --- |
 | `--filter-model ID` | Overrides `PATCHLING_FILTER_MODEL` |
+| `--filter-reasoning-effort VALUE` | Override the filter's default reasoning effort |
 | `--filter-concurrency N` | Maximum simultaneous checks, default 8 |
 | `--filter-cache PATH` | Persist decisions to a JSON cache |
 | `--filter-max-bytes N` / `--filter-max-tokens N` | Per-file input thresholds of 200,000 bytes and 12,000 estimated tokens. `0` disables that limit |

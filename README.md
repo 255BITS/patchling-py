@@ -81,6 +81,19 @@ Read `diff.patch`. To apply exactly what Git checked, use `git apply diff.patch`
 
 A failing apply exits with status `1` and can leave successful changes on disk. Inspect `git status --short` and `git diff` before retrying. See [CLI options](https://github.com/255BITS/patchling-py/blob/main/docs/cli.md) and [bounded verification](https://github.com/255BITS/patchling-py/blob/main/docs/examples/automation.md). The legacy commands `gptdiff` and `gptpatch` remain available.
 
+## Use OpenAI directly
+
+In this source checkout, `patchling --openai` uses `OPENAI_API_KEY` and OpenAI Chat Completions for every requested step. Set the key in your environment. Check `patchling --help` for the flag before using this example. Version 0.9.8 predates it.
+
+```bash
+patchling "Increase the timeout to 30 seconds" settings.py --openai --call \
+  --model gpt-6.3-astra --reasoning-effort xhigh
+# After reviewing diff.patch, use a different model to apply it.
+patchling-apply diff.patch --openai --model gpt-6-luna --reasoning-effort none
+```
+
+Both commands can incur charges. See the [CLI guide](docs/cli.md#direct-openai) for a single-command example with independent filtering, generation and patch settings. In Python, pass `**openai_options(...)` to the [operation](docs/api.md#openai_options) that should use OpenAI.
+
 ## Choosing a Model
 
 Patchling uses [Hy4 Flash](https://nano-gpt.com/models/text/tencent/hy4-flash) (`tencent/hy4-flash`) for generation, repair and filtering. It accepts text and images. Its filter requests disable reasoning to keep the yes or no response short. Check [NanoGPT’s catalog](https://nano-gpt.com/models/text) for current rates and other IDs. Set `PATCHLING_MODEL`, `PATCHLING_SMARTAPPLY_MODEL` and `PATCHLING_FILTER_MODEL` to `xiaomi/mimo-v2.6-flash` to keep the previous defaults for all three tasks.

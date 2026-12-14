@@ -33,11 +33,18 @@ def offline(monkeypatch, tmp_path):
 def test_python_snippets(page, monkeypatch):
     """Run each page in order, including the explicitly provider-backed snippets."""
     def complete(**request):
+        if "File: color.txt" in request["messages"][-1]["content"]:
+            assert request["api_key"] == "fake-openai"
+            assert request["base_url"] == "https://api.openai.com/v1"
+            assert request["reasoning_effort"] == "xhigh"
+            text = "```diff\n--- a/color.txt\n+++ b/color.txt\n@@ -1 +1 @@\n-red\n+blue\n```"
+            return {"choices": [{"message": {"content": text}}]}
         if "File: calc.py" in request["messages"][-1]["content"]:
             text = "```diff\n--- a/calc.py\n+++ b/calc.py\n@@ -1 +1 @@\n-def calc():\n+def calculate():\n```"
             return {"choices": [{"message": {"content": text}}]}
         return runpy.run_path(str(SAMPLES))["recorded_completion"](**request)
 
+    monkeypatch.setenv("OPENAI_API_KEY", "fake-openai")
     monkeypatch.setattr(core, "call_llm", complete)
     monkeypatch.setattr("builtins.input", lambda _: "y")
     snippets = PYTHON_FENCE.findall((ROOT / page).read_text(encoding="utf-8"))

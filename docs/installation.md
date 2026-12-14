@@ -31,6 +31,8 @@ If the JavaScript checkout `patchling/` sits beside `patchling-py/`, run Python 
 
 ## Configuration
 
+To use OpenAI directly with this source version, set `OPENAI_API_KEY` and pass [`--openai`](cli.md#direct-openai) or [`openai_options()`](api.md#openai_options). The default provider setup below stays independent.
+
 A clean local patch does not need a key. Generation, relevance checks and provider-assisted repairs send content to the configured provider and may incur charges. Set a key through your shell or secret manager. The following commands show the variable names with placeholders.
 
 On Linux or macOS, use a shell such as Bash.
