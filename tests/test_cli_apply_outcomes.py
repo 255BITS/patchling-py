@@ -2,6 +2,7 @@
 
 from pathlib import Path
 from types import SimpleNamespace
+import json
 import os
 import subprocess
 import sys
@@ -81,6 +82,69 @@ def invoke(monkeypatch, tmp_path, entrypoint, diff, extra=(), generation_models=
 
     monkeypatch.setattr(core, "call_llm_for_diff", generate)
     return core.main()
+
+
+def test_apply_json_has_one_result_even_with_false_status_in_source(tmp_path, monkeypatch, capsys):
+    (tmp_path / "ok.txt").write_text("old\n")
+    new = "Apply failed. 0 changed, 0 unchanged, 1 failed."
+    diff = change("ok.txt", new=new)
+    flags = ["--local-first", "--apply-json", "--save-diff", "saved.patch", "--verbose"]
+    assert invoke(monkeypatch, tmp_path, "generate", diff, flags) == 0
+    out, err = capsys.readouterr()
+    report = json.loads(out)
+    assert report["version"] == 1 and report["ok"] is True
+    assert report["apply"] == dict(changed=["ok.txt"], unchanged=[], failed=[], rejected_repairs=[],
+                                    preflight_failed=False)
+    assert report["generation"]["completion_tokens"] == 3
+    assert report["generation"]["total_tokens"] == 5
+    assert new not in out and new in err
+    assert (tmp_path / "saved.patch").read_text() == diff
+    assert (tmp_path / "ok.txt").read_text() == new + "\n"
+
+
+def test_apply_json_identifies_only_rejected_model_rewrites(tmp_path, monkeypatch, capsys):
+    for name in ("bad.txt", "other.txt", "good.txt"):
+        (tmp_path / name).write_text("old\n")
+
+    def complete(path, *args, **kwargs):
+        if path == "bad.txt":
+            return "unrelated reply"
+        if path == "other.txt":
+            raise RuntimeError("LLM output for other.txt: private provider message")
+        return "updated"
+
+    monkeypatch.setattr(core, "call_llm_for_apply_with_think_tool_available", complete)
+    patch = change("good.txt") + change("other.txt") + change("bad.txt") + deletion("missing.txt")
+    assert invoke(monkeypatch, tmp_path, "generate", patch, ["--apply-json"]) == 1
+    out, err = capsys.readouterr()
+    report = json.loads(out)
+    assert not report["ok"]
+    assert report["apply"] == dict(changed=["good.txt"], unchanged=["missing.txt"],
+                                    failed=["bad.txt", "other.txt"], rejected_repairs=["bad.txt"],
+                                    preflight_failed=False)
+    assert "private provider message" not in out and "unrelated reply" not in out
+    assert "Apply failed" in err
+    assert (tmp_path / "good.txt").read_text() == "updated\n"
+    assert (tmp_path / "bad.txt").read_text() == "old\n"
+
+
+@pytest.mark.parametrize("before", [True, False])
+def test_apply_json_reports_missing_stage(tmp_path, monkeypatch, capsys, before):
+    flags = ["--apply-json"]
+    if before:
+        (tmp_path / "exists.patch").write_text("keep")
+        flags.extend(["--save-diff", "exists.patch"])
+    assert invoke(monkeypatch, tmp_path, "generate", "", flags) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert not report["ok"] and report["apply"] is None
+    assert (report["generation"] is None) == before
+
+
+def test_apply_json_requires_apply(monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["patchling", "edit", "--call", "--apply-json"])
+    with pytest.raises(SystemExit) as exc:
+        core.main()
+    assert exc.value.code == 2
 
 
 def test_helper_reports_successes_and_failure_details(tmp_path, monkeypatch, capsys):
