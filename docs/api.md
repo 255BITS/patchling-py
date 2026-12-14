@@ -24,9 +24,24 @@ Above the budget, the default issues a `UserWarning` and returns the full enviro
 
 Pass `filter_relevant=True, task=goal` to run the [relevance filter](#filter_relevant) before serialization. Supply `decisions=[]` to collect its records, keeping a reference to the list. The builder forwards `filter_model`, `concurrency`, `cache`, `api_key`, `base_url`, `max_bytes`, `max_tokens`, `on_oversize`, `on_binary` and `skip_patterns`. For other filter options, call `filter_relevant` directly.
 
+## openai_options
+
+`openai_options(*, api_key=None, model="gpt-6-luna", reasoning_effort=None)` returns keyword arguments for one direct OpenAI operation. It pairs the supplied key or `OPENAI_API_KEY` with `https://api.openai.com/v1` and the selected model. Keep the returned dictionary private. A blank key raises `ValueError`. Calling the helper leaves your other provider settings unchanged.
+
+```python
+from patchling import build_environment, generate_diff, openai_options, smartapply
+
+files = {"color.txt": "red\n"}
+diff = generate_diff(build_environment(files), "Change red to blue",
+                     **openai_options(model="gpt-6.3-astra", reasoning_effort="xhigh"))
+preview = smartapply(diff, files, **openai_options(reasoning_effort="none"))
+```
+
+Generation sends the goal and files to OpenAI. A repair can make another paid request. The same options work with `filter_relevant`, `smartapply_detailed` and their asynchronous counterparts where available. Omitted effort leaves generation and repair at provider defaults, and relevance checks use their usual model-specific default. Use the string `"none"` to disable reasoning on models that support it.
+
 ## generate_diff
 
-`generate_diff(environment, goal, model=None, temperature=1.0, max_tokens=None, api_key=None, base_url=None, prepend=None, anthropic_budget_tokens=None, images=None, *, timeout=None, on_token=None, on_usage=None, call_llm=None) -> str`
+`generate_diff(environment, goal, model=None, temperature=1.0, max_tokens=None, api_key=None, base_url=None, prepend=None, anthropic_budget_tokens=None, images=None, *, reasoning_effort=None, timeout=None, on_token=None, on_usage=None, call_llm=None) -> str`
 
 Sends the environment and goal to the provider. It extracts the contents of fenced `diff` blocks in order, joining them with newlines. A response without such a block can return an empty string. Inspect the parsed targets and the text before applying. Generation never applies the patch.
 
@@ -51,11 +66,11 @@ print(diff)
 - `timeout` is in seconds per request. Generation retries HTTP 429 and 5xx up to three times with exponential backoff starting at 1.5 seconds. A numeric `Retry-After` can override the delay up to 30 seconds.
 - `on_token` receives raw text deltas for an OpenAI-compatible stream. Anthropic requests are non-streaming. Use the returned diff for edits because partial text can arrive before an error.
 - `on_usage` receives a dictionary with `prompt_tokens`, `completion_tokens` and `total_tokens` after generation. Missing counts can be zero.
-- `call_llm` injects a transport. It receives keyword arguments for `api_key`, `base_url`, `model`, `messages`, `max_tokens`, `temperature` and `budget_tokens`, plus `timeout` and `on_token` when supplied. Return a chat completion object or dictionary with `choices[0].message.content` and optional `usage`. See the [offline example](https://github.com/255BITS/patchling-py/blob/main/examples/usage_example.py).
+- `call_llm` injects a transport. It receives keyword arguments for `api_key`, `base_url`, `model`, `messages`, `max_tokens`, `temperature` and `budget_tokens`, plus `reasoning_effort`, `timeout` and `on_token` when supplied. Return a chat completion object or dictionary with `choices[0].message.content` and optional `usage`. See the [offline example](https://github.com/255BITS/patchling-py/blob/main/examples/usage_example.py).
 
 ## smartapply
 
-`smartapply(diff_text, files, model=None, api_key=None, base_url=None, max_tokens=None, *, timeout=None, concurrency=8) -> dict[str, str]`
+`smartapply(diff_text, files, model=None, api_key=None, base_url=None, max_tokens=None, *, reasoning_effort=None, timeout=None, concurrency=8) -> dict[str, str]`
 
 Returns a new dictionary. Untouched files remain in the map. Repeated sections for the same path run in order, each reading the previous result. Different paths may run concurrently, up to `concurrency`, a positive integer.
 

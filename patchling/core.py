@@ -14,6 +14,7 @@ from urllib.parse import urlparse
 import subprocess
 import hashlib
 import logging
+import math
 import re
 import tempfile
 import time
@@ -272,6 +273,24 @@ def resolve_model(model: str | None = None) -> str:
     return model or get_env("PATCHLING_MODEL", DEFAULT_MODEL) or DEFAULT_MODEL
 
 
+_OPENAI_URL = "https://api.openai.com/v1"
+_OPENAI_MODEL = "gpt-6-luna"
+
+
+def openai_options(*, api_key: str | None = None, model: str = _OPENAI_MODEL,
+                   reasoning_effort: str | None = None) -> dict[str, str]:
+    """Opt into direct OpenAI for one operation. The result contains a secret."""
+    key = os.environ.get("OPENAI_API_KEY") if api_key is None else api_key
+    if not key or not key.strip():
+        raise ValueError("Set OPENAI_API_KEY or pass api_key for direct OpenAI requests.")
+    if not model.strip():
+        raise ValueError("Expected an OpenAI model ID.")
+    opts = dict(api_key=key.strip(), base_url=_OPENAI_URL, model=model.strip())
+    if reasoning_effort is not None:
+        opts["reasoning_effort"] = reasoning_effort
+    return opts
+
+
 def _uses_anthropic_messages(base_url):
     """Select the direct endpoint by origin, never by a substring in a proxy URL."""
     parsed = urlparse(base_url)
@@ -372,8 +391,8 @@ def _chat_request(model, messages, max_tokens, temperature, reasoning_effort=Non
         extra["stream_options"] = {"include_usage": True}
     if extra:
         request["extra_body"] = extra
-    # Relevance checks set this so a reasoning model does not spend the
-    # whole completion budget on hidden reasoning and return an empty answer.
+    if reasoning_effort is not None and not isinstance(reasoning_effort, str):
+        raise TypeError("reasoning_effort must be a string or None")
     if reasoning_effort:
         request["reasoning_effort"] = reasoning_effort
     return request
@@ -558,6 +577,7 @@ def call_llm_for_diff(
     budget_tokens: int | None = None,
     images: list[dict[str, str]] | None = None,
     *,
+    reasoning_effort: str | None = None,
     timeout: float | None = None,
     on_token: Callable[[str], None] | None = None,
     on_usage: Callable[[dict[str, int]], None] | None = None,
@@ -570,7 +590,8 @@ def call_llm_for_diff(
     start_time = time.monotonic()
     base_url = resolve_base_url(base_url)
     request = _diff_request(system_prompt, user_prompt, files_content, model, base_url, images,
-                            temperature, max_tokens, budget_tokens, on_token, timeout, _cli_logger)
+                            temperature, max_tokens, budget_tokens, on_token, timeout, _cli_logger,
+                            reasoning_effort=reasoning_effort)
     response = call_llm(api_key=resolve_api_key(api_key), base_url=base_url, **request)
     return _parse_diff_response(response, start_time, on_usage, _cli_logger)
 
@@ -582,7 +603,8 @@ def _diff_prompts(system_prompt, user_prompt, model):
 
 
 def _diff_request(system_prompt, user_prompt, files_content, model, base_url, images,
-                  temperature, max_tokens, budget_tokens, on_token, timeout, _cli_logger=None):
+                  temperature, max_tokens, budget_tokens, on_token, timeout, _cli_logger=None,
+                  *, reasoning_effort=None):
     log = _cli_logger or logger
     green, blue, reset = ("\033[92m", "\033[94m", "\033[0m") if _cli_logger else ("", "", "")
 
@@ -613,6 +635,8 @@ def _diff_request(system_prompt, user_prompt, files_content, model, base_url, im
 
     request = dict(model=model, messages=messages, max_tokens=max_tokens,
                    budget_tokens=budget_tokens, temperature=temperature)
+    if reasoning_effort is not None:
+        request["reasoning_effort"] = reasoning_effort
     if timeout is not None:
         request["timeout"] = timeout
     if on_token is not None:
@@ -766,6 +790,7 @@ def generate_diff(
     anthropic_budget_tokens: int | str | None = None,
     images: list[str] | None = None,
     *,
+    reasoning_effort: str | None = None,
     timeout: float | None = None,
     on_token: Callable[[str], None] | None = None,
     on_usage: Callable[[dict[str, int]], None] | None = None,
@@ -773,6 +798,7 @@ def generate_diff(
 ) -> str:
     """Generate a git diff, with an optional provider request timeout in seconds.
 
+    reasoning_effort controls generation only, for example "xhigh" on GPT-6.3 Astra.
     prepend is instruction text for the system prompt. An existing local file
     path is accepted with a DeprecationWarning for one release. HTTP(S) URLs
     are literal text.
@@ -782,7 +808,7 @@ def generate_diff(
     _, diff_text, _, _, _ = call_llm_for_diff(
         system_prompt, goal, environment, model, temperature=temperature, max_tokens=max_tokens,
         api_key=api_key, base_url=base_url, budget_tokens=budget, images=encoded_images,
-        timeout=timeout, on_usage=on_usage, on_token=on_token, call_llm=call_llm,
+        reasoning_effort=reasoning_effort, timeout=timeout, on_usage=on_usage, on_token=on_token, call_llm=call_llm,
     )
     return diff_text
 
@@ -828,6 +854,7 @@ async def agenerate_diff(
     anthropic_budget_tokens: int | str | None = None,
     images: list[str] | None = None,
     *,
+    reasoning_effort: str | None = None,
     timeout: float | None = None,
     on_token: Callable[[str], None] | None = None,
     on_usage: Callable[[dict[str, int]], None] | None = None,
@@ -842,6 +869,7 @@ async def agenerate_diff(
     request = await asyncio.to_thread(
         _diff_request, system_prompt, goal, environment, model, base_url,
         encoded_images, temperature, max_tokens, budget, on_token, timeout,
+        reasoning_effort=reasoning_effort,
     )
     if call_llm is None:
         async with _async_completion(api_key, base_url, max_retries=3) as complete:
@@ -898,6 +926,7 @@ def smartapply(
     base_url: str | None = None,
     max_tokens: int | None = None,
     *,
+    reasoning_effort: str | None = None,
     timeout: float | None = None,
     concurrency: int = _DEFAULT_APPLY_CONCURRENCY,
 ) -> dict[str, str]:
@@ -916,6 +945,7 @@ def smartapply(
         diff_text: Unified diff string compatible with git apply
         files: Dictionary of {file_path: content} to modify
         model: LLM to use for conflict resolution (default: DEFAULT_MODEL)
+        reasoning_effort: Optional effort for model-assisted repairs only
         api_key: Optional API key override
         timeout: Provider request timeout in seconds for each file
         concurrency: Maximum files processed at once (default 8)
@@ -948,7 +978,7 @@ def smartapply(
     """
     return _run_smartapply(
         diff_text, files, model, api_key, base_url, max_tokens,
-        concurrency=concurrency, timeout=timeout, raise_errors=True
+        concurrency=concurrency, timeout=timeout, reasoning_effort=reasoning_effort, raise_errors=True
     ).files
 
 
@@ -960,6 +990,7 @@ def smartapply_detailed(
     base_url: str | None = None,
     max_tokens: int | None = None,
     *,
+    reasoning_effort: str | None = None,
     timeout: float | None = None,
     concurrency: int = _DEFAULT_APPLY_CONCURRENCY,
 ) -> SmartApplyDetailedResult:
@@ -969,7 +1000,7 @@ def smartapply_detailed(
     """
     return _run_smartapply(
         diff_text, files, model, api_key, base_url, max_tokens,
-        concurrency=concurrency, timeout=timeout, raise_errors=False
+        concurrency=concurrency, timeout=timeout, reasoning_effort=reasoning_effort, raise_errors=False
     )
 
 
@@ -1001,6 +1032,7 @@ def _run_smartapply(
     *,
     concurrency: int,
     timeout: float | None,
+    reasoning_effort: str | None,
     raise_errors: bool,
 ) -> SmartApplyDetailedResult:
     _validate_apply_concurrency(concurrency)
@@ -1023,7 +1055,7 @@ def _run_smartapply(
             return local
         updated = _model_repair(
             path, original or "", patch, model, batch=batch, api_key=api_key, base_url=base_url,
-            max_tokens=max_tokens, timeout=timeout,
+            max_tokens=max_tokens, timeout=timeout, reasoning_effort=reasoning_effort,
         )
         return "llm", updated
 
@@ -1124,6 +1156,7 @@ async def asmartapply(
     base_url: str | None = None,
     max_tokens: int | None = None,
     *,
+    reasoning_effort: str | None = None,
     timeout: float | None = None,
     concurrency: int = _DEFAULT_APPLY_CONCURRENCY,
 ) -> dict[str, str]:
@@ -1145,6 +1178,7 @@ async def asmartapply(
             async def repair(source, diff, windowed):
                 request = await asyncio.to_thread(
                     _apply_request, path, source, diff, model, None, max_tokens, timeout, windowed, base_url,
+                    reasoning_effort=reasoning_effort,
                 )
                 start_time = time.time()
                 response = await client.chat.completions.create(**request)
@@ -1170,6 +1204,33 @@ async def asmartapply(
     return result
 
 
+def _add_openai_option(parser):
+    parser.add_argument('--openai', action='store_true',
+                        help=f'Use OPENAI_API_KEY and {_OPENAI_URL} for all model requests. '
+                             f'Default model: {_OPENAI_MODEL}. Ignores provider environment overrides.')
+
+
+def _cli_provider(args, *, repair=False):
+    """Bind the credential to its endpoint. Never substitute keys across providers."""
+    if getattr(args, "openai", False):
+        return os.environ.get("OPENAI_API_KEY", "").strip(), _OPENAI_URL
+    api_key, base_url = resolve_api_key(), resolve_base_url()
+    if repair:
+        key = get_env("PATCHLING_SMARTAPPLY_API_KEY")
+        url = get_env("PATCHLING_SMARTAPPLY_BASE_URL")
+        if key and key.strip():
+            api_key = key
+        if url and url.strip():
+            base_url = url
+    return api_key, base_url
+
+
+def _effort(value):
+    if not value.strip():
+        raise argparse.ArgumentTypeError("expected a nonempty reasoning effort")
+    return value.strip()
+
+
 def parse_arguments():
     from . import __version__
 
@@ -1177,6 +1238,7 @@ def parse_arguments():
                                      description='Preview a prompt, generate a diff for review, or apply it to the project.')
     parser.add_argument('--version', action='version', version=f'%(prog)s {__version__}')
     parser.add_argument('prompt', type=str, help='Describe the change you want.')
+    _add_openai_option(parser)
     parser.add_argument('--apply', action='store_true', help='Generate a diff and apply it to disk. Takes precedence over --call.')
     parser.add_argument('--prepend', type=str, default=None, help='Prepend instructions from text, a local file, or an HTTP(S) URL')
 
@@ -1186,6 +1248,10 @@ def parse_arguments():
     parser.add_argument('files', nargs='*', default=[],
                         help='Select files or directories. Omitting paths scans the current directory. Explicit files bypass ignore rules.')
     parser.add_argument('--temperature', type=float, default=1.0, help='Temperature parameter for model creativity (0.0 to 2.0)')
+    parser.add_argument('--reasoning-effort', type=_effort, help='Reasoning effort for diff generation only, e.g. xhigh.')
+    parser.add_argument('--generation-timeout', type=float, help='Provider timeout in seconds for each generation attempt.')
+    parser.add_argument('--apply-reasoning-effort', type=_effort, help='Independent reasoning effort for --apply, e.g. none.')
+    parser.add_argument('--filter-reasoning-effort', type=_effort, help='Override the relevance model’s default effort.')
     parser.add_argument(
         '--max_tokens', type=int, default=None,
         help='Maximum tokens for the LLM response. When omitted, diff generation uses 30000 and smartapply sizes the budget to the input so parallel applies do not reserve a flat 30000-token balance.',
@@ -1248,6 +1314,8 @@ def parse_arguments():
         parser.error("Empty input path. Specify a file or directory, or use '.' for the current directory.")
     if args.max_tokens is not None and args.max_tokens <= 0:
         parser.error("--max_tokens must be positive.")
+    if args.generation_timeout is not None and not 0 < args.generation_timeout < math.inf:
+        parser.error("--generation-timeout must be finite and positive.")
     if not 0 <= args.temperature <= 2:
         parser.error("--temperature must be between 0 and 2.")
     # Do not silently send an unfiltered prompt when a caller supplied
@@ -1264,6 +1332,11 @@ def parse_arguments():
         parser.error("--filter-skip-pattern needs a pattern.")
     if args.filter_concurrency is None:
         args.filter_concurrency = 8
+    if args.openai:
+        args.model = args.model or _OPENAI_MODEL
+        args.applymodel = args.applymodel or _OPENAI_MODEL
+        if args.filter_relevant:
+            args.filter_model = args.filter_model or _OPENAI_MODEL
     args.filter_oversize = args.filter_oversize or "truncate"
     args.filter_binary = args.filter_binary or "exclude"
     if args.filter_concurrency <= 0:
@@ -1324,13 +1397,14 @@ def _validated_rewrite(path, original, patch, updated, force_model=False):
 def call_llm_for_apply_with_think_tool_available(
     file_path, original_content, file_diff, model,
     api_key=None, base_url=None, extra_prompt=None, max_tokens=None, timeout=None, windowed=False,
-    *, preserve_whitespace=False,
+    *, preserve_whitespace=False, reasoning_effort=None,
 ):
     if max_tokens is None:
         max_tokens = sized_max_tokens(original_content, file_diff)
     full_response = call_llm_for_apply(
         file_path, original_content, file_diff, model, api_key=api_key,
         base_url=base_url, extra_prompt=extra_prompt, max_tokens=max_tokens,
+        **({"reasoning_effort": reasoning_effort} if reasoning_effort is not None else {}),
         **({"timeout": timeout} if timeout is not None else {}),
         **({"windowed": True} if windowed else {}),
     )
@@ -1385,6 +1459,7 @@ def call_llm_for_apply(
     max_tokens: int | None = None,
     timeout: float | None = None,
     windowed: bool = False,
+    *, reasoning_effort: str | None = None,
 ) -> str:
     """AI-powered diff application with conflict resolution.
     
@@ -1417,7 +1492,8 @@ def call_llm_for_apply(
         >>> print(updated)
         def new(): pass"""
     base_url = resolve_base_url(base_url)
-    request = _apply_request(file_path, original_content, file_diff, model, extra_prompt, max_tokens, timeout, windowed, base_url)
+    request = _apply_request(file_path, original_content, file_diff, model, extra_prompt, max_tokens, timeout,
+                             windowed, base_url, reasoning_effort=reasoning_effort)
     client = OpenAI(api_key=_provider_key(resolve_api_key(api_key), repair=True),
                     base_url=base_url, max_retries=0)
     start_time = time.time()
@@ -1425,7 +1501,8 @@ def call_llm_for_apply(
     return _apply_response(response, file_path, start_time)
 
 
-def _apply_request(file_path, original_content, file_diff, model, extra_prompt, max_tokens, timeout, windowed, base_url):
+def _apply_request(file_path, original_content, file_diff, model, extra_prompt, max_tokens, timeout,
+                   windowed, base_url, *, reasoning_effort=None):
     system_prompt = APPLY_REGION_PROMPT if windowed else APPLY_SYSTEM_PROMPT
     user_prompt = f"""File: {file_path}
 {'Excerpt' if windowed else 'File contents'}:
@@ -1447,7 +1524,7 @@ Diff to apply:
     ]
     if max_tokens is None:
         max_tokens = sized_max_tokens(original_content, file_diff)
-    return _chat_request(model, messages, max_tokens, 0.0, timeout=timeout, base_url=base_url)
+    return _chat_request(model, messages, max_tokens, 0.0, reasoning_effort, timeout=timeout, base_url=base_url)
 
 
 def _apply_response(response, file_path, start_time):
@@ -1580,17 +1657,9 @@ def smart_apply_patch(project_dir, diff_text, user_prompt, args, original_files=
             else:
                 model = (get_env("PATCHLING_SMARTAPPLY_MODEL") or "").strip() or DEFAULT_MODEL
 
-            smart_api_key = get_env("PATCHLING_SMARTAPPLY_API_KEY")
-            if smart_api_key and smart_api_key.strip():
-                api_key = smart_api_key
-            else:
-                api_key = get_env("PATCHLING_LLM_API_KEY")
-
-            smart_base_url = get_env("PATCHLING_SMARTAPPLY_BASE_URL")
-            if smart_base_url and smart_base_url.strip():
-                base_url = smart_base_url
-            else:
-                base_url = resolve_base_url(None)
+            api_key, base_url = _cli_provider(args, repair=True)
+            if getattr(args, "openai", False) and not api_key.strip():
+                raise _MissingProviderKeyError("Set OPENAI_API_KEY for --openai.")
 
             with cli_diagnostics(getattr(args, "verbose", False)):
                 updated_content = original_content
@@ -1605,6 +1674,7 @@ def smart_apply_patch(project_dir, diff_text, user_prompt, args, original_files=
                             file_path, updated_content or "", file_diff, model, batch=batch, force_model=True,
                             api_key=api_key, base_url=base_url,
                             extra_prompt=f"This changeset is from the following instructions:\n{user_prompt}",
+                            reasoning_effort=getattr(args, "apply_reasoning_effort", None),
                             max_tokens=args.max_tokens)
             if read_current() != original_content:
                 raise SmartApplyError("File changed while applying the patch")
@@ -1690,8 +1760,8 @@ def _apply_relevance_filter(project_files, task, args, *, previous_report=None):
         on_oversize=args.filter_oversize,
         on_binary=args.filter_binary,
     )
-    # Credentials go through resolve_api_key / resolve_base_url so set_env
-    # overrides and the process environment are both honored.
+    if getattr(args, "openai", False):
+        options["api_key"], options["base_url"] = _cli_provider(args)
     extra_patterns = list(getattr(args, "filter_skip_pattern", None) or [])
     if getattr(args, "filter_no_skip_generated", False):
         options["skip_patterns"] = extra_patterns
@@ -1699,6 +1769,8 @@ def _apply_relevance_filter(project_files, task, args, *, previous_report=None):
         from .relevance import DEFAULT_SKIP_PATTERNS
 
         options["skip_patterns"] = list(DEFAULT_SKIP_PATTERNS) + extra_patterns
+    if getattr(args, "filter_reasoning_effort", None) is not None:
+        options["reasoning_effort"] = args.filter_reasoning_effort
     # Omitting the flag uses the library default. 0 disables that limit.
     if args.filter_max_bytes is not None:
         options["max_bytes"] = None if args.filter_max_bytes <= 0 else args.filter_max_bytes
@@ -1923,7 +1995,11 @@ def main():
         print("Refusing to overwrite prompt.txt. Move it before creating another preview.")
         return 1
 
-    if (args.apply or args.call) and not (resolve_api_key() or "").strip():
+    api_key, base_url = _cli_provider(args)
+    if args.openai and (args.apply or args.call or args.filter_relevant) and not api_key.strip():
+        print("Set OPENAI_API_KEY for --openai.")
+        return 1
+    if (args.apply or args.call) and not (api_key or "").strip():
         print("Set PATCHLING_LLM_API_KEY before generating a diff.")
         return 1
 
@@ -2002,8 +2078,10 @@ def main():
             full_text, diff_text, prompt_tokens, completion_tokens, total_tokens = call_llm_for_diff(
                 system_prompt, user_prompt, files_content, args.model,
                 temperature=args.temperature,
-                api_key=resolve_api_key(None),
-                base_url=resolve_base_url(None),
+                reasoning_effort=args.reasoning_effort,
+                timeout=args.generation_timeout,
+                api_key=api_key,
+                base_url=base_url,
                 max_tokens=generate_max_tokens,
                 budget_tokens=args.anthropic_budget_tokens,
                 images=encoded_images,

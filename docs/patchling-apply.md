@@ -39,6 +39,8 @@ Look for `Patch applied locally.` before testing the result. If either command r
 | Option | Behavior |
 | --- | --- |
 | `--model ID` | Override `PATCHLING_SMARTAPPLY_MODEL`. Default `tencent/hy4-flash` |
+| `--openai` | Use `OPENAI_API_KEY` with [direct OpenAI](cli.md#direct-openai). Defaults to `gpt-6-luna` |
+| `--reasoning-effort VALUE` | Set the model's effort for repairs, for example `none` on GPT-6 Luna |
 | `--project-dir DIR` | Target directory, default current directory |
 | `--max_tokens N` | Limit each model response. Otherwise sized from the input |
 | `--verbose` | Include the diff and additional diagnostics |

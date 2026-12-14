@@ -15,7 +15,7 @@ import argparse
 from pathlib import Path
 from patchling._diagnostics import cli_diagnostics
 from patchling.applydiff import LocalMatchError, _apply_local
-from patchling.core import smart_apply_patch, color_code_diff
+from patchling.core import _add_openai_option, _effort, _OPENAI_MODEL, smart_apply_patch, color_code_diff
 
 def parse_arguments():
     from . import DEFAULT_MODEL, __version__
@@ -25,6 +25,7 @@ def parse_arguments():
         description="Apply a reviewed patch. By default ordinary edits are sent to a model. Use --check or --local-only to stay offline."
     )
     parser.add_argument('--version', action='version', version=f'%(prog)s {__version__}')
+    _add_openai_option(parser)
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument(
         "--diff",
@@ -56,6 +57,8 @@ def parse_arguments():
         default=None,
         help="Maximum tokens for the LLM response. When omitted, smartapply sizes the budget to the input so parallel applies do not reserve a flat 30000-token balance."
     )
+    parser.add_argument('--reasoning-effort', type=_effort, dest='apply_reasoning_effort',
+                        help='Reasoning effort for model-assisted patching, e.g. none.')
     parser.add_argument('--verbose', action='store_true', help='Enable verbose output with detailed information')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--check', action='store_true', help='Check the local match without writing or calling a model.')
@@ -68,6 +71,8 @@ def parse_arguments():
         parser.error("--model needs a value.")
     if args.max_tokens is not None and args.max_tokens <= 0:
         parser.error("--max_tokens must be positive.")
+    if args.openai and args.applymodel is None:
+        args.applymodel = _OPENAI_MODEL
     return args
 
 def main():

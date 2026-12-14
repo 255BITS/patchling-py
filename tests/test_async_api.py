@@ -505,3 +505,27 @@ async def test_gpt6_caps_and_sampling_match_across_transports(base_url, direct, 
         else:
             assert body["temperature"] == (1 if i < 2 else 0)
             assert body["max_tokens"] == 4096 and "max_completion_tokens" not in body
+
+
+async def test_independent_generation_and_repair_effort(transport, monkeypatch, fake_tiktoken):
+    sent = []
+    fixed = ORIGINAL["app.py"].replace("old", "new")
+
+    def respond(request):
+        body = json.loads(request.content)
+        sent.append((body["model"], body["reasoning_effort"]))
+        assert "temperature" not in body and body["max_completion_tokens"] == 4096
+        return completion(f"```diff\n{FUZZY}```" if body["model"] == "gpt-6.3-astra" else fixed)
+
+    transport(respond)
+    with httpx.Client(transport=httpx.MockTransport(respond)) as http:
+        monkeypatch.setattr(core, "OpenAI", lambda **opts: openai.OpenAI(http_client=http, **opts))
+        config = dict(base_url="https://api.openai.com/v1", api_key="fixture", max_tokens=4096)
+        generate = dict(config, model="gpt-6.3-astra", reasoning_effort="xhigh")
+        repair = dict(config, model="gpt-6-luna", reasoning_effort="none")
+        assert patchling.generate_diff("files", "edit", **generate) == FUZZY
+        assert await patchling.agenerate_diff("files", "edit", **generate) == FUZZY
+        assert patchling.smartapply(FUZZY, ORIGINAL, **repair) == {"app.py": fixed}
+        assert patchling.smartapply_detailed(FUZZY, ORIGINAL, **repair).files == {"app.py": fixed}
+        assert await patchling.asmartapply(FUZZY, ORIGINAL, **repair) == {"app.py": fixed}
+    assert sent == [("gpt-6.3-astra", "xhigh")] * 2 + [("gpt-6-luna", "none")] * 3
