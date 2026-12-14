@@ -963,8 +963,33 @@ def _single_name_drift(expected, source):
             and _context_anchor_score(expected, source) >= 0.8)
 
 
+def _independent_replacements(lines, ops):
+    """Can each separate replacement be located by a unique deleted line?
+
+    A single contiguous edit is already covered by _locate_hunk. When a
+    generator groups several replacements in one hunk, require a substantial
+    exact anchor for *each*, in addition to the unique, exact interior.
+    """
+    counts = Counter(lines)
+    edits = 0
+    changed = anchor = added = False
+    for kind, text, _ in ops:
+        if kind == "context":
+            if changed:
+                if not (anchor and added):
+                    return False
+                edits += 1
+                changed = anchor = added = False
+        else:
+            changed = True
+            added |= kind == "add"
+            anchor |= kind == "del" and len(text.strip()) >= 12 and counts[text] == 1
+    # Caller guarantees three context lines at both ends.
+    return edits >= 2
+
+
 def _unique_edge_position(lines, ops, cursor):
-    """Locate a hunk by exact source text, tolerating one similar outer context line.
+    """Locate a hunk by exact source text, tolerating one outer context line.
 
     Only used by the opt-in CLI fallback. Never relax a deletion, an inner
     context line or a line immediately next to a change. Repeated interiors
@@ -1003,7 +1028,8 @@ def _unique_edge_position(lines, ops, cursor):
     expected, source = block[i], lines[start + i]
     if min(len(expected.strip()), len(source.strip())) < 12 or max(len(source), len(expected)) > 1024:
         return None
-    if not _lines_match(expected, source) and not _single_name_drift(expected, source):
+    if not (_lines_match(expected, source) or _single_name_drift(expected, source)
+            or _independent_replacements(lines, ops)):
         return None
     # Only the already-checked context is reconciled. The ordinary applier
     # still verifies every source line and preserves the original endings.
