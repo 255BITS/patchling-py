@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from functools import cache
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, redirect_stdout
 from http.client import HTTPException
 from pathlib import Path
 from types import SimpleNamespace
@@ -889,6 +889,10 @@ class SmartApplyError(Exception):
     """
 
 
+class _RejectedRepair(SmartApplyError):
+    """A model reply failed validation before the file could be written."""
+
+
 def sized_max_tokens(original_content, file_diff):
     """Budget completion tokens from the input size.
 
@@ -1255,6 +1259,8 @@ def parse_arguments():
                         help='Generate a diff and save it to a new diff.patch for review. Without --call or --apply, preview the prompt on the clipboard or in prompt.txt.')
     parser.add_argument('--save-diff', metavar='PATH',
                         help='Write the generated patch to a new file before --apply, or choose the output for --call.')
+    parser.add_argument('--apply-json', action='store_true',
+                        help='With --apply, print a JSON result on stdout. Send human-readable output to stderr.')
     parser.add_argument('files', nargs='*', default=[],
                         help='Select files or directories. Omitting paths scans the current directory. Explicit files bypass ignore rules.')
     parser.add_argument('--temperature', type=float, default=1.0, help='Temperature parameter for model creativity (0.0 to 2.0)')
@@ -1336,6 +1342,8 @@ def parse_arguments():
         parser.error("Enter a nonempty goal.")
     if args.local_first and not args.apply:
         parser.error("--local-first requires --apply.")
+    if args.apply_json and not args.apply:
+        parser.error("--apply-json requires --apply.")
     if args.save_diff is not None:
         if not args.save_diff.strip():
             parser.error("--save-diff needs a path.")
@@ -1428,13 +1436,13 @@ def _clean_repair_reply(response, source, windowed, force_model=False, patch="")
 
 def _validated_rewrite(path, original, patch, updated, force_model=False):
     if updated is None:
-        raise SmartApplyError(f"LLM output for {path} did not preserve the hunk neighborhood")
+        raise _RejectedRepair(f"LLM output for {path} did not preserve the hunk neighborhood")
     if force_model and not updated.strip():
-        raise SmartApplyError("refusing to write an empty model response")
+        raise _RejectedRepair("refusing to write an empty model response")
     if output_collapsed(original, updated, patch):
-        raise SmartApplyError(f"LLM output for {path} is empty or drastically shorter than the file")
+        raise _RejectedRepair(f"LLM output for {path} is empty or drastically shorter than the file")
     if not llm_output_respects_diff(original, updated, patch):
-        raise SmartApplyError(
+        raise _RejectedRepair(
             f"LLM output for {path} did not match the diff's additions and deletions"
         )
     return updated
@@ -1611,10 +1619,17 @@ class SmartApplyResult:
     skipped: tuple[str, ...] = ()
     failures: dict[str, str] = field(default_factory=dict)
     error: str | None = None
+    rejected_repairs: tuple[str, ...] = ()
 
     @property
     def ok(self) -> bool:
         return self.error is None and not self.failures
+
+    def report(self):
+        # Provider exceptions can quote request content. Emit paths and
+        # typed outcomes only, never the raw exceptions or model reply.
+        return dict(changed=self.succeeded, unchanged=self.skipped, failed=sorted(self.failures),
+                    rejected_repairs=self.rejected_repairs, preflight_failed=self.error is not None)
 
 
 def smart_apply_patch(project_dir, diff_text, user_prompt, args, original_files=None):
@@ -1648,6 +1663,7 @@ def smart_apply_patch(project_dir, diff_text, user_prompt, args, original_files=
     success_files = []
     skipped_files = []
     failures = {}
+    rejected_repairs = []
     success_lock = Lock()
     batch = _RepairBatch()
 
@@ -1748,6 +1764,8 @@ def smart_apply_patch(project_dir, diff_text, user_prompt, args, original_files=
             with success_lock:
                 batch.failed(e)
                 failures[file_path] = str(e)
+                if isinstance(e, _RejectedRepair):
+                    rejected_repairs.append(file_path)
             print(f"\033[1;31mFailed to process {file_path}: {str(e)}\033[0m")
 
     with ThreadPoolExecutor(max_workers=_DEFAULT_APPLY_CONCURRENCY) as pool:
@@ -1768,6 +1786,7 @@ def smart_apply_patch(project_dir, diff_text, user_prompt, args, original_files=
         succeeded=tuple(sorted(success_files)),
         skipped=tuple(sorted(skipped_files)),
         failures=dict(sorted(failures.items())),
+        rejected_repairs=tuple(sorted(rejected_repairs)),
     )
 
 def save_files(files_dict: dict[str, str], target_directory: str | Path) -> None:
@@ -2094,12 +2113,24 @@ def _cli_files_content(project_files, *, verbose=False):
 
 
 def main():
-    global VERBOSE
     # Adding color support for Windows CMD
     if os.name == 'nt':
         os.system('color')
 
     args = parse_arguments()
+    if not getattr(args, "apply_json", False):
+        return _run_cli(args)
+    report = dict(version=1, ok=False, generation=None, apply=None)
+    args.beep = False
+    try:
+        with redirect_stdout(sys.stderr):
+            return _run_cli(args, report)
+    finally:
+        print(json.dumps(report))
+
+
+def _run_cli(args, report=None):
+    global VERBOSE
     VERBOSE = args.verbose
 
     user_prompt = args.prompt
@@ -2214,6 +2245,9 @@ def main():
         print(f"Diff generation failed. No proposal saved or applied. {exc}")
         return 1
 
+    if report is not None:
+        report["generation"] = dict(model=args.model, prompt_tokens=prompt_tokens,
+                                    completion_tokens=completion_tokens, total_tokens=total_tokens)
     if total_tokens:
         print(f"The provider reported {total_tokens} tokens for generation with {args.model}.")
         if VERBOSE:
@@ -2259,6 +2293,9 @@ def main():
         outcome = smart_apply_patch(
             project_dir, diff_text, user_prompt, args, original_files=original_map
         )
+        if report is not None:
+            report["ok"] = outcome.ok
+            report["apply"] = outcome.report()
         if not outcome.ok:
             exit_status = 1
     if args.beep:

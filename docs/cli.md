@@ -95,6 +95,7 @@ Use `--call` to review edits to files with multiple hard links. Before applying,
 | `--generation-timeout SECONDS` | Positive provider timeout per generation attempt. Omit for the client default. Filtering and repair keep their own timeouts |
 | `--apply-reasoning-effort VALUE` | Effort for the model used with `--apply` |
 | `--local-first` | With `--apply`, try local matching on each section before paying for repair. Generation still calls the selected provider |
+| `--apply-json` | With `--apply`, write one JSON result to standard output and send diagnostics to standard error |
 | `--applymodel ID` | CLI apply model, overriding `PATCHLING_SMARTAPPLY_MODEL`. Independent of `--model` |
 | `--temperature NUMBER` | Generation temperature, default `1.0` |
 | `--max_tokens N` | Cap for generation and apply requests. By default generation uses 30,000 and repair sizes the output budget from the input |
@@ -116,6 +117,30 @@ non-padding characters that occurs exactly once in the source. This still
 requires the exact interior, the opposite edge and all the other context.
 The source text wins for that line. Unresolved sections still
 go to the repair model. This also applies to `patchling-apply --local-first`.
+
+### Inspect partial writes from a script
+
+```bash
+patchling "Change the labels" src/ --apply --local-first --apply-json \
+  --save-diff ../labels.patch > ../labels-result.json 2> ../labels.log
+```
+
+Use a fresh destination for each output. After argument parsing,
+`--apply-json` reserves standard output for one object. Check the process
+exit status and `ok` before publishing. A failed command can leave successful
+edits on disk. Keep the log and the saved patch private because they can
+contain source text.
+
+* `version` is 1. `generation` is null until a generation response arrives,
+  then contains the model and reported prompt, completion and total token
+  counts. Zero can indicate missing usage. Filter and repair calls are separate.
+* `apply` is null if no application result was returned. Otherwise it
+  contains sorted arrays of `changed`, `unchanged` and `failed` paths.
+  `preflight_failed` indicates an invalid patch or target set.
+* `rejected_repairs` is the subset of failed paths where the model rewrite
+  failed validation. Provider errors, file conflicts and unsafe paths stay
+  out of that subset. Compare files with the original snapshot before any
+  retry. Treat missing or malformed output as an incomplete operation.
 
 ## Relevance filter
 
