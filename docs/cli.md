@@ -137,12 +137,18 @@ go to the repair model. This also applies to `patchling-apply --local-first`.
 With `--anchored-context` a final local fallback can preserve one stale
 context row among the first or last two lines of a hunk, even when the
 text differs substantially. It requires a single contiguous insertion
-or replacement with at least three context rows on each side. All other
+or replacement, normally with at least three context rows on each side. All other
 rows, including both neighbors and every deletion, must match literally.
 At least three distinct matching lines of 16 or more characters after
 trimming must be unique in the file. Each side needs one of these anchors.
 A replacement also needs one in the removed text. This fallback skips
 explicit end-of-file markers and never changes the stale line.
+
+For a replacement at the beginning or end of a file, one side can have
+just two context rows if both match exactly and reach the actual file
+boundary. The other side still needs at least three rows. Only its
+outermost row may differ, and its first 16 characters after indentation
+must still match. The same unique anchors are required.
 
 This adds a matching strategy after the existing ones. It does not impose
 these restrictions on earlier matches. A unique location alone cannot

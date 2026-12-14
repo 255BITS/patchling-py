@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `--anchored-context` can match a replacement when two exact context lines reach the start or end of the file. Only the outermost context line on the opposite side may differ.
+
 - Added `--openai-background` for long CLI diffs. Patchling submits one proposal and retries interrupted status checks. OpenAI temporarily stores the response for polling.
 
 - `--apply-json` identifies a transport timeout during diff generation without copying raw exception text into the result. No proposal is applied and usage for that request remains unknown.
