@@ -15,7 +15,9 @@ import argparse
 from pathlib import Path
 from patchling._diagnostics import cli_diagnostics
 from patchling.applydiff import LocalMatchError, _apply_local
-from patchling.core import _add_openai_option, _effort, _OPENAI_MODEL, smart_apply_patch, color_code_diff
+from patchling.core import (
+    _add_local_first_option, _add_openai_option, _effort, _OPENAI_MODEL, smart_apply_patch, color_code_diff,
+)
 
 def parse_arguments():
     from . import DEFAULT_MODEL, __version__
@@ -61,6 +63,7 @@ def parse_arguments():
                         help='Reasoning effort for model-assisted patching, e.g. none.')
     parser.add_argument('--verbose', action='store_true', help='Enable verbose output with detailed information')
     mode = parser.add_mutually_exclusive_group()
+    _add_local_first_option(mode)
     mode.add_argument('--check', action='store_true', help='Check the local match without writing or calling a model.')
     mode.add_argument('--local-only', action='store_true', help='Apply locally. Stop on a mismatch without calling a model.')
     mode.add_argument('--dumb', action='store_true', help='Try local application first. An unmatched hunk can trigger model calls.')

@@ -75,6 +75,7 @@ Use `--call` to review edits to files with multiple hard links. Before applying,
 | `--reasoning-effort VALUE` | Effort for generation only |
 | `--generation-timeout SECONDS` | Positive provider timeout per generation attempt. Omit for the client default. Filtering and repair keep their own timeouts |
 | `--apply-reasoning-effort VALUE` | Effort for the model used with `--apply` |
+| `--local-first` | With `--apply`, try the library's local matcher on each section before paying for repair. Generation still calls the selected provider |
 | `--applymodel ID` | CLI apply model, overriding `PATCHLING_SMARTAPPLY_MODEL`. Independent of `--model` |
 | `--temperature NUMBER` | Generation temperature, default `1.0` |
 | `--max_tokens N` | Cap for generation and apply requests. By default generation uses 30,000 and repair sizes the output budget from the input |

@@ -72,7 +72,7 @@ def invoke(monkeypatch, tmp_path, entrypoint, diff, extra=(), generation_models=
         "patchling", "update the project", "--apply", "--nowarn", "--nobeep", *extra,
     ])
     monkeypatch.setattr(core, "load_project_files", lambda *_: [
-        (str(path), path.read_text()) for path in tmp_path.glob("*.txt")
+        (str(path), path.read_bytes().decode("utf-8")) for path in tmp_path.glob("*.txt")
     ])
     def generate(_system, _prompt, _files, model, **kwargs):
         if generation_models is not None:
@@ -315,6 +315,77 @@ def test_generate_cli_keeps_diff_and_apply_model_selection_separate(tmp_path, mo
     assert invoke(monkeypatch, tmp_path, "generate", change("file.txt"), extra, generation_models) == 0
     assert generation_models == ["diff-generation-model"]
     assert models == [expected]
+
+
+@pytest.mark.parametrize("entrypoint", ["apply", "generate"])
+def test_local_first_sends_only_unresolved_sections(tmp_path, monkeypatch, entrypoint):
+    files = {"a.txt": "old\r\n", "b.txt": "old\n", "c.txt": "old\n"}
+    for name, text in files.items():
+        (tmp_path / name).write_bytes(text.encode())
+    sent = []
+
+    def complete(path, original, diff, model, **options):
+        sent.append((path, original, model, options["reasoning_effort"]))
+        return "old\nupdated"
+
+    monkeypatch.setattr(core, "call_llm_for_apply_with_think_tool_available", complete)
+    stale = "--- a/b.txt\n+++ b/b.txt\n@@ -1 +1,2 @@\n stale\n+updated\n"
+    patch = (change("a.txt") + stale + deletion("c.txt")
+             + "--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1,2 @@\n+first\n+second\n")
+    flags = (["--model", "repair", "--reasoning-effort", "none"] if entrypoint == "apply" else
+             ["--applymodel", "repair", "--apply-reasoning-effort", "none"])
+    assert invoke(monkeypatch, tmp_path, entrypoint, patch, ["--local-first", *flags]) == 0
+    assert sent == [("b.txt", "old\n", "repair", "none")]
+    assert (tmp_path / "a.txt").read_bytes() == b"updated\r\n"
+    assert (tmp_path / "b.txt").read_bytes() == b"old\nupdated\n"
+    assert not (tmp_path / "c.txt").exists()
+    assert (tmp_path / "new.txt").read_text() == "first\nsecond\n"
+
+
+def test_local_first_keeps_multiple_sections_in_order_without_a_key(tmp_path, monkeypatch):
+    (tmp_path / "file.txt").write_text("old\n")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    patch = change("file.txt") + change("file.txt", "updated", "done")
+    assert invoke(monkeypatch, tmp_path, "apply", patch, ["--local-first", "--openai"]) == 0
+    assert (tmp_path / "file.txt").read_text() == "done\n"
+    patch = change("file.txt", "stale")
+    assert invoke(monkeypatch, tmp_path, "apply", patch, ["--local-first", "--openai"]) == 1
+    assert (tmp_path / "file.txt").read_text() == "done\n"
+
+
+def test_local_first_protects_unselected_files_and_conflicting_creates(tmp_path, monkeypatch):
+    (tmp_path / "keep.txt").write_text("old\n")
+    create = "--- /dev/null\n+++ b/keep.txt\n@@ -0,0 +1 @@\n+replacement\n"
+    assert invoke(monkeypatch, tmp_path, "apply", create, ["--local-first"]) == 1
+    assert not core.smart_apply_patch(tmp_path, change("keep.txt"), "", options(local_first=True),
+                                      original_files={}).ok
+    assert (tmp_path / "keep.txt").read_text() == "old\n"
+
+
+def test_local_first_rechecks_disk_after_matching(tmp_path, monkeypatch):
+    path = tmp_path / "edit.txt"
+    path.write_text("old\n")
+    original = core._try_local_apply
+
+    def match(*args):
+        result = original(*args)
+        path.write_text("other writer\n")
+        return result
+
+    monkeypatch.setattr(core, "_try_local_apply", match)
+    assert invoke(monkeypatch, tmp_path, "apply", change(path.name), ["--local-first"]) == 1
+    assert path.read_text() == "other writer\n"
+
+
+def test_local_first_rejects_preview_and_conflicting_modes(monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["patchling", "edit", "--call", "--local-first"])
+    with pytest.raises(SystemExit) as stopped:
+        core.main()
+    assert stopped.value.code == 2
+    monkeypatch.setattr(sys, "argv", ["patchling-apply", "a.patch", "--local-only", "--local-first"])
+    with pytest.raises(SystemExit) as stopped:
+        apply_cli.main()
+    assert stopped.value.code == 2
 
 
 def test_dumb_success_avoids_smart_apply(tmp_path, monkeypatch):

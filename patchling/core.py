@@ -1210,6 +1210,12 @@ def _add_openai_option(parser):
                              f'Default model: {_OPENAI_MODEL}. Ignores provider environment overrides.')
 
 
+def _add_local_first_option(parser):
+    parser.add_argument('--local-first', action='store_true',
+                        help='Use smartapply local matching per file section. Only unresolved edits '
+                             'can send file contents to a repair model.')
+
+
 def _cli_provider(args, *, repair=False):
     """Bind the credential to its endpoint. Never substitute keys across providers."""
     if getattr(args, "openai", False):
@@ -1240,6 +1246,7 @@ def parse_arguments():
     parser.add_argument('prompt', type=str, help='Describe the change you want.')
     _add_openai_option(parser)
     parser.add_argument('--apply', action='store_true', help='Generate a diff and apply it to disk. Takes precedence over --call.')
+    _add_local_first_option(parser)
     parser.add_argument('--prepend', type=str, default=None, help='Prepend instructions from text, a local file, or an HTTP(S) URL')
 
     parser.add_argument('--nobeep', action='store_false', dest='beep', default=True, help='Disable completion notification beep')
@@ -1310,6 +1317,8 @@ def parse_arguments():
     args = parse_fn()
     if not args.prompt.strip():
         parser.error("Enter a nonempty goal.")
+    if args.local_first and not args.apply:
+        parser.error("--local-first requires --apply.")
     if any(not name.strip() for name in args.files):
         parser.error("Empty input path. Specify a file or directory, or use '.' for the current directory.")
     if args.max_tokens is not None and args.max_tokens <= 0:
@@ -1657,18 +1666,26 @@ def smart_apply_patch(project_dir, diff_text, user_prompt, args, original_files=
             else:
                 model = (get_env("PATCHLING_SMARTAPPLY_MODEL") or "").strip() or DEFAULT_MODEL
 
-            api_key, base_url = _cli_provider(args, repair=True)
-            if getattr(args, "openai", False) and not api_key.strip():
-                raise _MissingProviderKeyError("Set OPENAI_API_KEY for --openai.")
+            local_first = getattr(args, "local_first", False)
 
             with cli_diagnostics(getattr(args, "verbose", False)):
                 updated_content = original_content
                 for file_diff in sections:
-                    operation = _check_file_operation(updated_content, file_diff)
+                    # A mismatch elsewhere must not turn this local match into
+                    # a model rewrite. Keep the same stale-file checks for both.
+                    if local_first:
+                        operation = _try_local_apply(file_path, updated_content, file_diff)
+                    else:
+                        operation = _check_file_operation(updated_content, file_diff)
                     if operation is not None:
-                        _, updated_content = operation
+                        status, updated_content = operation
+                        if local_first and getattr(args, "verbose", False):
+                            print(f"Applied {file_path} locally ({status}).")
                     else:
                         batch.check()
+                        api_key, base_url = _cli_provider(args, repair=True)
+                        if getattr(args, "openai", False) and not api_key.strip():
+                            raise _MissingProviderKeyError("Set OPENAI_API_KEY for --openai.")
                         print(f"Applying {file_path} using model {green}{model}{reset} at {blue}{domain_for_url(base_url)}{reset}.")
                         updated_content = _model_repair(
                             file_path, updated_content or "", file_diff, model, batch=batch, force_model=True,

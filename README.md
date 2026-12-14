@@ -77,7 +77,9 @@ git apply --check diff.patch
 
 Read `diff.patch`. To apply exactly what Git checked, use `git apply diff.patch`. Patchling also supports [`patchling-apply --check diff.patch`](https://gptdiff.255labs.xyz/patchling-apply/) to test Patchling’s local matcher, followed by `patchling-apply --local-only diff.patch` to write without a model. Check `patchling-apply --help` for availability in your installation.
 
-`patchling-apply diff.patch --dumb` tries local matching first and can fall back to a model. Plain `patchling-apply diff.patch` and `patchling "goal" --apply` use the CLI model path for ordinary unified edits and write directly to disk. The latter generates a fresh proposal. `--apply` can create new files and edit existing files from your original selection. Version 0.9.6 can also change other existing files. Check the proposed targets separately.
+Use `patchling "goal" --apply --local-first` or `patchling-apply diff.patch --local-first` to try the library's local matcher per file section. Only unresolved sections can trigger repair requests. Generation still sends your selected files to a model. Successful files are written independently, so check the exit code and review the result.
+
+`patchling-apply diff.patch --dumb` tries the whole patch locally first and can fall back to a model. Plain `patchling-apply diff.patch` and `patchling "goal" --apply` use the CLI model path for ordinary unified edits and write directly to disk. The latter generates a fresh proposal. `--apply` can create new files and edit existing files from your original selection. Version 0.9.6 can also change other existing files. Check the proposed targets separately.
 
 A failing apply exits with status `1` and can leave successful changes on disk. Inspect `git status --short` and `git diff` before retrying. See [CLI options](https://github.com/255BITS/patchling-py/blob/main/docs/cli.md) and [bounded verification](https://github.com/255BITS/patchling-py/blob/main/docs/examples/automation.md). The legacy commands `gptdiff` and `gptpatch` remain available.
 
