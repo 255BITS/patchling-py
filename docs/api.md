@@ -223,7 +223,10 @@ Each eligible path and its text or preview go to a model with the task. The defa
 ```python
 from patchling import filter_relevant
 
+files = {"color.txt": "red\n", "shape.txt": "circle\n"}
+goal = "Change the color from red to blue"
 result = filter_relevant(files, goal, api="decisions", threshold=0.1, cache="scores.json")
+print(list(result.files))
 for d in result.decisions:
     print(d.path, d.probability, d.decision)
 ```
