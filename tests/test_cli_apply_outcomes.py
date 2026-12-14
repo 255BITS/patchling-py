@@ -467,3 +467,78 @@ def test_cli_repair_default_matches_library(tmp_path, monkeypatch, fake_tiktoken
     assert models == [core.DEFAULT_MODEL]
     if entrypoint == "generate":
         assert generation_models == [core.DEFAULT_MODEL]
+
+
+# A rendering patch drifted on a coordinate in an outer context line.
+# Two separate edits within the hunk preclude a single deletion-block match.
+_EDGE_BODY = """\
+call_helper(leading_value, y23, x30, scale)
+alpha
+beta
+first
+between
+second
+gamma
+delta
+call_helper(trailing_value, y23, x30, scale)
+"""
+_EDGE_PATCH = """\
+--- a/field.txt
++++ b/field.txt
+@@ -11,9 +11,9 @@
+ call_helper(leading_value, y23, x30, scale)
+ alpha
+ beta
+-first
++revised first
+ between
+-second
++revised second
+ gamma
+ delta
+ call_helper(trailing_value, y23, x30, scale)
+"""
+
+
+@pytest.mark.parametrize("entrypoint", ["apply", "generate"])
+@pytest.mark.parametrize("side", ["leading", "trailing"])
+def test_local_first_matches_drifted_outer_context(tmp_path, monkeypatch, entrypoint, side):
+    if entrypoint == "generate":
+        monkeypatch.setenv("OPENAI_API_KEY", "generation-stub")
+    else:
+        monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    original = _EDGE_BODY.replace("\n", "\r\n")
+    path = tmp_path / "field.txt"
+    path.write_bytes(original.encode())
+    patch = _EDGE_PATCH.replace(f"{side}_value, y23", f"{side}_value, y24")
+    assert core._try_local_apply("field.txt", original, patch) is None
+    assert invoke(monkeypatch, tmp_path, entrypoint, patch, ["--local-first", "--openai"]) == 0
+    expected = original.replace("first", "revised first").replace("second", "revised second")
+    assert path.read_bytes() == expected.encode()
+
+
+@pytest.mark.parametrize("body,patch", [
+    (_EDGE_BODY * 2, _EDGE_PATCH.replace("leading_value", "leading_values")),
+    (_EDGE_BODY, _EDGE_PATCH.replace("between", "betweens")),
+    (_EDGE_BODY, _EDGE_PATCH.replace("-first", "-wrong")),
+    (_EDGE_BODY, _EDGE_PATCH.replace("y23", "y24")),
+    (_EDGE_BODY, _EDGE_PATCH.replace("trailing_value, y23, x30, scale", "totally_different")),
+    (_EDGE_BODY, _EDGE_PATCH.replace(" gamma\n", "").replace("trailing_value", "trailing_values")),
+    (_EDGE_BODY, _EDGE_PATCH.replace("trailing_value", "trailing_values") + "\\ No newline at end of file\n"),
+    (_EDGE_BODY, _EDGE_PATCH.replace("trailing_value", "trailing_values") + "@@ -20 +20 @@\n-bad\n+new\n"),
+    (_EDGE_BODY, _EDGE_PATCH.replace("trailing_value", "trailing_values") + "@@ -1,0 +2 @@\n+new\n"),
+])
+def test_edge_match_never_guesses(body, patch):
+    from patchling.applydiff import _apply_unified
+
+    assert _apply_unified(body, patch, exact_positions=False, edge_context=True) is None
+
+
+def test_local_first_keeps_ambiguous_drift_for_model(monkeypatch, tmp_path):
+    original = _EDGE_BODY * 2
+    path = tmp_path / "field.txt"
+    path.write_text(original)
+    patch = _EDGE_PATCH.replace("trailing_value", "trailing_values")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    assert invoke(monkeypatch, tmp_path, "apply", patch, ["--local-first", "--openai"]) == 1
+    assert path.read_text() == original
