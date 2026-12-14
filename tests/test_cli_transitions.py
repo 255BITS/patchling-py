@@ -528,6 +528,9 @@ def test_save_diff_race_aborts_before_apply(monkeypatch):
     (["--filter-relevant", "--filter-keep", "  "], 2),
     (["--filter-no-score-kept", "--filter-keep", "one"], 2),
     (["--filter-relevant", "--filter-no-score-kept"], 2),
+    (["--filter-skip-over-budget"], 2),
+    (["--filter-relevant", "--filter-skip-over-budget"], 2),
+    (["--filter-relevant", "--filter-skip-over-budget", "--filter-budget-bytes", "4"], 1),
     (["--filter-relevant", "--filter-no-score-kept", "--filter-keep", "absent"], 1),
     (["--filter-relevant", "--filter-no-score-kept", "--filter-keep", "one", "--filter-budget-bytes", "2"], 1),
     (["--filter-relevant", "--filter-keep", "absent"], 1),
@@ -550,6 +553,8 @@ def test_unusable_filter_limits_stop_before_paid_calls(monkeypatch, flags, code)
     ("yes", [], "No relevant file fits"),
     ("?", [], "Required files need"),
     ("yes", ["--filter-max-bytes", "1", "--filter-oversize", "include"], "Required files need"),
+    ("yes", ["--filter-skip-over-budget", "--filter-max-bytes", "1",
+             "--filter-oversize", "include"], "Required files need"),
 ])
 def test_budget_cannot_silently_discard_every_file(monkeypatch, capsys, response, extra, expected):
     Path("one").write_text("hello")

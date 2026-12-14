@@ -179,6 +179,7 @@ patchling "Add logging to the request handlers" src/ --filter-relevant \
 | `--filter-threshold P` | Decisions keeps scores at or above P. Default 0.10, range 0 through 1. |
 | `--filter-keep PATH` | Keep an exact input path even when the filter votes no. Repeat for more paths. |
 | `--filter-no-score-kept` | Skip relevance requests for all `--filter-keep` paths. Generation still receives the complete files. |
+| `--filter-skip-over-budget` | Skip scoring each optional file that cannot fit alongside the pins. Requires `--filter-budget-bytes`. |
 | `--filter-budget-bytes N` | Limit the complete source section sent to generation to N UTF-8 bytes, including each file's header. |
 | `--filter-reasoning-effort VALUE` | Override the filter's default reasoning effort |
 | `--filter-concurrency N` | Maximum simultaneous checks, default 8 |
@@ -206,6 +207,23 @@ their scores. The report marks these local inclusions with `skipped_reason`
 set to `kept`. The filter leaves any cached score in place for future runs.
 Python callers can pass `keep_paths=["src/contracts.py"]` to `filter_relevant`
 or `afilter_relevant` for the same local inclusion.
+
+If your pinned files already fill most of the budget, add
+`--filter-skip-over-budget`. For a budget of 120,000 bytes with 100,000 pinned
+bytes, the filter can skip every optional file larger than 20,000 bytes up
+front. An exact fit still receives a check. The calculation includes the
+full UTF-8 source and its file header, even if the classifier would see a
+short preview. The limit is applied independently to each candidate here.
+Scores still decide how to spend the remaining budget among files that fit.
+
+Skipped inputs have `skipped_reason` set to `budget` and no model score.
+The filter neither reads nor writes their cached votes. These paths cannot
+produce uncertain model replies. Explicit inclusion and exclusion policies
+still take precedence. If no files remain and any checks were skipped for
+size under this option, the CLI stops before generation. Without the option
+you can still audit scores for large inputs. Python callers with their own
+prompt layout can supply a collection of exact paths as `budget_exclusions`
+to `filter_relevant` or `afilter_relevant`.
 
 An unknown pin, a pin excluded by a skip or size policy, or a budget too small
 for required files stops generation. The filter reserves space for pins,

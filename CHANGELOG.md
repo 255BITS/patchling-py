@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added `--filter-skip-over-budget` to avoid relevance requests for files that cannot fit alongside the required source files.
+
 - `patchling-apply --check` and `--local-only` now accept `--smart-match` to replay the local step of `--local-first` without provider access. Declared line positions remain the default.
 
 - Added `--filter-no-score-kept` and Python `keep_paths` to skip relevance requests for required source files. File exclusions and generation limits still apply.

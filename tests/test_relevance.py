@@ -45,6 +45,21 @@ def test_keep_paths_are_explicit_and_local():
     assert "no model requests" in format_filter_summary(result)
 
 
+def test_budget_exclusions_respect_policy_and_validate_paths():
+    files = {"x": "body", "pin": "y", "binary": b"\xff", "lock": "z"}
+    with pytest.raises(TypeError, match="budget_exclusions"):
+        filter_relevant(files, "edit", budget_exclusions="x")
+    with pytest.raises(ValueError, match="budget_exclusions"):
+        filter_relevant(files, "edit", budget_exclusions=["absent"])
+    with pytest.raises(ValueError, match="disjoint"):
+        filter_relevant(files, "edit", budget_exclusions=["x"], keep_paths=["x"])
+    result = filter_relevant(files, "edit", keep_paths=["pin"], on_binary="include", skip_patterns=["lock"],
+                             budget_exclusions=["lock", "binary", "x"], max_bytes=2)
+    assert [d.skipped_reason for d in result.decisions] == ["budget", "kept", "binary", "ignored"]
+    assert result.files == {"pin": "y", "binary": b"\xff"}
+    assert "no model requests" in format_filter_summary(result)
+
+
 def test_filter_summary_distinguishes_missing_usage_from_no_request():
     cached = RelevanceDecision("a", "yes", cached=True, tokens=17)
     skipped = RelevanceDecision("b", "no", skipped_reason="ignored")
