@@ -39,7 +39,7 @@ import requests
 from pathspec import GitIgnoreSpec
 from ai_agent_toolbox import Toolbox, XMLParser
 from ._diagnostics import cli_diagnostics, diagnostic_logger
-from . import _completion
+from . import _background, _completion
 from ._completion import IncompleteCompletionError
 from .editblocks import is_parsed_edit_block, read_edit_blocks
 from .applydiff import (
@@ -1281,6 +1281,8 @@ def parse_arguments():
     parser.add_argument('--temperature', type=float, default=1.0, help='Temperature parameter for model creativity (0.0 to 2.0)')
     parser.add_argument('--reasoning-effort', type=_effort, help='Reasoning effort for diff generation only, e.g. xhigh.')
     parser.add_argument('--generation-timeout', type=float, help='Provider timeout in seconds for each generation attempt.')
+    parser.add_argument('--openai-background', action='store_true',
+                        help='With --openai, submit one Responses API diff and poll it. Temporarily stores the response.')
     parser.add_argument('--apply-reasoning-effort', type=_effort, help='Independent reasoning effort for --apply, e.g. none.')
     parser.add_argument('--filter-reasoning-effort', type=_effort, help='Override the relevance model’s default effort.')
     parser.add_argument(
@@ -1382,6 +1384,8 @@ def parse_arguments():
         parser.error("--max_tokens must be positive.")
     if args.generation_timeout is not None and not 0 < args.generation_timeout < math.inf:
         parser.error("--generation-timeout must be finite and positive.")
+    if args.openai_background and not args.openai:
+        parser.error("--openai-background requires --openai.")
     if not 0 <= args.temperature <= 2:
         parser.error("--temperature must be between 0 and 2.")
     # Do not silently send an unfiltered prompt when a caller supplied
@@ -2305,6 +2309,7 @@ def _run_cli(args, report=None):
         sys.exit(0)
 
     generate_max_tokens = args.max_tokens if args.max_tokens is not None else 30000
+    transport = {"call_llm": _background.generate} if getattr(args, "openai_background", False) else {}
     try:
         with cli_diagnostics(args.verbose) as cli_logger:
             full_text, diff_text, prompt_tokens, completion_tokens, total_tokens = call_llm_for_diff(
@@ -2318,7 +2323,14 @@ def _run_cli(args, report=None):
                 budget_tokens=args.anthropic_budget_tokens,
                 images=encoded_images,
                 _cli_logger=cli_logger,
+                **transport,
             )
+    except _background.PendingResponseError:
+        if report is not None:
+            report["generation_error"] = "background_pending"
+        print("OpenAI accepted the background request. The result is still unknown. "
+              "No proposal saved or applied. A new generation can incur another charge.")
+        return 1
     except (APITimeoutError, httpx.TimeoutException, requests.exceptions.Timeout):
         # Callers can distinguish a lost reply from a rejected request
         # without parsing diagnostics or exposing a provider exception.

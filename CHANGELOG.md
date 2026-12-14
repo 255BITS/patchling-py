@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added `--openai-background` for long CLI diffs. Patchling submits one proposal and retries interrupted status checks. OpenAI temporarily stores the response for polling.
+
 - `--apply-json` identifies a transport timeout during diff generation without copying raw exception text into the result. No proposal is applied and usage for that request remains unknown.
 - `--apply-json` retains reported generation usage for truncated or refused replies. The CLI still discards incomplete proposals and exits with failure.
 

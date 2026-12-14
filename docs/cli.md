@@ -63,7 +63,7 @@ can contain source text.
 
 ## Direct OpenAI
 
-With `--openai`, requests use `OPENAI_API_KEY` and the direct OpenAI API. Generation, repair and chat relevance use `/v1/chat/completions`. The optional Decisions filter uses `/v1/decisions`. The CLI ignores Patchling and GPTDIFF key, model and base URL settings for that invocation. Each role defaults to `gpt-6-luna`. Explicit model flags override individual chat roles. The normal NanoGPT defaults still apply on the next invocation without the flag.
+With `--openai`, requests use `OPENAI_API_KEY` and the direct OpenAI API. By default, generation, repair and chat relevance use `/v1/chat/completions`. The optional Decisions filter uses `/v1/decisions`. The CLI ignores Patchling and GPTDIFF key, model and base URL settings for that invocation. Each role defaults to `gpt-6-luna`. Explicit model flags override individual chat roles. The normal NanoGPT defaults still apply on the next invocation without the flag.
 
 This example sends the selected text to OpenAI and **writes edits immediately**. Run in a disposable copy. Filtering, generation and application can each incur charges.
 
@@ -75,6 +75,17 @@ patchling "Update the error page and its test" src/ tests/ --openai --apply \
 ```
 
 For review first, replace `--apply` with `--call` and remove the apply options. Each effort is independent. Omit the generation or repair flag to use that model's default. The literal value `none` requests disabled reasoning where supported. Check the provider's supported values for each model. GPT-6 on direct OpenAI counts reasoning toward the completion limit and omits temperature.
+
+### Long-running proposals
+
+Add `--openai-background` to an `--openai` call if a long generation could outlast the connection. Patchling submits one proposal to `/v1/responses` and polls its ID. It retries interrupted reads, rate limits and transient server errors during polling. It never repeats the submission. Filtering and repair use their usual endpoints.
+
+```bash
+patchling "Simplify the renderer" src/ --openai --openai-background --call \
+  --model gpt-6.3-astra --reasoning-effort xhigh --generation-timeout 1800
+```
+
+Use this option only if [OpenAI's temporary background storage](https://developers.openai.com/api/docs/guides/background) is acceptable for the selected files. Patchling sends `store: false`, but polling still requires temporary retention. The ID lives only in the running process. Stopping the CLI or reaching its deadline can leave a billable job running. Starting the command again creates a new job. Only completed assistant text can become a proposal.
 
 ## Scope and options
 
@@ -95,7 +106,8 @@ Use `--call` to review edits to files with multiple hard links. Before applying,
 | `--model ID` | Generation model, overriding `PATCHLING_MODEL` |
 | `--openai` | Use the direct OpenAI credential, endpoint and defaults for all model requests |
 | `--reasoning-effort VALUE` | Effort for generation only |
-| `--generation-timeout SECONDS` | Positive provider timeout per generation attempt. Omit for the client default. Filtering and repair keep their own timeouts |
+| `--openai-background` | With `--openai`, submit one diff through the Responses API and poll for completion |
+| `--generation-timeout SECONDS` | Positive provider timeout per generation attempt. Background mode uses a shared submission and polling deadline of 1800 seconds by default. Filtering and repair keep their own timeouts |
 | `--apply-reasoning-effort VALUE` | Effort for the model used with `--apply` |
 | `--local-first` | With `--apply`, try local matching on each section before paying for repair. Generation still calls the selected provider |
 | `--anchored-context` | With `--local-first`, try an extra match using unique lines on both sides of an insertion or replacement. Off by default |
@@ -165,9 +177,11 @@ contain source text.
 * A transport timeout during diff generation adds `"generation_error": "timeout"`.
   The CLI exits with failure, leaves `generation`, `repair` and `apply` null,
   and preserves any earlier filter counts. The provider may have processed
-  the request. Budget for that possibility before retrying. The field is
-  absent for other failures and on success. A model reply containing the
-  words “request timed out” cannot set it.
+  the request. Budget for that possibility before retrying. A model reply
+  containing the words “request timed out” cannot set it.
+* If polling reaches the deadline after OpenAI accepted the request,
+  `generation_error` is `"background_pending"`. Usage and the proposal
+  are unknown. Patchling makes no edits. The field is absent on success.
 * `repair` counts model `requests`, `replies` and replies `with_usage`. Each
   repair window can incur a separate request. A rejected rewrite or truncated
   reply can still add tokens. When all edits applied locally, `requests` is
