@@ -108,12 +108,24 @@ def test_partial_diff_is_never_returned(endpoint, reason, streaming):
     options, responses, seen = endpoint
     responses.append((200, stream(reason) if streaming else answer(reason), {}))
     tokens, usages = [], []
-    with pytest.raises(IncompleteCompletionError, match=reason):
+    with pytest.raises(IncompleteCompletionError, match=reason) as caught:
         generate_diff("files", "goal", on_token=tokens.append if streaming else None,
                       on_usage=usages.append, **options)
+    # The stream closes immediately on failure, before its final usage event.
+    assert caught.value.token_usage == ((0, 0, 0) if streaming else (2, 3, 5))
     assert len(seen) == 1
     assert usages == []
     assert tokens == ([RAW] if streaming else [])
+
+
+def test_failed_stream_keeps_usage_already_received(endpoint):
+    options, responses, _ = endpoint
+    partial = {"choices": [{"delta": {"content": RAW}, "finish_reason": None}], "usage": USAGE}
+    responses.append((200, f"data: {json.dumps(partial)}\n\ndata: [DONE]\n\n", {}))
+    with pytest.raises(IncompleteCompletionError, match="terminal") as caught:
+        generate_diff("files", "goal", on_token=lambda _: None, **options)
+    assert caught.value.token_usage == (2, 3, 5)
+    assert RAW not in str(caught.value)
 
 
 def test_stream_assembles_raw_deltas_and_terminal_usage(endpoint):
@@ -271,8 +283,9 @@ def test_anthropic_text_blocks_and_terminal_reason():
                "usage": {"input_tokens": 1, "output_tokens": 2}, "stop_reason": "end_turn"}
     assert core._anthropic_response(payload).choices[0].message.content == "first\nsecond"
     for reason in ("model_context_window_exceeded", "pause_turn"):
-        with pytest.raises(IncompleteCompletionError, match=reason):
+        with pytest.raises(IncompleteCompletionError, match=reason) as caught:
             core._anthropic_response({**payload, "stop_reason": reason})
+        assert caught.value.token_usage == (1, 2, 3)
 
 
 def test_a_completed_stream_needs_a_text_choice(endpoint):

@@ -157,7 +157,11 @@ contain source text.
 * `filter` counts files `examined`, `selected`, `cached` and `failed_open`.
   Token counts exclude cached decisions. Local skips and shared decisions
   mean the number of files can differ from the number of requests.
-* `generation` covers the proposal itself, including the selected source.
+* `generation` covers the proposal request, including the selected source.
+  When a reply hits the output limit or the provider refuses it, this field
+  retains any reported token counts. In that case `ok` is false, `apply` is
+  null and the CLI discards the partial proposal. Include these counts when
+  adding up the cost of retries.
 * `repair` counts model `requests`, `replies` and replies `with_usage`. Each
   repair window can incur a separate request. A rejected rewrite or truncated
   reply can still add tokens. When all edits applied locally, `requests` is

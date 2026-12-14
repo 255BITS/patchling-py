@@ -15,6 +15,12 @@ import requests
 class IncompleteCompletionError(RuntimeError):
     """The provider stopped before returning a complete response."""
 
+    def __init__(self, *args, response=None):
+        super().__init__(*args)
+        # Save only the numeric usage on failures. A truncated reply may
+        # contain sensitive code, even when no patch can be recovered.
+        self.token_usage = token_counts(field(response, "usage"), pricing=field(response, "x_nanogpt_pricing"))
+
 
 def field(obj, name, default=None):
     """Read a field from an SDK object or a JSON-style completion."""
@@ -41,15 +47,18 @@ def token_counts(usage, *, pricing=None) -> tuple[int, int, int]:
     return prompt, completion, count(field(usage, "total_tokens")) or (prompt + completion)
 
 
-def check_finish_reason(reason, part=None):
+def check_finish_reason(reason, part=None, *, response=None):
     if field(part, "tool_calls") or field(part, "function_call") or field(part, "refusal"):
-        raise IncompleteCompletionError("The model returned a tool call or refusal instead of a complete text response.")
+        raise IncompleteCompletionError(
+            "The model returned a tool call or refusal instead of a complete text response.", response=response
+        )
     if reason in ("length", "max_tokens"):
         raise IncompleteCompletionError(
-            f"The reply hit the output limit ({reason}). Try a smaller edit or increase the token limit."
+            f"The reply hit the output limit ({reason}). Try a smaller edit or increase the token limit.",
+            response=response,
         )
     if reason in ("content_filter", "refusal", "error", "cancelled", "canceled", "tool_calls", "function_call"):
-        raise IncompleteCompletionError(f"LLM completion was incomplete (finish_reason: {reason}).")
+        raise IncompleteCompletionError(f"LLM completion was incomplete (finish_reason: {reason}).", response=response)
 
 
 def assistant_text(response):
@@ -57,7 +66,7 @@ def assistant_text(response):
     choices = field(response, "choices")
     choice = choices[0] if isinstance(choices, (list, tuple)) and choices else None
     message = field(choice, "message")
-    check_finish_reason(field(choice, "finish_reason"), message)
+    check_finish_reason(field(choice, "finish_reason"), message, response=response)
     text = field(message, "content")
     if not isinstance(text, str):
         raise ValueError("The model returned no assistant text. Check the model and chat endpoint.")
@@ -82,12 +91,12 @@ class _StreamCompletion:
         if not chunk.choices:
             return
         choice = chunk.choices[0]
-        check_finish_reason(choice.finish_reason, choice.delta)
+        check_finish_reason(choice.finish_reason, choice.delta, response=self)
         text = getattr(choice.delta, "content", None)
         if text is not None and not isinstance(text, str):
-            raise IncompleteCompletionError("Invalid text in LLM stream.")
+            raise IncompleteCompletionError("Invalid text in LLM stream.", response=self)
         if self.finish_reason is not None and text:
-            raise IncompleteCompletionError("Received content after the final choice.")
+            raise IncompleteCompletionError("Received content after the final choice.", response=self)
         if choice.finish_reason is not None:
             self.finish_reason = choice.finish_reason
         if text is not None:
@@ -97,9 +106,9 @@ class _StreamCompletion:
 
     def result(self):
         if self.finish_reason is None:
-            raise IncompleteCompletionError("LLM stream ended before a terminal completion event.")
+            raise IncompleteCompletionError("LLM stream ended before a terminal completion event.", response=self)
         if not self.parts:
-            raise IncompleteCompletionError("The model stream returned no assistant text.")
+            raise IncompleteCompletionError("The model stream returned no assistant text.", response=self)
         return completion("".join(self.parts), self.usage, self.finish_reason)
 
 

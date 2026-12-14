@@ -343,7 +343,9 @@ def _anthropic_response(response_data):
         raise RuntimeError(f"Error from Anthropic API: {response_data['error']}")
     stop_reason = response_data.get("stop_reason")
     if stop_reason in ("max_tokens", "model_context_window_exceeded", "pause_turn", "refusal", "tool_use"):
-        raise IncompleteCompletionError(f"LLM completion was incomplete (stop_reason: {stop_reason}).")
+        raise IncompleteCompletionError(
+            f"LLM completion was incomplete (stop_reason: {stop_reason}).", response=response_data
+        )
 
     # Get content from the response
     if not isinstance(response_data.get("content"), list):
@@ -403,7 +405,7 @@ def _checked_chat_response(response, request, reasoning_effort):
     choices = _completion.field(response, "choices")
     if choices:
         _completion.check_finish_reason(_completion.field(choices[0], "finish_reason"),
-                                        _completion.field(choices[0], "message"))
+                                        _completion.field(choices[0], "message"), response=response)
     if reasoning_effort:
         note_effort_sent(response, request.get("reasoning_effort", ""))
     return response
@@ -2318,6 +2320,12 @@ def _run_cli(args, report=None):
                 _cli_logger=cli_logger,
             )
     except Exception as exc:
+        if isinstance(exc, IncompleteCompletionError) and any(exc.token_usage):
+            prompt, completion, total = exc.token_usage
+            if report is not None:
+                report["generation"] = dict(model=args.model, prompt_tokens=prompt,
+                                            completion_tokens=completion, total_tokens=total)
+            print(f"The provider reported {total} tokens for incomplete generation with {args.model}.")
         print(f"Diff generation failed. No proposal saved or applied. {exc}")
         return 1
 
