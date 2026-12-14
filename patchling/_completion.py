@@ -23,6 +23,24 @@ def field(obj, name, default=None):
     return getattr(obj, name, default)
 
 
+def token_counts(usage, *, pricing=None) -> tuple[int, int, int]:
+    """Normalize optional provider metadata without putting raw data into reports."""
+    def count(value):
+        if type(value) is int:
+            return max(value, 0)
+        if isinstance(value, str) and value.isascii() and value.isdigit() and len(value) <= 20:
+            return int(value)
+        return 0
+
+    if not usage and pricing:
+        prompt = count(field(pricing, "inputTokens") or field(pricing, "cacheCreationInputTokens"))
+        completion = count(field(pricing, "outputTokens"))
+    else:
+        prompt = count(field(usage, "prompt_tokens") or field(usage, "input_tokens"))
+        completion = count(field(usage, "completion_tokens") or field(usage, "output_tokens"))
+    return prompt, completion, count(field(usage, "total_tokens")) or (prompt + completion)
+
+
 def check_finish_reason(reason, part=None):
     if field(part, "tool_calls") or field(part, "function_call") or field(part, "refusal"):
         raise IncompleteCompletionError("The model returned a tool call or refusal instead of a complete text response.")

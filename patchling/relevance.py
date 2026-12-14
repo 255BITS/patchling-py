@@ -46,7 +46,7 @@ from functools import partial
 from typing import Awaitable, Callable, Optional
 
 from . import _decisions
-from ._completion import IncompleteCompletionError, check_finish_reason
+from ._completion import IncompleteCompletionError, check_finish_reason, token_counts
 from .env import DEFAULT_MODEL
 from .prompts import model_user_prompt
 
@@ -935,24 +935,6 @@ class _EnvelopeError(Exception):
     """The completion payload had no usable message content."""
 
 
-def _usage_triplet(usage) -> tuple[int, int, int]:
-    prompt = completion = total = 0
-    if not usage:
-        return 0, 0, 0
-    try:
-        if isinstance(usage, dict):
-            prompt = usage.get("prompt_tokens") or usage.get("input_tokens") or 0
-            completion = usage.get("completion_tokens") or usage.get("output_tokens") or 0
-            total = usage.get("total_tokens") or (prompt + completion)
-        else:
-            prompt = getattr(usage, "prompt_tokens", None) or getattr(usage, "input_tokens", 0) or 0
-            completion = getattr(usage, "completion_tokens", None) or getattr(usage, "output_tokens", 0) or 0
-            total = getattr(usage, "total_tokens", None) or (prompt + completion)
-        return int(prompt), int(completion), int(total)
-    except (TypeError, ValueError):
-        return 0, 0, 0
-
-
 def _content_text(content):
     """Message content must already be a string.
 
@@ -996,7 +978,7 @@ def _usage_and_text(response):
             raise _EnvelopeError("missing message content")
         check_finish_reason(choices[0].get("finish_reason"), message)
         content = _content_text(message.get("content"))
-        prompt, completion, total = _usage_triplet(payload.get("usage") or {})
+        prompt, completion, total = token_counts(payload.get("usage"))
         return content, prompt, completion, total
 
     choices = getattr(payload, "choices", None)
@@ -1014,7 +996,7 @@ def _usage_and_text(response):
         raise _EnvelopeError("missing message content")
     check_finish_reason(getattr(choices[0], "finish_reason", None), message)
     content = _content_text(message.content)
-    prompt, completion, total = _usage_triplet(getattr(payload, "usage", None))
+    prompt, completion, total = token_counts(getattr(payload, "usage", None))
     return content, prompt, completion, total
 
 
@@ -1594,7 +1576,7 @@ class _RelevanceQuery:
 
         if self.threshold is not None:
             usage = response.get("usage") if isinstance(response, dict) else None
-            prompt, completion, total = _usage_triplet(usage)
+            prompt, completion, total = token_counts(usage)
             counts = dict(prompt_tokens=prompt, completion_tokens=completion, tokens=total)
             value = _decisions.probability(response)
             if value is None:

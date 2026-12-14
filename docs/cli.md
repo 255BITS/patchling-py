@@ -131,9 +131,17 @@ exit status and `ok` before publishing. A failed command can leave successful
 edits on disk. Keep the log and the saved patch private because they can
 contain source text.
 
-* `version` is 1. `generation` is null until a generation response arrives,
-  then contains the model and reported prompt, completion and total token
-  counts. Zero can indicate missing usage. Filter and repair calls are separate.
+* `version` is 1. Each completed stage reports its model, `prompt_tokens`,
+  `completion_tokens` and `total_tokens`. A null stage means no result was
+  available. Consumers of earlier v1 reports can treat absent fields as null.
+* `filter` counts files `examined`, `selected`, `cached` and `failed_open`.
+  Token counts exclude cached decisions. Local skips and shared decisions
+  mean the number of files can differ from the number of requests.
+* `generation` covers the proposal itself, including the selected source.
+* `repair` counts model `requests`, `replies` and replies `with_usage`. Each
+  repair window can incur a separate request. A rejected rewrite or truncated
+  reply can still add tokens. When all edits applied locally, `requests` is
+  zero and `model` is null.
 * `apply` is null if no application result was returned. Otherwise it
   contains sorted arrays of `changed`, `unchanged` and `failed` paths.
   `preflight_failed` indicates an invalid patch or target set.
@@ -141,6 +149,12 @@ contain source text.
   failed validation. Provider errors, file conflicts and unsafe paths stay
   out of that subset. Compare files with the original snapshot before any
   retry. Treat missing or malformed output as an incomplete operation.
+
+For example, `jq '{filter, generation, repair}' result.json` shows the three
+stages separately. Compare the token savings from sending fewer files to the
+generation model with the cost of filtering and repair at each model's rates.
+Counts can be partial when a provider omits usage, declines a request or fails
+during a call. Check provider records for billing.
 
 ## Relevance filter
 

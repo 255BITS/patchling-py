@@ -650,14 +650,9 @@ def _parse_diff_response(response, start_time, on_usage, _cli_logger=None):
     full_response = _completion.assistant_text(response).strip()
     if log.isEnabledFor(logging.DEBUG):
         log.debug("Debug: Raw LLM Response\n---\n%s\n---", full_response)
-    usage = _completion.field(response, "usage")
-    prompt_tokens = _completion.field(usage, "prompt_tokens") or _completion.field(usage, "input_tokens") or 0
-    completion_tokens = _completion.field(usage, "completion_tokens") or _completion.field(usage, "output_tokens") or 0
-    if not usage:
-        pricing = _completion.field(response, "x_nanogpt_pricing") or {}
-        prompt_tokens = pricing.get("inputTokens") or pricing.get("cacheCreationInputTokens") or 0
-        completion_tokens = pricing.get("outputTokens") or 0
-    total_tokens = _completion.field(usage, "total_tokens") or (prompt_tokens + completion_tokens)
+    prompt_tokens, completion_tokens, total_tokens = _completion.token_counts(
+        _completion.field(response, "usage"), pricing=_completion.field(response, "x_nanogpt_pricing")
+    )
 
     minutes, seconds = divmod(int(time.monotonic() - start_time), 60)
     time_str = f"{minutes}m {seconds}s" if minutes else f"{seconds}s"
@@ -1451,13 +1446,14 @@ def _validated_rewrite(path, original, patch, updated, force_model=False):
 def call_llm_for_apply_with_think_tool_available(
     file_path, original_content, file_diff, model,
     api_key=None, base_url=None, extra_prompt=None, max_tokens=None, timeout=None, windowed=False,
-    *, preserve_whitespace=False, reasoning_effort=None,
+    *, preserve_whitespace=False, reasoning_effort=None, _meter=None,
 ):
     if max_tokens is None:
         max_tokens = sized_max_tokens(original_content, file_diff)
     full_response = call_llm_for_apply(
         file_path, original_content, file_diff, model, api_key=api_key,
         base_url=base_url, extra_prompt=extra_prompt, max_tokens=max_tokens,
+        **({"_meter": _meter} if _meter is not None else {}),
         **({"reasoning_effort": reasoning_effort} if reasoning_effort is not None else {}),
         **({"timeout": timeout} if timeout is not None else {}),
         **({"windowed": True} if windowed else {}),
@@ -1513,7 +1509,7 @@ def call_llm_for_apply(
     max_tokens: int | None = None,
     timeout: float | None = None,
     windowed: bool = False,
-    *, reasoning_effort: str | None = None,
+    *, reasoning_effort: str | None = None, _meter=None,
 ) -> str:
     """AI-powered diff application with conflict resolution.
     
@@ -1551,7 +1547,11 @@ def call_llm_for_apply(
     client = OpenAI(api_key=_provider_key(resolve_api_key(api_key), repair=True),
                     base_url=base_url, max_retries=0)
     start_time = time.time()
+    if _meter is not None:
+        _meter.start(model)
     response = client.chat.completions.create(**request)
+    if _meter is not None:
+        _meter.record(response)
     return _apply_response(response, file_path, start_time)
 
 
@@ -1632,7 +1632,32 @@ class SmartApplyResult:
                     rejected_repairs=self.rejected_repairs, preflight_failed=self.error is not None)
 
 
-def smart_apply_patch(project_dir, diff_text, user_prompt, args, original_files=None):
+class _RepairMeter:
+    """One CLI invocation. Concurrent repairs may use several regions per file."""
+
+    def __init__(self):
+        self._lock = Lock()
+        self.summary = dict(model=None, requests=0, replies=0, with_usage=0,
+                            prompt_tokens=0, completion_tokens=0, total_tokens=0)
+
+    def start(self, model):
+        with self._lock:
+            self.summary["model"] = model
+            self.summary["requests"] += 1
+
+    def record(self, response):
+        prompt, completion, total = _completion.token_counts(
+            _completion.field(response, "usage"), pricing=_completion.field(response, "x_nanogpt_pricing")
+        )
+        with self._lock:
+            self.summary["replies"] += 1
+            self.summary["with_usage"] += int(total > 0)
+            self.summary["prompt_tokens"] += prompt
+            self.summary["completion_tokens"] += completion
+            self.summary["total_tokens"] += total
+
+
+def smart_apply_patch(project_dir, diff_text, user_prompt, args, original_files=None, *, _meter=None):
     """
     Apply files concurrently and return a structured filesystem outcome.
 
@@ -1750,6 +1775,7 @@ def smart_apply_patch(project_dir, diff_text, user_prompt, args, original_files=
                             api_key=api_key, base_url=base_url,
                             extra_prompt=f"This changeset is from the following instructions:\n{user_prompt}",
                             reasoning_effort=getattr(args, "apply_reasoning_effort", None),
+                            **({"_meter": _meter} if _meter is not None else {}),
                             max_tokens=args.max_tokens)
             if read_current() != original_content:
                 raise SmartApplyError("File changed while applying the patch")
@@ -1855,7 +1881,7 @@ def _fit_filter_inputs(result, files, sizes, keep, budget):
         print(f"Generation source: {used}/{budget} bytes.")
 
 
-def _apply_relevance_filter(project_files, task, args, *, previous_report=None):
+def _apply_relevance_filter(project_files, task, args, *, previous_report=None, summary=None):
     """Narrow the generation prompt, retaining inconclusive answers.
 
     Decisions use working-directory-relative paths, just like the prompt.
@@ -1919,6 +1945,13 @@ def _apply_relevance_filter(project_files, task, args, *, previous_report=None):
         if keep or budget is not None:
             _fit_filter_inputs(result, files_dict, sizes, keep, budget)
         print(format_filter_summary(result, verbose=getattr(args, "verbose", False)))
+    if summary is not None:
+        summary["filter"] = dict(
+            model=result.model, examined=len(result.decisions), selected=len(result.files),
+            cached=sum(d.cached for d in result.decisions), failed_open=len(result.failed_open),
+            prompt_tokens=result.billed_prompt_tokens, completion_tokens=result.billed_completion_tokens,
+            total_tokens=result.billed_tokens,
+        )
     if getattr(args, "filter_decisions", None):
         report = Path(args.filter_decisions)
         report.parent.mkdir(parents=True, exist_ok=True)
@@ -2120,7 +2153,7 @@ def main():
     args = parse_arguments()
     if not getattr(args, "apply_json", False):
         return _run_cli(args)
-    report = dict(version=1, ok=False, generation=None, apply=None)
+    report = dict(version=1, ok=False, filter=None, generation=None, repair=None, apply=None)
     args.beep = False
     try:
         with redirect_stdout(sys.stderr):
@@ -2195,7 +2228,9 @@ def _run_cli(args, report=None):
     project_files = original_project_files
     if args.filter_relevant:
         try:
-            project_files = _apply_relevance_filter(project_files, user_prompt, args, previous_report=previous_report)
+            project_files = _apply_relevance_filter(
+                project_files, user_prompt, args, previous_report=previous_report, summary=report
+            )
         except ValueError as exc:
             print(f"Filter stopped. No diff requested. {exc}")
             return 1
@@ -2290,8 +2325,11 @@ def _run_cli(args, report=None):
             absolute_to_relative(file): content
             for file, content in original_project_files
         }
+        meter = _RepairMeter() if report is not None else None
+        if meter is not None:
+            report["repair"] = meter.summary
         outcome = smart_apply_patch(
-            project_dir, diff_text, user_prompt, args, original_files=original_map
+            project_dir, diff_text, user_prompt, args, original_files=original_map, _meter=meter
         )
         if report is not None:
             report["ok"] = outcome.ok
