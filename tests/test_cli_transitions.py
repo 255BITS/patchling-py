@@ -520,7 +520,29 @@ def test_save_diff_race_aborts_before_apply(monkeypatch):
     assert Path("note.txt").read_text() == "before\n"
 
 
+@pytest.mark.parametrize("filter_args,task", [
+    ([], "issue-412"),
+    (["--filter-task", "bridge-lookup"], "bridge-lookup"),
+])
+def test_chat_filter_task_does_not_replace_generation_goal(monkeypatch, filter_args, task):
+    Path("note.txt").write_text("before\n")
+    monkeypatch.setenv("PATCHLING_LLM_API_KEY", "test")
+    classify = Mock(return_value={"choices": [{"message": {"content": "yes"}}]})
+    generate = Mock(return_value=("", EDIT, 1, 1, 2))
+    monkeypatch.setattr(core, "call_llm", classify)
+    monkeypatch.setattr(core, "call_llm_for_diff", generate)
+    assert cli(monkeypatch, "issue-412", "note.txt", "--call", "--filter-relevant", *filter_args) == 0
+    question = classify.call_args.kwargs["messages"][-1]["content"]
+    assert question.startswith("Task:\n" + task + "\n")
+    if filter_args:
+        assert "issue-412" not in question
+    assert generate.call_args.args[1] == "issue-412"
+    assert "before" in generate.call_args.args[2]
+
+
 @pytest.mark.parametrize("flags,code", [
+    (["--filter-task", "narrow"], 2),
+    (["--filter-relevant", "--filter-task", "  "], 2),
     (["--filter-budget-bytes", "12"], 2),
     (["--filter-keep", "one"], 2),
     (["--filter-relevant", "--filter-budget-bytes", "0"], 2),

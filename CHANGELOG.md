@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added `--filter-task TEXT` to focus relevance checks on a feature while keeping the complete generation goal.
+
 - Added `--filter-skip-over-budget` to avoid relevance requests for files that cannot fit alongside the required source files.
 
 - `patchling-apply --check` and `--local-only` now accept `--smart-match` to replay the local step of `--local-first` without provider access. Declared line positions remain the default.

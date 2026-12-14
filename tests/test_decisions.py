@@ -181,6 +181,34 @@ def test_cli_decision_threshold(monkeypatch, tmp_path):
     assert sorted(d["probability"] for d in report["decisions"]) == [.4, .8]
 
 
+def test_cli_filter_task_controls_decisions_and_cache_only(monkeypatch, tmp_path, fake_tiktoken):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("OPENAI_API_KEY", "dummy")
+    monkeypatch.setattr("patchling.core.shutil.which", lambda name: None)
+    (tmp_path / "road").write_text("crossing")
+    tasks = []
+
+    def respond(req):
+        data = json.loads(req.content)["input"][0]["content"][0]["data"]
+        tasks.append(data["task"])
+        return httpx.Response(200, json=answer(.8))
+
+    intercept(monkeypatch, respond)
+    for goal, query in [("build-v1", "routes"), ("build-v2", "routes"), ("build-v2", "bridges")]:
+        monkeypatch.setattr(sys, "argv", [
+            "patchling", goal, "road", "--openai", "--nobeep", "--filter-relevant",
+            "--filter-api", "decisions", "--filter-task", query, "--filter-cache", "cache",
+        ])
+        with pytest.raises(SystemExit) as exc:
+            main()
+        assert exc.value.code == 0
+        prompt = tmp_path / "prompt.txt"
+        text = prompt.read_text()
+        assert goal in text and "crossing" in text and query not in text
+        prompt.unlink()
+    assert tasks == ["routes", "bridges"]
+
+
 def test_cli_ranks_whole_sources_keeps_pins_and_reuses_raw_cache(monkeypatch, tmp_path, fake_tiktoken):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("OPENAI_API_KEY", "dummy")
