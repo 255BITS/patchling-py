@@ -37,11 +37,30 @@ git apply --check diff.patch
 
 After review, `git apply diff.patch` applies an exact Git-compatible patch. [`patchling-apply`](patchling-apply.md) supports a local check, local application and provider-assisted repair. Avoid calling `patchling "goal" --apply` to apply a reviewed file because it **generates a fresh proposal**.
 
-`--apply` takes precedence if both flags are present and skips writing `diff.patch`. Ordinary unified edits go through the CLI model applier, even if they would match locally. Deletions are local. A failed file or invalid patch returns status `1`. Successful writes to other paths can remain. See [exit status and recovery](patchling-apply.md#exit-status-and-recovery).
+`--apply` takes precedence if both flags are present. By default it skips writing `diff.patch` and sends ordinary edits to the CLI model applier. Deletions are local. A failed file or invalid patch returns status `1`. Successful writes to other paths can remain. See [exit status and recovery](patchling-apply.md#exit-status-and-recovery).
+
+### Keep the proposal during application
+
+```bash
+patchling "Update the menu" src/ --apply --local-first --save-diff ../menu.patch
+```
+
+The CLI saves the generated diff before the first edit or repair. This gives
+you the original proposal even if a later file fails. Review the patch against
+a clean copy of the same starting files. For a local replay, use
+`patchling-apply --local-only ../menu.patch` there. A local replay can fail
+when the original application needed a model.
+
+With `--call`, `--save-diff PATH` chooses the review file in place of
+`diff.patch`. Choose a fresh path in an existing writable directory.
+An existing file or link stops the command before paid requests. If another
+process creates the path during generation, the CLI leaves that file intact
+and stops before editing the project. Store proposals privately because they
+can contain source text.
 
 ## Direct OpenAI
 
-With `--openai`, all model calls use `OPENAI_API_KEY` and `https://api.openai.com/v1/chat/completions`. The CLI ignores Patchling and GPTDIFF key, model and base URL settings for that invocation. Each role defaults to `gpt-6-luna`. Explicit model flags override individual roles. The normal NanoGPT defaults still apply on the next invocation without the flag.
+With `--openai`, requests use `OPENAI_API_KEY` and the direct OpenAI API. Generation, repair and chat relevance use `/v1/chat/completions`. The optional Decisions filter uses `/v1/decisions`. The CLI ignores Patchling and GPTDIFF key, model and base URL settings for that invocation. Each role defaults to `gpt-6-luna`. Explicit model flags override individual chat roles. The normal NanoGPT defaults still apply on the next invocation without the flag.
 
 This example sends the selected text to OpenAI and **writes edits immediately**. Run in a disposable copy. Filtering, generation and application can each incur charges.
 
