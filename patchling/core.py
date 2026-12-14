@@ -34,7 +34,7 @@ import weakref
 import warnings
 
 import httpx
-from openai import AsyncOpenAI, OpenAI
+from openai import APITimeoutError, AsyncOpenAI, OpenAI
 import requests
 from pathspec import GitIgnoreSpec
 from ai_agent_toolbox import Toolbox, XMLParser
@@ -2319,6 +2319,14 @@ def _run_cli(args, report=None):
                 images=encoded_images,
                 _cli_logger=cli_logger,
             )
+    except (APITimeoutError, httpx.TimeoutException, requests.exceptions.Timeout):
+        # Callers can distinguish a lost reply from a rejected request
+        # without parsing diagnostics or exposing a provider exception.
+        if report is not None:
+            report["generation_error"] = "timeout"
+        print("Diff generation failed. No proposal saved or applied. Request timed out. "
+              "Provider usage is unknown.")
+        return 1
     except Exception as exc:
         if isinstance(exc, IncompleteCompletionError) and any(exc.token_usage):
             prompt, completion, total = exc.token_usage

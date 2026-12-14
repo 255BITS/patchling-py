@@ -96,6 +96,7 @@ def test_apply_json_has_one_result_even_with_false_status_in_source(tmp_path, mo
     out, err = capsys.readouterr()
     report = json.loads(out)
     assert report["version"] == 1 and report["ok"] is True
+    assert "generation_error" not in report
     assert report["apply"] == dict(changed=["ok.txt"], unchanged=[], failed=[], rejected_repairs=[],
                                     preflight_failed=False)
     assert report["generation"]["completion_tokens"] == 3
@@ -148,6 +149,55 @@ def test_generation_failure_retains_only_reported_counts(
                                             completion_tokens=expected[1], total_tokens=sum(expected))
     else:
         assert report["generation"] is None
+
+
+@pytest.mark.parametrize("error", ["openai", "compatible", "requests", "httpx", "lookalike"])
+def test_only_transport_timeouts_mark_a_missing_generation(
+    tmp_path, monkeypatch, capsys, error,
+):
+    monkeypatch.chdir(tmp_path)
+    path = tmp_path / "one.txt"
+    path.write_text("old\n")
+    monkeypatch.setenv("OPENAI_API_KEY", "dummy")
+    monkeypatch.setenv("NANOGPT_API_KEY", "dummy")
+    monkeypatch.setattr(sys, "argv", [
+        "patchling", "edit", "one.txt", "--apply", "--apply-json", "--filter-relevant",
+        "--nowarn", "--nobeep", "--save-diff", "saved.patch",
+    ] + (["--openai"] if error == "openai" else []))
+
+    def classify(files, _task, **_kwargs):
+        return FilterRelevantResult(files, [
+            RelevanceDecision("one.txt", "yes", tokens=8, prompt_tokens=8),
+        ], "classifier")
+
+    calls = []
+
+    def create(**kwargs):
+        calls.append(kwargs["model"])
+        if error == "lookalike":
+            raise RuntimeError("Request timed out.")
+        if error == "requests":
+            raise core.requests.exceptions.ReadTimeout("private transport context")
+        if error == "httpx":
+            raise core.httpx.ReadTimeout("private transport context")
+        raise core.APITimeoutError(core.httpx.Request("POST", "https://example.org/private"))
+
+    monkeypatch.setattr("patchling.relevance.filter_relevant", classify)
+    client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    monkeypatch.setattr(core, "OpenAI", lambda **kwargs: client)
+    assert core.main() == 1
+    out, err = capsys.readouterr()
+    report = json.loads(out)
+    assert len(calls) == 1 and report["ok"] is False
+    assert report["filter"]["prompt_tokens"] == 8
+    assert report["generation"] is report["repair"] is report["apply"] is None
+    assert "private" not in out + err
+    assert path.read_text() == "old\n" and not (tmp_path / "saved.patch").exists()
+    if error == "lookalike":
+        assert "generation_error" not in report
+    else:
+        assert report["generation_error"] == "timeout"
+        assert "usage is unknown" in err
 
 
 def test_apply_json_reports_filter_excluding_cache_and_skips(tmp_path, monkeypatch, capsys):

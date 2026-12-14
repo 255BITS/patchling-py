@@ -162,6 +162,12 @@ contain source text.
   retains any reported token counts. In that case `ok` is false, `apply` is
   null and the CLI discards the partial proposal. Include these counts when
   adding up the cost of retries.
+* A transport timeout during diff generation adds `"generation_error": "timeout"`.
+  The CLI exits with failure, leaves `generation`, `repair` and `apply` null,
+  and preserves any earlier filter counts. The provider may have processed
+  the request. Budget for that possibility before retrying. The field is
+  absent for other failures and on success. A model reply containing the
+  words “request timed out” cannot set it.
 * `repair` counts model `requests`, `replies` and replies `with_usage`. Each
   repair window can incur a separate request. A rejected rewrite or truncated
   reply can still add tokens. When all edits applied locally, `requests` is
