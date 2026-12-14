@@ -1124,11 +1124,12 @@ def _try_local_apply(path, original, patch):
     return None
 
 
-def _try_cli_match(path, original, patch):
+def _try_cli_match(path, original, patch, *, anchored_context=False):
     """The complete model-free part of --local-first, also used to replay a saved proposal."""
     operation = _try_local_apply(path, original, patch)
     if operation is None and original:
-        matched = _apply_unified(original, patch, exact_positions=False, edge_context=True)
+        matched = _apply_unified(original, patch, exact_positions=False, edge_context=True,
+                                 anchored_context=anchored_context)
         if matched is not None:
             return "edge context", matched
     return operation
@@ -1226,6 +1227,12 @@ def _add_local_first_option(parser):
                              'can send file contents to a repair model.')
 
 
+def _add_anchored_context_option(parser):
+    parser.add_argument('--anchored-context', action='store_true',
+                        help='Allow one stale outer context line around an insertion or replacement '
+                             'when unique exact lines on both sides locate it. Requires local matching.')
+
+
 def _cli_provider(args, *, repair=False):
     """Bind the credential to its endpoint. Never substitute keys across providers."""
     if getattr(args, "openai", False):
@@ -1257,6 +1264,7 @@ def parse_arguments():
     _add_openai_option(parser)
     parser.add_argument('--apply', action='store_true', help='Generate a diff and apply it to disk. Takes precedence over --call.')
     _add_local_first_option(parser)
+    _add_anchored_context_option(parser)
     parser.add_argument('--prepend', type=str, default=None, help='Prepend instructions from text, a local file, or an HTTP(S) URL')
 
     parser.add_argument('--nobeep', action='store_false', dest='beep', default=True, help='Disable completion notification beep')
@@ -1357,6 +1365,8 @@ def parse_arguments():
         parser.error("Enter a nonempty goal.")
     if args.local_first and not args.apply:
         parser.error("--local-first requires --apply.")
+    if args.anchored_context and not args.local_first:
+        parser.error("--anchored-context requires --local-first.")
     if args.apply_json and not args.apply:
         parser.error("--apply-json requires --apply.")
     if args.save_diff is not None:
@@ -1776,7 +1786,8 @@ def smart_apply_patch(project_dir, diff_text, user_prompt, args, original_files=
                     # A mismatch elsewhere must not turn this local match into
                     # a model rewrite. Keep the same stale-file checks for both.
                     if local_first:
-                        operation = _try_cli_match(file_path, updated_content, file_diff)
+                        operation = _try_cli_match(file_path, updated_content, file_diff,
+                                                   anchored_context=getattr(args, "anchored_context", False))
                     else:
                         operation = _check_file_operation(updated_content, file_diff)
                     if operation is not None:

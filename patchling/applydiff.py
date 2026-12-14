@@ -1055,7 +1055,59 @@ def _unique_edge_position(lines, ops, cursor):
     return start
 
 
-def _apply_unified(original_content, patch, *, exact_positions, edge_context=False):
+def _anchored_context_position(lines, ops, cursor):
+    """Reconcile one stale context row around a single well-anchored edit.
+
+    This opt-in fallback uses line identity, never a similarity score or
+    line-number hint. Each side must independently identify the same span.
+    """
+    if not ops or any(marker for _, _, marker in ops):
+        return None
+    changes = [i for i, (kind, _, _) in enumerate(ops) if kind != "context"]
+    if not changes:
+        return None
+    first, end = changes[0], changes[-1] + 1
+    if first < 3 or len(ops) - end < 3 or end - first != len(changes):
+        return None
+    edit = ops[first:end]
+    removed = [s for kind, s, _ in edit if kind == "del"]
+    if (not any(kind == "add" and text.strip() for kind, text, _ in edit)
+            or any(kind != "del" for kind, _, _ in edit[:len(removed)])):
+        return None
+    block = [text for kind, text, _ in ops if kind != "add"]
+    right = first + len(removed)
+    # Index only substantial rows requested by the hunk. A duplicate
+    # anywhere in the file disqualifies that line as an anchor.
+    wanted = {s for s in block if len(s.strip()) >= 16}
+    positions = {}
+    for i, text in enumerate(lines):
+        if text in wanted:
+            positions[text] = i if text not in positions else None
+    if removed and not any(positions.get(s) is not None for s in removed):
+        return None
+
+    matches = []
+    for skip in (0, 1, len(block) - 2, len(block) - 1):
+        anchors = [j for j, s in enumerate(block) if j != skip and positions.get(s) is not None]
+        if (len(anchors) < 3 or anchors[0] >= first or anchors[-1] < right
+                or len({block[j] for j in anchors}) < 3):
+            continue
+        start = positions[block[anchors[0]]] - anchors[0]
+        if not cursor <= start <= len(lines) - len(block):
+            continue
+        if [j for j, s in enumerate(block) if s != lines[start + j]] == [skip]:
+            matches.append((start, skip))
+    if len(matches) != 1:
+        return None
+    start, skip = matches[0]
+    # No edits are synthesized. Replace only the mismatched context row
+    # in the parsed hunk. The applier checks it again against the source.
+    index = skip if skip < first else skip - len(block)
+    ops[index][1] = lines[start + skip]
+    return start
+
+
+def _apply_unified(original_content, patch, *, exact_positions, edge_context=False, anchored_context=False):
     # The disk applier requires the declared position and reads '+' literally.
     # In-memory smartapply can relocate a hunk and defers ambiguous doubled '+'.
     parsed = _parse_hunks_detailed(patch, strict_headers=True, literal_plus=exact_positions)
@@ -1113,6 +1165,8 @@ def _apply_unified(original_content, patch, *, exact_positions, edge_context=Fal
             pos = hint
         elif edge_context:
             pos = _unique_edge_position(lines, ops, cursor)
+            if pos is None and anchored_context:
+                pos = _anchored_context_position(lines, ops, cursor)
         else:
             block = [text for kind, text, _nl in ops if kind != "add"]
             pos = _find_block(lines, block, cursor, hint)

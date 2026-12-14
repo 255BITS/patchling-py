@@ -98,6 +98,7 @@ Use `--call` to review edits to files with multiple hard links. Before applying,
 | `--generation-timeout SECONDS` | Positive provider timeout per generation attempt. Omit for the client default. Filtering and repair keep their own timeouts |
 | `--apply-reasoning-effort VALUE` | Effort for the model used with `--apply` |
 | `--local-first` | With `--apply`, try local matching on each section before paying for repair. Generation still calls the selected provider |
+| `--anchored-context` | With `--local-first`, try an extra match using unique lines on both sides of an insertion or replacement. Off by default |
 | `--apply-json` | With `--apply`, write one JSON result to standard output and send diagnostics to standard error |
 | `--applymodel ID` | CLI apply model, overriding `PATCHLING_SMARTAPPLY_MODEL`. Independent of `--model` |
 | `--temperature NUMBER` | Generation temperature, default `1.0` |
@@ -120,6 +121,22 @@ non-padding characters that occurs exactly once in the source. This still
 requires the exact interior, the opposite edge and all the other context.
 The source text wins for that line. Unresolved sections still
 go to the repair model. This also applies to `patchling-apply --local-first`.
+
+With `--anchored-context` a final local fallback can preserve one stale
+context row among the first or last two lines of a hunk, even when the
+text differs substantially. It requires a single contiguous insertion
+or replacement with at least three context rows on each side. All other
+rows, including both neighbors and every deletion, must match literally.
+At least three distinct matching lines of 16 or more characters after
+trimming must be unique in the file. Each side needs one of these anchors.
+A replacement also needs one in the removed text. This fallback skips
+explicit end-of-file markers and never changes the stale line.
+
+This adds a matching strategy after the existing ones. It does not impose
+these restrictions on earlier matches. A unique location alone cannot
+establish whether an edit still makes sense. Review the diff and run tests,
+especially if the surrounding control flow has changed. For offline replay,
+pass the [same flag to `patchling-apply`](patchling-apply.md#replay-a-local-first-proposal).
 
 ### Inspect partial writes from a script
 
