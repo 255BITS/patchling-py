@@ -1124,6 +1124,16 @@ def _try_local_apply(path, original, patch):
     return None
 
 
+def _try_cli_match(path, original, patch):
+    """The complete model-free part of --local-first, also used to replay a saved proposal."""
+    operation = _try_local_apply(path, original, patch)
+    if operation is None and original:
+        matched = _apply_unified(original, patch, exact_positions=False, edge_context=True)
+        if matched is not None:
+            return "edge context", matched
+    return operation
+
+
 def _record_applied_file(result, path, status, content):
     if status == "deleted":
         result.pop(path, None)
@@ -1757,12 +1767,7 @@ def smart_apply_patch(project_dir, diff_text, user_prompt, args, original_files=
                     # A mismatch elsewhere must not turn this local match into
                     # a model rewrite. Keep the same stale-file checks for both.
                     if local_first:
-                        operation = _try_local_apply(file_path, updated_content, file_diff)
-                        if operation is None and updated_content:
-                            matched = _apply_unified(updated_content, file_diff,
-                                                     exact_positions=False, edge_context=True)
-                            if matched is not None:
-                                operation = "edge context", matched
+                        operation = _try_cli_match(file_path, updated_content, file_diff)
                     else:
                         operation = _check_file_operation(updated_content, file_diff)
                     if operation is not None:

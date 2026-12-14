@@ -325,7 +325,7 @@ class LocalMatchError(PatchError):
     """An ordinary unified hunk missed the local matcher and may be repairable."""
 
 
-def _apply_local(project_dir, diff_text, *, check=False) -> bool:
+def _apply_local(project_dir, diff_text, *, check=False, matcher=None) -> bool:
     """Return whether this changes files. Raise on refusal, including in check mode."""
     groups = _patch_groups(diff_text)
     if not groups:
@@ -337,6 +337,7 @@ def _apply_local(project_dir, diff_text, *, check=False) -> bool:
     # Validate all paths and hunks before writing. A model fallback must see
     # the original project and must never run after a partial write failure.
     writes = []
+    originals = {}
     for path, sections in groups:
         target = targets[path]
         try:
@@ -344,7 +345,15 @@ def _apply_local(project_dir, diff_text, *, check=False) -> bool:
         except UnicodeDecodeError as exc:
             raise PatchError(f"Expected UTF-8 text in {path}") from exc
         updated = original
+        if matcher is not None:
+            originals[path] = original
         for patch in sections:
+            if matcher is not None:
+                match = matcher(path, updated, patch)
+                if match is None:
+                    raise LocalMatchError(f"{path}: no local smart match.")
+                _, updated = match
+                continue
             try:
                 operation = _check_file_operation(updated, patch, exact_positions=True)
             except PatchError as exc:
@@ -358,6 +367,15 @@ def _apply_local(project_dir, diff_text, *, check=False) -> bool:
         if updated != original:
             writes.append((target, None if updated is None else updated.encode("utf-8")))
 
+    # Smart matching may spend time searching later files. Refuse a stale
+    # match before the first write, including a new-file collision.
+    if originals:
+        _disk_targets(project_dir, originals)
+        for path, original in originals.items():
+            target = targets[path]
+            current = target.read_bytes() if target.exists() else None
+            if current != (original.encode("utf-8") if original is not None else None):
+                raise PatchError(f"{path}: file changed during local matching")
     if check:
         return bool(writes)
     for target, updated in writes:

@@ -17,6 +17,7 @@ from patchling._diagnostics import cli_diagnostics
 from patchling.applydiff import LocalMatchError, _apply_local
 from patchling.core import (
     _add_local_first_option, _add_openai_option, _effort, _OPENAI_MODEL, smart_apply_patch, color_code_diff,
+    _try_cli_match, SmartApplyError,
 )
 
 def parse_arguments():
@@ -66,8 +67,13 @@ def parse_arguments():
     _add_local_first_option(mode)
     mode.add_argument('--check', action='store_true', help='Check the local match without writing or calling a model.')
     mode.add_argument('--local-only', action='store_true', help='Apply locally. Stop on a mismatch without calling a model.')
+    parser.add_argument('--smart-match', action='store_true',
+                        help='Use the local matcher from --local-first with --check or --local-only. '
+                             'Can adapt names and relocate edits. Never requests a repair.')
     mode.add_argument('--dumb', action='store_true', help='Try local application first. An unmatched hunk can trigger model calls.')
     args = parser.parse_args()
+    if args.smart_match and not (args.check or args.local_only):
+        parser.error("--smart-match requires --check or --local-only.")
     if not args.project_dir.strip():
         parser.error("Empty --project-dir. Use '.' for the current directory.")
     if args.applymodel is not None and not args.applymodel.strip():
@@ -106,13 +112,14 @@ def main():
     if args.check or args.local_only or args.dumb:
         try:
             with cli_diagnostics(args.verbose):
-                changed = _apply_local(project_dir, diff_text, check=args.check)
+                changed = _apply_local(project_dir, diff_text, check=args.check,
+                                       matcher=_try_cli_match if args.smart_match else None)
         except LocalMatchError as exc:
             if not args.dumb:
                 print(f"Local check failed. {exc} No files written.")
                 return 1
             print(f"{exc} Trying smart apply, which may call a model.")
-        except ValueError as exc:
+        except (ValueError, SmartApplyError) as exc:
             print(f"Patch refused. {exc} No files written.")
             return 1
         except OSError as exc:

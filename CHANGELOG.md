@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `patchling-apply --check` and `--local-only` now accept `--smart-match` to replay the local step of `--local-first` without provider access. Declared line positions remain the default.
+
 - Added `--filter-no-score-kept` and Python `keep_paths` to skip relevance requests for required source files. File exclusions and generation limits still apply.
 
 - Use `--save-diff PATH` to retain the original proposal before `--apply` or to select a review file for `--call`. The CLI only creates new files.
