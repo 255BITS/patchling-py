@@ -11,6 +11,7 @@ import pytest
 
 import patchling.core as core
 import patchling.gptpatch as apply_cli
+from patchling.relevance import FilterRelevantResult, RelevanceDecision
 
 
 def change(path, old="old", new="updated"):
@@ -35,7 +36,9 @@ def offline_provider(monkeypatch):
     def unexpected(*args, **kwargs):
         pytest.fail("a CLI regression test attempted an unmocked model call")
 
+    apply_model = core.call_llm_for_apply_with_think_tool_available
     monkeypatch.setattr(core, "call_llm_for_apply_with_think_tool_available", unexpected)
+    return apply_model
 
 
 def test_cli_stops_new_repairs_after_account_rejection(monkeypatch, tmp_path):
@@ -97,9 +100,78 @@ def test_apply_json_has_one_result_even_with_false_status_in_source(tmp_path, mo
                                     preflight_failed=False)
     assert report["generation"]["completion_tokens"] == 3
     assert report["generation"]["total_tokens"] == 5
+    assert report["filter"] is None
+    assert report["repair"] == dict(model=None, requests=0, replies=0, with_usage=0,
+                                    prompt_tokens=0, completion_tokens=0, total_tokens=0)
     assert new not in out and new in err
     assert (tmp_path / "saved.patch").read_text() == diff
     assert (tmp_path / "ok.txt").read_text() == new + "\n"
+
+
+def test_apply_json_reports_filter_excluding_cache_and_skips(tmp_path, monkeypatch, capsys):
+    for name in ("a.txt", "b.txt", "c.txt"):
+        (tmp_path / name).write_text("old\n")
+
+    def classify(files, _task, **_kwargs):
+        return FilterRelevantResult({"a.txt": files["a.txt"], "b.txt": files["b.txt"]}, [
+            RelevanceDecision("a.txt", "yes", tokens=101, prompt_tokens=101, cached=True),
+            RelevanceDecision("b.txt", "yes", tokens=8, prompt_tokens=8, probability=.92),
+            RelevanceDecision("c.txt", "no", skipped_reason="ignored"),
+        ], "classifier")
+
+    monkeypatch.setattr("patchling.relevance.filter_relevant", classify)
+    flags = ["--apply-json", "--filter-relevant", "--local-first"]
+    assert invoke(monkeypatch, tmp_path, "generate", change("a.txt"), flags) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["filter"] == dict(model="classifier", examined=3, selected=2, cached=1,
+                                    failed_open=0, prompt_tokens=8, completion_tokens=0, total_tokens=8)
+    assert report["generation"]["total_tokens"] == 5
+    assert report["repair"]["requests"] == 0
+
+
+def test_apply_json_tracks_parallel_repair_failures_and_partial_usage(
+    tmp_path, monkeypatch, capsys, offline_provider,
+):
+    files = ("ok.txt", "missing.txt", "bad.txt", "short.txt", "offline.txt")
+    for name in files:
+        (tmp_path / name).write_text("old\n")
+
+    def create(*, model, messages, **_kwargs):
+        assert model == "patch-model"
+        request = messages[-1]["content"]
+        if "offline.txt" in request:
+            raise RuntimeError("private transport error")
+        text = "unrelated reply" if "bad.txt" in request else "updated"
+        reply = core._completion.completion(text, None, "stop")
+        if "ok.txt" in request:
+            reply.usage = SimpleNamespace(prompt_tokens=20, completion_tokens=3, total_tokens=23)
+        if "bad.txt" in request:
+            reply.x_nanogpt_pricing = {"inputTokens": "8", "outputTokens": 1}
+        if "short.txt" in request:
+            reply.usage = {"input_tokens": 10, "output_tokens": 2}
+            reply.choices[0].finish_reason = "length"
+        return reply
+
+    monkeypatch.setattr(core, "call_llm_for_apply_with_think_tool_available", offline_provider)
+    client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    monkeypatch.setattr(core, "OpenAI", lambda **kwargs: client)
+    patch = "".join(change(name) for name in files)
+    flags = ["--apply-json", "--applymodel", "patch-model"]
+    assert invoke(monkeypatch, tmp_path, "generate", patch, flags) == 1
+    out = capsys.readouterr().out
+    report = json.loads(out)
+    assert report["apply"]["changed"] == ["missing.txt", "ok.txt"]
+    assert report["apply"]["failed"] == ["bad.txt", "offline.txt", "short.txt"]
+    assert report["repair"] == dict(model="patch-model", requests=5, replies=4, with_usage=3,
+                                    prompt_tokens=38, completion_tokens=6, total_tokens=44)
+    assert "private transport error" not in out and "unrelated reply" not in out
+
+
+def test_untrusted_usage_never_becomes_report_text():
+    counts = core._completion.token_counts
+    assert counts({"prompt_tokens": "sensitive", "completion_tokens": True, "total_tokens": -4}) == (0, 0, 0)
+    assert counts({"input_tokens": "10", "output_tokens": "5"}) == (10, 5, 15)
+    assert counts(None, pricing={"cacheCreationInputTokens": "16", "outputTokens": 9}) == (16, 9, 25)
 
 
 def test_apply_json_identifies_only_rejected_model_rewrites(tmp_path, monkeypatch, capsys):
@@ -137,6 +209,7 @@ def test_apply_json_reports_missing_stage(tmp_path, monkeypatch, capsys, before)
     assert invoke(monkeypatch, tmp_path, "generate", "", flags) == 1
     report = json.loads(capsys.readouterr().out)
     assert not report["ok"] and report["apply"] is None
+    assert report["repair"] is None
     assert (report["generation"] is None) == before
 
 
