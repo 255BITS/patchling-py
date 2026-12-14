@@ -1,5 +1,6 @@
 """Run the documented Python examples with no external providers or project writes."""
 
+from contextlib import nullcontext
 from pathlib import Path
 import re
 import runpy
@@ -44,7 +45,13 @@ def test_python_snippets(page, monkeypatch):
             return {"choices": [{"message": {"content": text}}]}
         return runpy.run_path(str(SAMPLES))["recorded_completion"](**request)
 
+    def predicate(**request):
+        path = request["input"][0]["content"][0]["data"]["path"]
+        score = 0.95 if path == "color.txt" else 0.01
+        return {"answers": [{"type": "predicate", "name": "relevant", "probability": score}]}
+
     monkeypatch.setenv("OPENAI_API_KEY", "fake-openai")
+    monkeypatch.setattr("patchling._decisions.transport", lambda key: nullcontext(predicate))
     monkeypatch.setattr(core, "call_llm", complete)
     monkeypatch.setattr("builtins.input", lambda _: "y")
     snippets = PYTHON_FENCE.findall((ROOT / page).read_text(encoding="utf-8"))
@@ -52,6 +59,9 @@ def test_python_snippets(page, monkeypatch):
     namespace = {}
     for snippet in snippets:
         exec(compile(snippet, page, "exec"), namespace)
+    if page == "docs/api.md":
+        assert list(namespace["result"].files) == ["color.txt"]
+        assert not namespace["result"].errors
 
 
 @pytest.mark.parametrize("live", [False, True])

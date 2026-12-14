@@ -102,6 +102,8 @@ patchling "Add logging to the request handlers" src/ --filter-relevant \
 | Option | Behavior |
 | --- | --- |
 | `--filter-model ID` | Overrides `PATCHLING_FILTER_MODEL` |
+| `--filter-api chat\|decisions` | Defaults to chat. Decisions requires `--openai` and uses GPT-6 Luna. |
+| `--filter-threshold P` | Decisions keeps scores at or above P. Default 0.10, range 0 through 1. |
 | `--filter-reasoning-effort VALUE` | Override the filter's default reasoning effort |
 | `--filter-concurrency N` | Maximum simultaneous checks, default 8 |
 | `--filter-cache PATH` | Persist decisions to a JSON cache |
@@ -121,7 +123,17 @@ If the filter keeps zero files, the CLI says so and generation can still use the
 
 An HTTP 401, 402 or 403 stops new checks. Requests already sent can still be billed. Check the key, model access or balance before retrying. If the account is rejected or every answer is uncertain, `--call` and `--apply` stop before generation and return `1`. Review the decision report or try a different task. Version 0.9.6 can proceed to generation in these situations.
 
-Prompt version 4 uses 1,024 output tokens per check. The default effort is `none` for the exact IDs `tencent/hy4-flash`, `xiaomi/mimo-v2.6-flash` and `xiaomi/mimo-v2.6-pro`, and `low` for other IDs. For request details and cache behavior, see [filter_relevant](api.md#filter_relevant).
+Chat prompt version 4 uses 1,024 output tokens per check. The default effort is `none` for the exact IDs `tencent/hy4-flash`, `xiaomi/mimo-v2.6-flash` and `xiaomi/mimo-v2.6-pro`, and `low` for other IDs. For request details and cache behavior, see [filter_relevant](api.md#filter_relevant).
+
+### Scored relevance with OpenAI Decisions
+
+```bash
+patchling --openai --filter-relevant --filter-api decisions \
+  --filter-threshold 0.1 --filter-cache ../relevance-cache.json \
+  --filter-decisions ../decisions.json "Fix the invoice total" src/ tests/
+```
+
+This preview sends eligible source files to the [OpenAI Decisions API](https://developers.openai.com/api/docs/guides/decisions) using `OPENAI_API_KEY`. It can incur charges. Each valid predicate has a `probability` in the JSON report. Lower thresholds keep more context. Inspect the dropped paths before choosing a higher threshold. Repeating the same check with a different threshold reuses cached probabilities. Refusals, malformed answers and exhausted requests keep the file without caching the failure. Omit `--filter-reasoning-effort` for Decisions. Generation and repair keep their own model and effort settings.
 
 ## Environment variables
 

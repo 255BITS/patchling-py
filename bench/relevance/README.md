@@ -86,3 +86,23 @@ python bench/relevance/run.py --repo "$flask_dir" \
 ```
 
 The offline report's context sizes use the benchmark's characters-per-token estimate. The measured prompt counts are in `diff_prompt_probes` in the archived result.
+
+## Compare OpenAI file selection
+
+`compare_openai.py` compares GPT-6 Luna with chat effort `none` against the Decisions predicate using the same [public, hand-labeled examples](https://github.com/255BITS/patchling-examples/tree/6a9cbf220f95927d89703f415fa96236bd2eed78/relevance). Use a clean checkout of that commit. The live command uses `OPENAI_API_KEY`, sends all listed examples to OpenAI and incurs charges. Neither labels nor notes go to the model. No diffs are generated.
+
+```bash
+python bench/relevance/compare_openai.py --live ../patchling-examples --output ../observations.jsonl
+python bench/relevance/compare_openai.py --replay ../observations.jsonl --threshold 0.3
+python bench/relevance/compare_openai.py --replay ../observations.jsonl --project pantry
+```
+
+One run on 2026-12-14 with four concurrent checks per task yielded these results. The corpus contained 13 tasks and 245 file judgments covering 156,559 bytes of source. Each task used a single attempt per file with no cache hits or failed requests.
+
+| Method | Required files kept | Extra files | Tasks with full recall | Source bytes kept | Filter input / output tokens | Elapsed |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Chat | 29/31 | 8 | 11/13 | 33,313 | 82,938 / 5,039 | 67.3 s |
+| Decisions ≥ 0.30 | 30/31 | 15 | 12/13 | 41,480 | 113,786 / 0 | 14.9 s |
+| Decisions ≥ 0.10 | 31/31 | 22 | 13/13 | 46,546 | same | same |
+
+The 0.10 threshold was selected after inspecting this sample. Both Decisions rows use the same responses. At 0.30, the filter missed `ink/commands/add.py` for `reject-empty`. The lower cutoff recovered that dependency and sent more source downstream. The sample is small, and these are selection metrics only. Timing varies with network and provider load. Include the cost and success rate of the subsequent generation when choosing a setting.

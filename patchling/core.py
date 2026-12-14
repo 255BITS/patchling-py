@@ -1282,6 +1282,12 @@ def parse_arguments():
         '--filter-model', type=str, default=None,
         help=f'Model for --filter-relevant (default: $PATCHLING_FILTER_MODEL or {DEFAULT_FILTER_MODEL}).')
     parser.add_argument(
+        '--filter-api', choices=('chat', 'decisions'),
+        help='Relevance API. Default: chat. Use decisions with --openai for GPT-6 Luna predicates.')
+    parser.add_argument(
+        '--filter-threshold', type=float,
+        help='Keep files at or above this probability with --filter-api decisions (0 to 1).')
+    parser.add_argument(
         '--filter-concurrency', type=int,
         help='Maximum number of relevance checks to run at once (default: 8).')
     parser.add_argument(
@@ -1346,6 +1352,17 @@ def parse_arguments():
         args.applymodel = args.applymodel or _OPENAI_MODEL
         if args.filter_relevant:
             args.filter_model = args.filter_model or _OPENAI_MODEL
+    if args.filter_api == "decisions":
+        if not args.openai:
+            parser.error("--filter-api decisions requires --openai.")
+        if args.filter_model != _OPENAI_MODEL:
+            parser.error(f"--filter-api decisions requires --filter-model {_OPENAI_MODEL}.")
+        if args.filter_reasoning_effort is not None:
+            parser.error("--filter-reasoning-effort is incompatible with --filter-api decisions.")
+        if args.filter_threshold is not None and not 0 <= args.filter_threshold <= 1:
+            parser.error("--filter-threshold must be between 0 and 1.")
+    elif args.filter_threshold is not None:
+        parser.error("--filter-threshold requires --filter-api decisions.")
     args.filter_oversize = args.filter_oversize or "truncate"
     args.filter_binary = args.filter_binary or "exclude"
     if args.filter_concurrency <= 0:
@@ -1779,6 +1796,10 @@ def _apply_relevance_filter(project_files, task, args, *, previous_report=None):
     )
     if getattr(args, "openai", False):
         options["api_key"], options["base_url"] = _cli_provider(args)
+    if getattr(args, "filter_api", None):
+        options["api"] = args.filter_api
+    if getattr(args, "filter_threshold", None) is not None:
+        options["threshold"] = args.filter_threshold
     extra_patterns = list(getattr(args, "filter_skip_pattern", None) or [])
     if getattr(args, "filter_no_skip_generated", False):
         options["skip_patterns"] = extra_patterns

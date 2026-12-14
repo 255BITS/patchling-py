@@ -202,13 +202,14 @@ Each retry uses the original goal, latest failure and current files. `SmartApply
 
 `filter_relevant(files, task, model=None, concurrency=8, cache=None, *, ...) -> FilterRelevantResult`
 
-Each eligible path and its text or preview go to a model with the task. The provider uses the same `api_key` and `base_url` settings as generation, with a separate `PATCHLING_FILTER_MODEL`. An uncached model check requires a nonblank key, even with an injected transport. Pass a dummy `api_key` with your offline test client.
+Each eligible path and its text or preview go to a model with the task. The default chat provider uses the same `api_key` and `base_url` settings as generation, with a separate `PATCHLING_FILTER_MODEL`. An uncached model check requires a nonblank key, even with an injected transport. Pass a dummy `api_key` with your offline test client.
 
 | Keyword | Default and behavior |
 | --- | --- |
 | `max_bytes` / `max_tokens` | 200,000 bytes and 12,000 estimated input tokens per file. `None` disables the respective limit |
 | `on_oversize` / `on_binary` | `"truncate"` and `"exclude"`. `"include"` or `"exclude"` bypasses inference. `"truncate"` sends a prefix or a redacted binary preview |
-| `max_output_tokens` | 1,024 per check |
+| `api` / `threshold` | `"chat"` by default. Set `api="decisions"` to keep scores at or above `threshold` (default 0.10). |
+| `max_output_tokens` | 1,024 per chat check |
 | `reasoning_effort` | `"none"` for `tencent/hy4-flash`, `xiaomi/mimo-v2.6-flash` and `xiaomi/mimo-v2.6-pro`, `"low"` for other IDs. Pass a string to override, or `None` to omit |
 | `skip_patterns` | `DEFAULT_SKIP_PATTERNS` covers lockfiles, build outputs and minified files. Pass `()` to disable or supply replacement globs |
 | `max_attempts` / `retry_backoff` | 3 attempts, exponential backoff starting at 0.5 seconds for transient errors |
@@ -217,7 +218,24 @@ Each eligible path and its text or preview go to a model with the task. The prov
 
 `result.files` keeps selected files in input order. A retained truncated file contributes its original text to the next stage. Apply the final patch to your complete original map to preserve other files. `result.decisions` records `path`, `decision`, `reason`, `raw`, `tokens`, `cached`, `skipped_reason`, `error` and `failed_open`. Inspect `result.failed_open` to identify files included because a check failed.
 
-### Shared contract (prompt v4)
+### OpenAI Decisions
+
+```python
+from patchling import filter_relevant
+
+files = {"color.txt": "red\n", "shape.txt": "circle\n"}
+goal = "Change the color from red to blue"
+result = filter_relevant(files, goal, api="decisions", threshold=0.1, cache="scores.json")
+print(list(result.files))
+for d in result.decisions:
+    print(d.path, d.probability, d.decision)
+```
+
+Both sync and async filters accept `api="decisions"`. This sends one `relevant` predicate per eligible file to `https://api.openai.com/v1/decisions` using GPT-6 Luna. Provide an OpenAI `api_key` or set `OPENAI_API_KEY`. A different model or endpoint, an explicit reasoning effort, or a custom output limit raises `ValueError`. The default timeout is 60 seconds per attempt. A custom `call_llm` receives the Decisions request body as keyword arguments plus any explicit timeout and returns a decoded response dictionary.
+
+Each valid score is cached separately from chat. A new threshold in [0, 1] reuses the score. Lower values favor recall. An invalid probability, a refusal or a failed request keeps the file uncached. A score estimates relevance and can miss dependencies. Inspect it on examples from your project.
+
+### Chat contract (prompt v4)
 
 `result.rejected_status` records HTTP 401, 402 or 403. These responses stop new checks in the current batch. Requests already in flight can finish. The result marks unchecked paths as uncertain and leaves them uncached, so you can retry after correcting the account issue.
 
