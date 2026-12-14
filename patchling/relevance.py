@@ -45,6 +45,7 @@ from dataclasses import asdict, dataclass, field
 from functools import partial
 from typing import Awaitable, Callable, Optional
 
+from . import _decisions
 from ._completion import IncompleteCompletionError, check_finish_reason
 from .env import DEFAULT_MODEL
 from .prompts import model_user_prompt
@@ -161,10 +162,13 @@ class RelevanceDecision:
     error: Optional[str] = None
     failed_open: bool = False
     cache_key: Optional[str] = None
+    probability: Optional[float] = None
 
     def to_dict(self) -> dict:
         data = asdict(self)
         data.pop("cache_key", None)
+        if data.get("probability") is None:
+            data.pop("probability", None)
         return data
 
 
@@ -1028,6 +1032,7 @@ def _decision_from_record(path: str, record: dict, cached: bool) -> RelevanceDec
         error=record.get("error"),
         failed_open=bool(record.get("failed_open")),
         cache_key=record.get("cache_key"),
+        probability=record.get("probability"),
     )
 
 
@@ -1128,6 +1133,8 @@ def filter_relevant(
     *,
     api_key: Optional[str] = None,
     base_url: Optional[str] = None,
+    api: str = "chat",
+    threshold: Optional[float] = None,
     max_bytes: Optional[int] = DEFAULT_MAX_BYTES,
     max_tokens: Optional[int] = DEFAULT_MAX_TOKENS,
     on_oversize: str = "truncate",
@@ -1143,6 +1150,11 @@ def filter_relevant(
     **kwargs,
 ):
     """Ask a cheap model which files are relevant to ``task``.
+
+    Set ``api="decisions"`` for a direct OpenAI relevance predicate on GPT-6
+    Luna. It takes an explicit key or OPENAI_API_KEY, never a NanoGPT key.
+    Keep files with probability >= threshold. Refusals and invalid answers
+    are included and never cached. Chat remains the default.
 
     ``timeout`` is the provider request timeout in seconds for each attempt.
     ``reasoning_effort`` defaults to ``"none"`` for Hy4 Flash and MiMo 2.6 Flash and Pro,
@@ -1200,12 +1212,16 @@ def filter_relevant(
     batch = _prepare_filter(
         files, task, model, concurrency, cache, api_key, base_url, max_bytes, max_tokens,
         on_oversize, on_binary, max_output_tokens, skip_patterns, max_attempts, retry_backoff, timeout,
-        reasoning_effort=reasoning_effort, call_llm=call_llm,
+        reasoning_effort=reasoning_effort, call_llm=call_llm, api=api, threshold=threshold,
     )
-    if call_llm is None:
+    if api == "decisions" and call_llm is None:
+        transport = _decisions.transport(batch.api_key)
+    elif call_llm is None:
         from .core import call_llm as default_call_llm
         # The relevance query owns the entire retry budget.
-        call_llm = partial(_call_compatible, default_call_llm, max_retries=0)
+        transport = nullcontext(partial(_call_compatible, default_call_llm, max_retries=0))
+    else:
+        transport = nullcontext(call_llm)
     if sleep is None:
         sleep = time.sleep
 
@@ -1214,7 +1230,7 @@ def filter_relevant(
             if batch.rejected_status:
                 return batch.unchecked(query)
             try:
-                response = _call_compatible(call_llm, **query.request)
+                response = _call_compatible(complete, **query.request)
                 return query.decisions(response)
             except Exception as exc:
                 if batch.rejected(exc) or not query.retry(exc):
@@ -1224,7 +1240,7 @@ def filter_relevant(
 
     try:
         if batch.queries:
-            with ThreadPoolExecutor(max_workers=batch.workers) as pool:
+            with transport as complete, ThreadPoolExecutor(max_workers=batch.workers) as pool:
                 for decisions in pool.map(run, batch.queries):
                     batch.record(decisions)
     finally:
@@ -1241,6 +1257,8 @@ async def afilter_relevant(
     *,
     api_key: Optional[str] = None,
     base_url: Optional[str] = None,
+    api: str = "chat",
+    threshold: Optional[float] = None,
     max_bytes: Optional[int] = DEFAULT_MAX_BYTES,
     max_tokens: Optional[int] = DEFAULT_MAX_TOKENS,
     on_oversize: str = "truncate",
@@ -1266,7 +1284,7 @@ async def afilter_relevant(
     batch = await asyncio.to_thread(
         _prepare_filter, files, task, model, concurrency, cache, api_key, base_url, max_bytes,
         max_tokens, on_oversize, on_binary, max_output_tokens, skip_patterns, max_attempts, retry_backoff, timeout,
-        reasoning_effort=reasoning_effort, call_llm=call_llm,
+        reasoning_effort=reasoning_effort, call_llm=call_llm, api=api, threshold=threshold,
     )
     if sleep is None:
         sleep = asyncio.sleep
@@ -1291,8 +1309,12 @@ async def afilter_relevant(
 
     try:
         if batch.queries:
-            transport = (_async_completion(batch.api_key, batch.base_url)
-                         if call_llm is None else nullcontext(call_llm))
+            if call_llm is not None:
+                transport = nullcontext(call_llm)
+            elif api == "decisions":
+                transport = _decisions.async_transport(batch.api_key)
+            else:
+                transport = _async_completion(batch.api_key, batch.base_url)
             async with transport as complete:
                 await run_concurrently(batch.queries, run, batch.workers)
     finally:
@@ -1344,7 +1366,7 @@ class _FilterBatch:
 def _prepare_filter(
     files, task, model, concurrency, cache, api_key, base_url, max_bytes, max_tokens,
     on_oversize, on_binary, max_output_tokens, skip_patterns, max_attempts, retry_backoff, timeout,
-    *, reasoning_effort, call_llm,
+    *, reasoning_effort, call_llm, api="chat", threshold=None,
 ):
     if not isinstance(files, dict):
         raise TypeError("files must be a dict of path -> content")
@@ -1356,16 +1378,36 @@ def _prepare_filter(
     on_oversize = _check_policy("on_oversize", on_oversize)
     on_binary = _check_policy("on_binary", on_binary)
 
-    model = _resolve_model(model)
-    output_budget = output_token_budget(model, max_output_tokens)
-    effort = _resolve_effort(model, reasoning_effort)
+    from .core import _OPENAI_MODEL, _OPENAI_URL, _uses_anthropic_messages, resolve_api_key, resolve_base_url
+
+    if api not in ("chat", "decisions"):
+        raise ValueError("api must be 'chat' or 'decisions'")
+    if api == "decisions":
+        if base_url is not None and base_url.rstrip("/") != _OPENAI_URL:
+            raise ValueError("The Decisions API requires the direct OpenAI endpoint.")
+        if model is not None and model != _OPENAI_MODEL:
+            raise ValueError(f"The Decisions API requires {_OPENAI_MODEL}.")
+        if reasoning_effort not in (_AUTO_EFFORT, None) or max_output_tokens != DEFAULT_MAX_OUTPUT_TOKENS:
+            raise ValueError("Decisions does not accept reasoning_effort or max_output_tokens.")
+        if threshold is None:
+            threshold = _decisions.DEFAULT_THRESHOLD
+        if not _decisions.valid_probability(threshold):
+            raise ValueError("threshold must be between 0 and 1")
+        model, base_url = _OPENAI_MODEL, _OPENAI_URL
+        if api_key is None:
+            api_key = os.environ.get("OPENAI_API_KEY")
+        output_budget, effort = 0, None
+    else:
+        if threshold is not None:
+            raise ValueError("threshold requires api='decisions'")
+        model = _resolve_model(model)
+        output_budget = output_token_budget(model, max_output_tokens)
+        effort = _resolve_effort(model, reasoning_effort)
+        api_key = resolve_api_key(api_key)
+        base_url = resolve_base_url(base_url)
     cache_obj = _resolve_cache(cache)
     patterns = DEFAULT_SKIP_PATTERNS if skip_patterns is None else tuple(skip_patterns)
 
-    from .core import _uses_anthropic_messages, resolve_api_key, resolve_base_url
-
-    api_key = resolve_api_key(api_key)
-    base_url = resolve_base_url(base_url)
     # The native Anthropic transport and some narrow callbacks omit this
     # OpenAI option. Compute the lookup key for the request they actually send.
     if call_llm is None:
@@ -1380,6 +1422,7 @@ def _prepare_filter(
     normalized = {}
     # Group files that share a cache key so each distinct body is sent once.
     groups: dict[str, list] = {}
+    pending = partial(_pending_item, prompt_version=_decisions.PROMPT_VERSION if api == "decisions" else PROMPT_VERSION)
 
     for path, content in files.items():
         if path_is_skipped(path, patterns):
@@ -1399,7 +1442,7 @@ def _prepare_filter(
                     "judge relevance from the path and this note."
                 )
                 body = f"[binary file, {len(content) if isinstance(content, (bytes, bytearray)) else len(text.encode('utf-8'))} bytes, contents omitted]"
-                item = _pending_item(
+                item = pending(
                     path, body, note, "truncated", "binary", task, model, output_budget, effort
                 )
                 groups.setdefault(item["key"], []).append(item)
@@ -1425,7 +1468,7 @@ def _prepare_filter(
                     "Note: this file was truncated to fit the relevance check "
                     f"({n_bytes} bytes, {n_tokens} tokens). Judge from the portion shown."
                 )
-                item = _pending_item(
+                item = pending(
                     path, body, note, "truncated", "truncated", task, model, output_budget, effort
                 )
                 groups.setdefault(item["key"], []).append(item)
@@ -1443,7 +1486,7 @@ def _prepare_filter(
                 )
             continue
 
-        item = _pending_item(path, text, None, None, "full", task, model, output_budget, effort)
+        item = pending(path, text, None, None, "full", task, model, output_budget, effort)
         groups.setdefault(item["key"], []).append(item)
 
     def _safe_get(key: str):
@@ -1471,6 +1514,10 @@ def _prepare_filter(
     def _lookup(sample):
         hit = _safe_get(sample["key"])
         if _reusable(hit):
+            if api == "decisions":
+                if not _decisions.valid_probability(hit.get("probability")):
+                    return None, None
+                hit = {**hit, **_decisions.verdict(hit["probability"], threshold)}
             return sample["key"], hit
         if effort:
             # A deliberate omission must not shadow an explicit override.
@@ -1489,15 +1536,20 @@ def _prepare_filter(
                 path = item["path"]
                 by_path[path] = _decision_from_record(path, {**hit, "cache_key": hit_key}, cached=True)
             continue
-        messages = _relevance_messages(model, task, [item["path"] for item in items], sample["body"], sample["note"])
-        request = dict(
-            api_key=api_key, base_url=base_url, model=model, messages=messages,
-            max_tokens=output_budget, temperature=0.0, budget_tokens=None, reasoning_effort=effort,
-        )
+        if api == "decisions":
+            request = _decisions.request(task, sample, model)
+        else:
+            messages = _relevance_messages(model, task, [item["path"] for item in items], sample["body"], sample["note"])
+            request = dict(
+                api_key=api_key, base_url=base_url, model=model, messages=messages,
+                max_tokens=output_budget, temperature=0.0, budget_tokens=None, reasoning_effort=effort,
+            )
         if timeout is not None:
             request["timeout"] = timeout
-        queries.append(_RelevanceQuery(items, request, cache_obj, max_attempts, retry_backoff))
+        queries.append(_RelevanceQuery(items, request, cache_obj, max_attempts, retry_backoff, threshold=threshold))
     if queries and not (api_key or "").strip():
+        if api == "decisions":
+            raise ValueError("Set OPENAI_API_KEY or pass api_key for Decisions.")
         raise RuntimeError(
             "PATCHLING_LLM_API_KEY is required for the relevance filter. "
             "Set it in the environment or pass api_key=."
@@ -1517,9 +1569,10 @@ class _RelevanceQuery:
     retry_backoff: float
     attempt: int = 1
     delay: Optional[float] = None
+    threshold: Optional[float] = None
 
     def retry(self, exc):
-        if self.request["reasoning_effort"] and _reasoning_effort_rejected(exc):
+        if self.request.get("reasoning_effort") and _reasoning_effort_rejected(exc):
             self.request["reasoning_effort"] = None
             self.delay = None
             return True
@@ -1538,6 +1591,16 @@ class _RelevanceQuery:
 
     def decisions(self, response):
         from .core import effort_sent_for
+
+        if self.threshold is not None:
+            usage = response.get("usage") if isinstance(response, dict) else None
+            prompt, completion, total = _usage_triplet(usage)
+            counts = dict(prompt_tokens=prompt, completion_tokens=completion, tokens=total)
+            value = _decisions.probability(response)
+            if value is None:
+                return self.records("yes", "Invalid or refused predicate, included by default",
+                                    error="invalid relevance predicate", **counts)
+            return self.records(**_decisions.verdict(value, self.threshold), **counts)
 
         try:
             raw, prompt, completion, total = _usage_and_text(response)
@@ -1558,7 +1621,7 @@ class _RelevanceQuery:
         return self.records(parsed, cleaned, omit_effort=not effort, **usage)
 
     def records(
-        self, decision, reason, *, error=None, omit_effort=False, raw=None,
+        self, decision, reason, *, error=None, omit_effort=False, raw=None, probability=None,
         prompt_tokens=0, completion_tokens=0, tokens=0,
     ):
         sample = self.items[0]
@@ -1569,6 +1632,8 @@ class _RelevanceQuery:
             skipped_reason=sample["skipped_reason"], error=error,
             failed_open=error is not None, cache_key=key,
         )
+        if probability is not None:
+            record["probability"] = probability
         if error is None and self.cache is not None:
             if omit_effort and sample["effort"]:
                 record["rejected_effort"] = sample["effort"]
@@ -1579,7 +1644,8 @@ class _RelevanceQuery:
         return [_decision_from_record(item["path"], record, cached=False) for item in self.items]
 
 
-def _pending_item(path, body, note, skipped_reason, mode, task, model, max_output_tokens, effort):
+def _pending_item(path, body, note, skipped_reason, mode, task, model, max_output_tokens, effort,
+                  *, prompt_version=PROMPT_VERSION):
     note_text = "" if note is None else str(note)
     common = dict(
         model=model,
@@ -1587,7 +1653,7 @@ def _pending_item(path, body, note, skipped_reason, mode, task, model, max_outpu
         content=body,
         path=path,
         max_output_tokens=max_output_tokens,
-        prompt_version=PROMPT_VERSION,
+        prompt_version=prompt_version,
         mode=mode,
         note=note_text,
     )

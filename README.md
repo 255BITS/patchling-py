@@ -96,6 +96,8 @@ patchling-apply diff.patch --openai --model gpt-6-luna --reasoning-effort none
 
 Both commands can incur charges. See the [CLI guide](docs/cli.md#direct-openai) for a single-command example with independent filtering, generation and patch settings. In Python, pass `**openai_options(...)` to the [operation](docs/api.md#openai_options) that should use OpenAI.
 
+For scored file selection, add `--openai --filter-relevant --filter-api decisions`. Adjust `--filter-threshold` to trade a smaller prompt for a higher risk of missing a file. The [comparison script](bench/relevance/README.md#compare-openai-file-selection) measures the tradeoff on a labeled corpus.
+
 ## Choosing a Model
 
 Patchling uses [Hy4 Flash](https://nano-gpt.com/models/text/tencent/hy4-flash) (`tencent/hy4-flash`) for generation, repair and filtering. It accepts text and images. Its filter requests disable reasoning to keep the yes or no response short. Check [NanoGPT’s catalog](https://nano-gpt.com/models/text) for current rates and other IDs. Set `PATCHLING_MODEL`, `PATCHLING_SMARTAPPLY_MODEL` and `PATCHLING_FILTER_MODEL` to `xiaomi/mimo-v2.6-flash` to keep the previous defaults for all three tasks.

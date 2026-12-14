@@ -1,0 +1,181 @@
+"""Offline contract tests for the opt-in direct OpenAI relevance transport."""
+
+import asyncio
+import json
+import sys
+
+import httpx
+import pytest
+
+from patchling import afilter_relevant, filter_relevant
+from patchling.core import main, parse_arguments
+
+
+def answer(value):
+    return {"answers": [{"name": "relevant", "type": "predicate", "probability": value}],
+            "usage": {"input_tokens": 34}}
+
+
+def intercept(monkeypatch, respond):
+    for name in ("Client", "AsyncClient"):
+        client = getattr(httpx, name)
+        monkeypatch.setattr(httpx, name, lambda cls=client: cls(transport=httpx.MockTransport(respond)))
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_transport_and_cache(monkeypatch, tmp_path, asynchronous):
+    calls = []
+    key = "direct-openai-token"
+    monkeypatch.setenv("OPENAI_API_KEY", key)
+    monkeypatch.setenv("PATCHLING_LLM_API_KEY", "other-provider")
+    monkeypatch.setenv("PATCHLING_LLM_BASE_URL", "https://other.invalid/v1")
+    monkeypatch.setenv("PATCHLING_FILTER_MODEL", "other-model")
+
+    def respond(request):
+        calls.append(request.url)
+        assert str(request.url) == "https://api.openai.com/v1/decisions"
+        assert request.method == "POST"
+        assert request.headers["authorization"] == "Bearer " + key
+        assert request.extensions["timeout"]["read"] == 11
+        body = json.loads(request.content)
+        assert key not in request.content.decode()
+        assert set(body) == {"model", "input", "questions"}
+        assert body["model"] == "gpt-6-luna"
+        [question] = body["questions"]
+        assert question["name"] == "relevant" and question["type"] == "predicate"
+        [message] = body["input"]
+        [content] = message["content"]
+        assert message["role"] == "user" and content["type"] == "input_json"
+        data = content["data"]
+        assert data["task"] == "fix xyz" and "preview" in data
+        assert data["contents"].startswith("xyz")
+        return httpx.Response(200, json=answer(.1 if data["path"] == "yes.py" else .02))
+
+    intercept(monkeypatch, respond)
+    cache = tmp_path / "scores.json"
+    files = {"yes.py": "xyz abc", "no.py": "xyz abc", "a.min.js": "skip"}
+
+    def run(**kw):
+        opts = dict(api="decisions", timeout=11, cache=cache, max_bytes=4, **kw)
+        if asynchronous:
+            return asyncio.run(afilter_relevant(files, "fix xyz", **opts))
+        return filter_relevant(files, "fix xyz", **opts)
+
+    result = run()
+    assert result.errors == []
+    assert result.files == {"yes.py": files["yes.py"]}
+    assert result.billed_prompt_tokens == result.billed_tokens == 68
+    assert result.billed_completion_tokens == 0
+    assert result.decisions[0].to_dict()["probability"] == .1
+    assert "probability" not in result.decisions[2].to_dict()
+    assert key not in cache.read_text()
+    monkeypatch.delenv("OPENAI_API_KEY")
+    stricter = run(threshold=.5)
+    assert stricter.files == {} and stricter.decisions[0].cached
+    assert "0.5" in stricter.decisions[0].reason
+    assert stricter.billed_tokens == 0
+    assert run(threshold=0).files == {"yes.py": "xyz abc", "no.py": "xyz abc"}
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("payload", [
+    None, {}, {"answers": []}, {"answers": [{"name": "relevant", "type": "refusal"}]},
+    {"answers": [{"type": "predicate", "name": "other", "probability": 0}]},
+    {"answers": answer(0)["answers"] * 2},
+    answer(False), answer("0.7"), answer(None), answer(-1), answer(1.01), answer(float("nan")),
+])
+def test_uncertain_answers_keep_file_without_caching(payload, tmp_path):
+    args = dict(api="decisions", api_key="testing", cache=tmp_path / "cache")
+    for _ in range(2):
+        result = filter_relevant({"p": "body"}, "change", **args, call_llm=lambda **_: payload)
+        assert list(result.files) == ["p"]
+        assert len(result.failed_open) == 1
+        assert result.failed_open[0].probability is None and not result.failed_open[0].cached
+        if isinstance(payload, dict) and "usage" in payload:
+            assert result.billed_tokens == 34
+
+
+def test_separate_chat_and_decisions_records(tmp_path):
+    opts = {"cache": tmp_path / "cache", "model": "gpt-6-luna", "api_key": "testing", "reasoning_effort": None}
+    files = {"a": "body"}
+    first = filter_relevant(files, "edit", api="decisions", **opts, call_llm=lambda **_: answer(0))
+    assert first.files == {}
+    second = filter_relevant(files, "edit", **opts, call_llm=lambda **_: "yes")
+    assert second.files == files
+    assert not second.decisions[0].cached and second.decisions[0].probability is None
+
+
+def test_openai_key_cannot_come_from_nanogpt(monkeypatch):
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setenv("PATCHLING_LLM_API_KEY", "nano")
+    with pytest.raises(ValueError, match="OPENAI_API_KEY"):
+        filter_relevant({"a": "x"}, "fix", api="decisions")
+
+
+@pytest.mark.parametrize("status,count", [(307, 2), (403, 1), (503, 4)])
+def test_no_redirects_and_bounded_retries(status, count, monkeypatch):
+    seen = []
+
+    def respond(request):
+        seen.append(request.url.host)
+        return httpx.Response(status, headers={"location": "https://other.invalid"})
+
+    intercept(monkeypatch, respond)
+    result = filter_relevant(
+        {"a": "a", "b": "b"}, "check", api="decisions", api_key="test",
+        max_attempts=2, concurrency=1, retry_backoff=0,
+    )
+    assert seen == ["api.openai.com"] * count
+    assert len(result.failed_open) == 2
+    assert result.rejected_status == (403 if status == 403 else None)
+
+
+@pytest.mark.parametrize("options", [
+    {"api": "unknown"}, {"threshold": .1}, {"api": "decisions", "base_url": "https://other.invalid"},
+    *[{"api": "decisions", "threshold": v} for v in (True, -1, 1.1, float("nan"), "bad")],
+    {"api": "decisions", "model": "other"}, {"api": "decisions", "reasoning_effort": "low"},
+    {"api": "decisions", "max_output_tokens": 900},
+])
+def test_invalid_options(options):
+    with pytest.raises(ValueError):
+        filter_relevant({}, "change", **options)
+
+
+@pytest.mark.parametrize("flags", [
+    "--filter-api decisions --openai", "--filter-relevant --filter-api decisions",
+    "--filter-relevant --openai --filter-api decisions --filter-model other",
+    "--filter-relevant --openai --filter-api decisions --filter-reasoning-effort none",
+    "--filter-relevant --openai --filter-api decisions --filter-threshold nan",
+    "--filter-relevant --openai --filter-threshold 0",
+])
+def test_invalid_cli(monkeypatch, flags):
+    monkeypatch.setattr(sys, "argv", ["patchling", "test", *flags.split()])
+    with pytest.raises(SystemExit) as exc:
+        parse_arguments()
+    assert exc.value.code == 2
+
+
+def test_cli_decision_threshold(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "a.txt").write_text("keep alpha")
+    (tmp_path / "b.txt").write_text("omit beta")
+    monkeypatch.setenv("OPENAI_API_KEY", "dummy")
+    monkeypatch.setattr("patchling.core.shutil.which", lambda name: None)
+
+    def respond(req):
+        return httpx.Response(200, json=answer(.8 if b"alpha" in req.content else .4))
+
+    intercept(monkeypatch, respond)
+    monkeypatch.setattr(sys, "argv", [
+        "patchling", "change", "a.txt", "b.txt", "--openai", "--nobeep",
+        "--filter-relevant", "--filter-api", "decisions", "--filter-threshold", ".6",
+        "--filter-decisions", "choices.json",
+    ])
+    with pytest.raises(SystemExit) as exc:
+        main()
+    assert exc.value.code == 0
+    prompt = (tmp_path / "prompt.txt").read_text()
+    assert "keep alpha" in prompt and "omit beta" not in prompt
+    report = json.loads((tmp_path / "choices.json").read_text())
+    assert report["files"] == ["a.txt"]
+    assert sorted(d["probability"] for d in report["decisions"]) == [.4, .8]
