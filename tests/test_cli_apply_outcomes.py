@@ -108,6 +108,48 @@ def test_apply_json_has_one_result_even_with_false_status_in_source(tmp_path, mo
     assert (tmp_path / "ok.txt").read_text() == new + "\n"
 
 
+@pytest.mark.parametrize("reason,usage,pricing,expected", [
+    ("length", {"prompt_tokens": 48267, "completion_tokens": 17000}, None, (48267, 17000)),
+    ("content_filter", None, {"inputTokens": "13", "outputTokens": 4}, (13, 4)),
+    ("max_tokens", {"input_tokens": 12, "output_tokens": 9}, None, (12, 9)),
+    ("length", None, None, None),
+    ("length", {"total_tokens": "private detail"}, None, None),
+])
+def test_generation_failure_retains_only_reported_counts(
+    tmp_path, monkeypatch, capsys, reason, usage, pricing, expected,
+):
+    monkeypatch.chdir(tmp_path)
+    path = tmp_path / "one.txt"
+    path.write_text("old\n")
+    monkeypatch.setattr(sys, "argv", [
+        "patchling", "edit", "one.txt", "--apply", "--apply-json", "--nowarn", "--nobeep",
+        "--save-diff", "saved.patch", "--model", "generate-model",
+    ])
+    calls = []
+
+    def create(**kwargs):
+        calls.append(kwargs["model"])
+        reply = core._completion.completion(change("one.txt", new="private partial text"), usage, reason)
+        reply.x_nanogpt_pricing = pricing
+        return reply
+
+    client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    monkeypatch.setattr(core, "OpenAI", lambda **kwargs: client)
+    assert core.main() == 1
+    out, err = capsys.readouterr()
+    report = json.loads(out)
+    assert calls == ["generate-model"]
+    assert report["ok"] is False and report["apply"] is report["repair"] is None
+    assert "private" not in out + err
+    assert "No proposal saved or applied" in err
+    assert path.read_text() == "old\n" and not (tmp_path / "saved.patch").exists()
+    if expected:
+        assert report["generation"] == dict(model="generate-model", prompt_tokens=expected[0],
+                                            completion_tokens=expected[1], total_tokens=sum(expected))
+    else:
+        assert report["generation"] is None
+
+
 def test_apply_json_reports_filter_excluding_cache_and_skips(tmp_path, monkeypatch, capsys):
     for name in ("a.txt", "b.txt", "c.txt"):
         (tmp_path / name).write_text("old\n")

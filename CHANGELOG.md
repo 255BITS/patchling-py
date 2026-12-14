@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `--apply-json` retains reported generation usage for truncated or refused replies. The CLI still discards incomplete proposals and exits with failure.
+
 - Added opt-in `--anchored-context` for `--local-first` and offline `--smart-match`. Unique exact lines on both sides of a change can resolve a stale line near the edge of a hunk.
 
 - Added `--filter-task TEXT` to focus relevance checks on a feature while keeping the complete generation goal.

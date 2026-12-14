@@ -128,6 +128,8 @@ The first failed file stops new repairs in `smartapply`. Already running request
 
 `IncompleteCompletionError` covers provider truncation, filtering, explicit errors, cancellations, tool requests, unfinished streams or text arriving after the terminal choice. It also covers Anthropic stop reasons `max_tokens`, `model_context_window_exceeded`, `pause_turn`, `tool_use` and `refusal`. Discard any partial text.
 
+For an incomplete generation, `exc.token_usage` holds the provider's reported counts in a tuple of input, output and total tokens. A zero can mean the count was unavailable. In particular, a stream can close before the usage message arrives. As before, `on_usage` runs only for completed replies.
+
 An empty or unrecognized diff can produce a fresh copy with no edits. Check `parse_diff_per_file(diff)` or the actual before/after maps if a change is required.
 
 ## smartapply_detailed
