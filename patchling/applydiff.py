@@ -941,7 +941,55 @@ def apply_patch_to_content(original_content: str | None, patch: str) -> str | No
     return content or ""
 
 
-def _apply_unified(original_content, patch, *, exact_positions):
+def _unique_edge_position(lines, ops, cursor):
+    """Locate a hunk by exact source text, tolerating one similar outer context line.
+
+    Only used by the opt-in CLI fallback. Never relax a deletion, an inner
+    context line or a line immediately next to a change. Repeated interiors
+    are ambiguous even if the header points to one of them.
+    """
+    if not ops or any(marker for _, _, marker in ops):
+        return None
+    block = [text for kind, text, _ in ops if kind != "add"]
+    if not block:
+        return None
+
+    def unique(rows):
+        position = None
+        for i in range(len(lines) - len(rows) + 1):
+            if lines[i] == rows[0] and lines[i:i + len(rows)] == rows:
+                if position is not None:
+                    return None
+                position = i
+        return position
+
+    pos = unique(block)
+    if pos is not None:
+        return pos if pos >= cursor else None
+    if (len(block) < 6 or any(op[0] != "context" for op in ops[:3] + ops[-3:])
+            or not any(op[0] != "context" for op in ops)
+            or sum(bool(text.strip()) for text in block[1:-1]) < 3):
+        return None
+    inner = unique(block[1:-1])
+    if inner is None or inner <= cursor or inner + len(block) > len(lines) + 1:
+        return None
+    start = inner - 1
+    changed = [i for i in (0, len(block) - 1) if block[i] != lines[start + i]]
+    if len(changed) != 1:
+        return None
+    i = changed[0]
+    expected, source = block[i], lines[start + i]
+    if min(len(expected.strip()), len(source.strip())) < 12 or max(len(source), len(expected)) > 1024:
+        return None
+    if not _lines_match(expected, source):
+        return None
+    # Only the already-checked context is reconciled. The ordinary applier
+    # still verifies every source line and preserves the original endings.
+    ops[0 if i == 0 else -1][1] = source
+    return start
+
+
+def _apply_unified(original_content, patch, *, exact_positions, edge_context=False):
     # The disk applier requires the declared position and reads '+' literally.
     # In-memory smartapply can relocate a hunk and defers ambiguous doubled '+'.
     parsed = _parse_hunks_detailed(patch, strict_headers=True, literal_plus=exact_positions)
@@ -997,6 +1045,8 @@ def _apply_unified(original_content, patch, *, exact_positions):
                 diagnostic_logger(logging.getLogger(__name__)).info("Hunk start index outside remaining file")
                 return None
             pos = hint
+        elif edge_context:
+            pos = _unique_edge_position(lines, ops, cursor)
         else:
             block = [text for kind, text, _nl in ops if kind != "add"]
             pos = _find_block(lines, block, cursor, hint)

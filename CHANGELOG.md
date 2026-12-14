@@ -4,7 +4,7 @@
 
 - Added opt-in GPT-6 Luna predicates for relevance checks with `--openai --filter-relevant --filter-api decisions` or `filter_relevant(..., api="decisions")`. Cached scores support offline threshold changes.
 
-- Added `--local-first` to both CLI commands. Each section tries the library matcher and only unresolved edits can trigger a repair request.
+- Added `--local-first` to both CLI commands. Each section tries the library matcher and only unresolved edits can trigger a repair request. An additional narrow match preserves the source when a hunk has a single similar but misquoted outer context line and a unique, exact interior.
 
 - Opt into direct OpenAI with `patchling --openai`, `patchling-apply --openai` or `openai_options()`. NanoGPT remains the default.
 - Set reasoning effort independently for generation, repair and relevance checks. Sync and async APIs accept `reasoning_effort`.

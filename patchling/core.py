@@ -47,6 +47,7 @@ from .applydiff import (
     is_deletion_patch,
     PatchError,
     _check_file_operation,
+    _apply_unified,
     apply_diff,
     extract_diff_blocks,
     parse_diff_per_file,
@@ -1692,6 +1693,11 @@ def smart_apply_patch(project_dir, diff_text, user_prompt, args, original_files=
                     # a model rewrite. Keep the same stale-file checks for both.
                     if local_first:
                         operation = _try_local_apply(file_path, updated_content, file_diff)
+                        if operation is None and updated_content:
+                            matched = _apply_unified(updated_content, file_diff,
+                                                     exact_positions=False, edge_context=True)
+                            if matched is not None:
+                                operation = "edge context", matched
                     else:
                         operation = _check_file_operation(updated_content, file_diff)
                     if operation is not None:

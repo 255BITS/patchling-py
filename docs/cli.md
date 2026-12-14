@@ -75,7 +75,7 @@ Use `--call` to review edits to files with multiple hard links. Before applying,
 | `--reasoning-effort VALUE` | Effort for generation only |
 | `--generation-timeout SECONDS` | Positive provider timeout per generation attempt. Omit for the client default. Filtering and repair keep their own timeouts |
 | `--apply-reasoning-effort VALUE` | Effort for the model used with `--apply` |
-| `--local-first` | With `--apply`, try the library's local matcher on each section before paying for repair. Generation still calls the selected provider |
+| `--local-first` | With `--apply`, try local matching on each section before paying for repair. Generation still calls the selected provider |
 | `--applymodel ID` | CLI apply model, overriding `PATCHLING_SMARTAPPLY_MODEL`. Independent of `--model` |
 | `--temperature NUMBER` | Generation temperature, default `1.0` |
 | `--max_tokens N` | Cap for generation and apply requests. By default generation uses 30,000 and repair sizes the output budget from the input |
@@ -85,6 +85,12 @@ Use `--call` to review edits to files with multiple hard links. Before applying,
 | `--nowarn` | Skip the large-request confirmation for filtering and generation |
 | `--verbose` | Include diagnostics such as paths, prompts and raw model output. Logs may contain sensitive text |
 | `--nobeep` | Disable completion alerts |
+
+After the usual library matchers, `--local-first` can handle a typo in one
+outer context line of a hunk. It needs three lines of context on each side,
+a unique exact interior including every deletion, and a close match to the
+outer line. The source text wins for that line. Unresolved sections still
+go to the repair model. This also applies to `patchling-apply --local-first`.
 
 ## Relevance filter
 
