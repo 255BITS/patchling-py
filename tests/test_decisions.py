@@ -217,6 +217,15 @@ def test_cli_ranks_whole_sources_keeps_pins_and_reuses_raw_cache(monkeypatch, tm
 
     limit = len(source("BCE").encode("utf-8"))
     opts = ["--filter-keep", "./E", "--filter-keep", "E", "--filter-budget-bytes"]
+    local, text = run("--filter-no-score-kept", *opts, str(limit))
+    assert local["files"] == list("BCE")
+    assert text.endswith(source("BCE"))
+    assert sorted(requests) == list("ABCDF")
+    assert local["billed_tokens"] == 5 * 34
+    pin = local["decisions"][4]
+    assert pin["path"] == "E" and pin["skipped_reason"] == "kept"
+    assert pin["decision"] == "yes" and "probability" not in pin
+    # Ordinary pins still get a score. An unscored pin never fills its cache.
     report, text = run(*opts, str(limit))
     assert report["files"] == list("BCE")
     assert text.endswith(source("BCE"))
@@ -235,3 +244,34 @@ def test_cli_ranks_whole_sources_keeps_pins_and_reuses_raw_cache(monkeypatch, tm
     assert text.endswith(source("ABCDF"))
     assert len(requests) == len(files)
     assert all(d["cached"] for d in original["decisions"])
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_skip_kept_previews_and_leave_cache_intact(monkeypatch, tmp_path, asynchronous):
+    files = {"one": "long text", "two": "a", "three": "b"}
+    paths = []
+
+    def respond(req):
+        paths.append(json.loads(req.content)["input"][0]["content"][0]["data"]["path"])
+        return httpx.Response(200, json=answer(.01))
+
+    intercept(monkeypatch, respond)
+
+    def run(keep):
+        opts = dict(api="decisions", api_key="test", cache=tmp_path / "cache", max_bytes=4,
+                    keep_paths=keep, concurrency=1)
+        if asynchronous:
+            return asyncio.run(afilter_relevant(files, "change", **opts))
+        return filter_relevant(files, "change", **opts)
+
+    first = run(["one", "three"])
+    assert paths == ["two"]
+    assert list(first.files.items()) == [("one", "long text"), ("three", "b")]
+    assert [d.skipped_reason for d in first.decisions] == ["kept", None, "kept"]
+    assert not run(None).files
+    assert paths == ["two", "one", "three"]
+    # A prior cached no is still available when the pin is removed.
+    held = run(files.keys())
+    assert held.files == files and not held.billed_tokens
+    assert all(d.skipped_reason == "kept" and not d.cached for d in held.decisions)
+    assert not run(None).files and len(paths) == 3

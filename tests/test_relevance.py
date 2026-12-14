@@ -21,6 +21,30 @@ from patchling.relevance import (
 )
 
 
+@pytest.mark.parametrize("content,opts,reason", [
+    ("ok", {"skip_patterns": ["pin"]}, "ignored"),
+    ("long text", {"max_bytes": 3, "on_oversize": "exclude"}, "oversize"),
+    (b"\xff", {}, "binary"),
+])
+def test_keep_paths_must_respect_exclusions_before_any_request(content, opts, reason):
+    calls = []
+    with pytest.raises(ValueError, match=reason):
+        filter_relevant({"other": "x", "pin": content}, "change", api_key="test", keep_paths=["pin"],
+                        call_llm=lambda **kw: calls.append(kw), **opts)
+    assert not calls
+
+
+def test_keep_paths_are_explicit_and_local():
+    with pytest.raises(TypeError, match="keep_paths"):
+        filter_relevant({"a": "x"}, "change", keep_paths="a")
+    with pytest.raises(ValueError, match="keep_paths"):
+        filter_relevant({"a": "x"}, "change", keep_paths=["b"])
+    result = filter_relevant({"a": b"\xff", "b": "long"}, "change", api_key="", max_bytes=2,
+                             on_binary="truncate", keep_paths=["a", "b"])
+    assert result.files == {"a": b"\xff", "b": "long"}
+    assert "no model requests" in format_filter_summary(result)
+
+
 def test_filter_summary_distinguishes_missing_usage_from_no_request():
     cached = RelevanceDecision("a", "yes", cached=True, tokens=17)
     skipped = RelevanceDecision("b", "no", skipped_reason="ignored")

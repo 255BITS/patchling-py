@@ -1296,6 +1296,9 @@ def parse_arguments():
         help='Keep this input even on a negative relevance answer. Repeat for more files. '
              'Cannot override file exclusions.')
     parser.add_argument(
+        '--filter-no-score-kept', action='store_true',
+        help='Skip relevance requests for --filter-keep files. Their full contents still go to generation.')
+    parser.add_argument(
         '--filter-budget-bytes', type=int, metavar='N',
         help='Limit the source section of the generation prompt to N UTF-8 bytes including file headers. '
              'Prefer higher Decisions scores. Never truncate a file.')
@@ -1366,6 +1369,8 @@ def parse_arguments():
         parser.error("--filter-skip-pattern needs a pattern.")
     if any(not name.strip() for name in args.filter_keep or ()):
         parser.error("--filter-keep needs an input path.")
+    if args.filter_no_score_kept and not args.filter_keep:
+        parser.error("--filter-no-score-kept needs --filter-keep PATH.")
     if args.filter_budget_bytes is not None and args.filter_budget_bytes <= 0:
         parser.error("--filter-budget-bytes must be positive.")
     if args.filter_concurrency is None:
@@ -1919,6 +1924,8 @@ def _apply_relevance_filter(project_files, task, args, *, previous_report=None, 
         options["api"] = args.filter_api
     if getattr(args, "filter_threshold", None) is not None:
         options["threshold"] = args.filter_threshold
+    if getattr(args, "filter_no_score_kept", False):
+        options["keep_paths"] = keep
     extra_patterns = list(getattr(args, "filter_skip_pattern", None) or [])
     if getattr(args, "filter_no_skip_generated", False):
         options["skip_patterns"] = extra_patterns
