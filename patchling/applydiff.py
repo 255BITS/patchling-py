@@ -941,6 +941,28 @@ def apply_patch_to_content(original_content: str | None, patch: str) -> str | No
     return content or ""
 
 
+_EDGE_NAME = re.compile(r"(\b[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*\b)", re.ASCII)
+
+
+def _single_name_drift(expected, source):
+    """A single name, possibly qualified, differs on a long context line.
+
+    Changing a short name to a member expression can miss the character
+    similarity threshold. Keep punctuation, spacing and all other names
+    exact. This exception only applies *outside* an already unique match.
+    """
+    left, right = _EDGE_NAME.split(expected), _EDGE_NAME.split(source)
+    if len(left) != len(right):
+        return False
+    changes = [i for i, (a, b) in enumerate(zip(left, right)) if a != b]
+    if len(changes) != 1 or changes[0] % 2 == 0:
+        return False
+    i = changes[0]
+    shared = "".join(left[:i] + left[i + 1:])
+    return (len(re.sub(r"\s+", "", shared)) >= 32
+            and _context_anchor_score(expected, source) >= 0.8)
+
+
 def _unique_edge_position(lines, ops, cursor):
     """Locate a hunk by exact source text, tolerating one similar outer context line.
 
@@ -981,7 +1003,7 @@ def _unique_edge_position(lines, ops, cursor):
     expected, source = block[i], lines[start + i]
     if min(len(expected.strip()), len(source.strip())) < 12 or max(len(source), len(expected)) > 1024:
         return None
-    if not _lines_match(expected, source):
+    if not _lines_match(expected, source) and not _single_name_drift(expected, source):
         return None
     # Only the already-checked context is reconciled. The ordinary applier
     # still verifies every source line and preserves the original endings.

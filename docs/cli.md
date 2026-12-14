@@ -108,7 +108,9 @@ Use `--call` to review edits to files with multiple hard links. Before applying,
 After the usual library matchers, `--local-first` can handle a typo in one
 outer context line of a hunk. It needs three lines of context on each side,
 a unique exact interior including every deletion, and a close match to the
-outer line. The source text wins for that line. Unresolved sections still
+outer line. A single identifier can also differ (for example, `index` vs
+`item.index`) on a long outer line if its other text matches exactly.
+The source text wins for that line. Unresolved sections still
 go to the repair model. This also applies to `patchling-apply --local-first`.
 
 ## Relevance filter
