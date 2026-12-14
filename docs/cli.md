@@ -174,6 +174,7 @@ patchling "Add logging to the request handlers" src/ --filter-relevant \
 
 | Option | Behavior |
 | --- | --- |
+| `--filter-task TEXT` | Give the relevance model a separate task. The default is the positional goal. |
 | `--filter-model ID` | Overrides `PATCHLING_FILTER_MODEL` |
 | `--filter-api chat\|decisions` | Defaults to chat. Decisions requires `--openai` and uses GPT-6 Luna. |
 | `--filter-threshold P` | Decisions keeps scores at or above P. Default 0.10, range 0 through 1. |
@@ -199,6 +200,21 @@ patchling "Change the routing cost" src/ --openai --filter-relevant \
   --filter-api decisions --filter-keep src/contracts.py \
   --filter-budget-bytes 120000 --filter-decisions ../selection.json --call
 ```
+
+When a goal combines a feature request and recurring delivery instructions,
+describe the source changes in `--filter-task`. Both chat and Decisions use
+the supplied text for relevance. The full positional goal still appears
+in the preview and goes to generation.
+
+```bash
+patchling "Change bridge fares, update the demo and include a migration note" src/ \
+  --filter-relevant --filter-task "Bridge costs, pathfinding and demo routes" \
+  --filter-keep src/contracts.py --filter-cache ../relevance-cache.json
+```
+
+Use literal text for this option. The classifier receives the same task for
+every candidate. If only the delivery instructions change, unchanged files
+can reuse cached scores. Change the filter task whenever the source work changes.
 
 Paths use the working directory. Pinned files receive a relevance check by
 default, which lets you audit the classifier. Add `--filter-no-score-kept`

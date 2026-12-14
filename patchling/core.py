@@ -1293,6 +1293,9 @@ def parse_arguments():
         help='Ask a model to select files for the prompt. Even a preview can send source text and cost money. '
              'An unclear answer keeps the file. Repair can still use files omitted from the prompt.')
     parser.add_argument(
+        '--filter-task', metavar='TEXT',
+        help='Use this task only for relevance checks. The full positional goal still goes to generation.')
+    parser.add_argument(
         '--filter-model', type=str, default=None,
         help=f'Model for --filter-relevant (default: $PATCHLING_FILTER_MODEL or {DEFAULT_FILTER_MODEL}).')
     parser.add_argument(
@@ -1375,7 +1378,7 @@ def parse_arguments():
         for name, value in vars(args).items():
             if name.startswith("filter_") and value is not None and value is not False:
                 parser.error(f"Add --filter-relevant to use --{name.replace('_', '-')}.")
-    for name in ("model", "applymodel", "filter_model", "filter_cache", "filter_decisions"):
+    for name in ("model", "applymodel", "filter_model", "filter_task", "filter_cache", "filter_decisions"):
         value = getattr(args, name)
         if value is not None and not value.strip():
             parser.error(f"--{name.replace('_', '-')} needs a value.")
@@ -2256,7 +2259,7 @@ def _run_cli(args, report=None):
     if args.filter_relevant:
         try:
             project_files = _apply_relevance_filter(
-                project_files, user_prompt, args, previous_report=previous_report, summary=report
+                project_files, args.filter_task or user_prompt, args, previous_report=previous_report, summary=report
             )
         except ValueError as exc:
             print(f"Filter stopped. No diff requested. {exc}")
