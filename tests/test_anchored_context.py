@@ -11,10 +11,10 @@ OLD = "message = old_label(status)"
 NEW = "message = new_label(status)"
 
 
-def case(skip=0, removed=OLD, added=NEW, left=LEFT, right=RIGHT):
+def case(skip=0, removed=OLD, added=NEW, left=LEFT, right=RIGHT, stale="}"):
     real = [*left, *([removed] if removed else []), *right]
     rows = [*real]
-    rows[skip] = "}"
+    rows[skip] = stale
     count = len(real)
     body = [" " + line for line in rows[:len(left)]]
     if removed:
@@ -87,3 +87,54 @@ def test_no_guessing(unsafe):
 ])
 def test_protect_adjacent_rows_and_weak_or_destructive_edits(original, patch):
     assert attempt(original, patch) is None
+
+
+def boundary_case(skip=0, **options):
+    edge = options.get("left", LEFT)[skip] if skip >= 0 else options.get("right", RIGHT)[skip]
+    return case(skip, stale=edge.replace("params", "previous"), **options)
+
+
+@pytest.mark.parametrize("side", ["start", "end"])
+@pytest.mark.parametrize("eol", ["\n", "\r\n"])
+def test_short_exact_side_must_reach_the_actual_file_boundary(side, eol):
+    if side == "start":
+        original, patch = boundary_case(-1, left=LEFT[1:])
+        middle = "prefix\n" + original
+    else:
+        original, patch = boundary_case(0, right=RIGHT[:2])
+        middle = original + "suffix\n"
+
+    # The patch's line number is wrong. Only literal source positions count.
+    assert attempt(middle, patch) is None
+    assert _apply_unified(original, patch, exact_positions=False, edge_context=True) is None
+    original = original.replace("\n", eol)
+    assert attempt(original, patch) == original.replace(OLD, NEW)
+
+
+@pytest.mark.parametrize("original,patch", [
+    boundary_case(0, left=LEFT[:2]), boundary_case(-1, right=RIGHT[:2]),  # stale on the short side
+    boundary_case(-2, left=LEFT[:2]), boundary_case(1, right=RIGHT[:2]),  # not outermost
+    boundary_case(-1, left=LEFT[:1]), boundary_case(0, right=RIGHT[:1]),
+    boundary_case(0, left=LEFT[:2], right=RIGHT[:2]),
+    boundary_case(0, removed="", right=RIGHT[:2]), boundary_case(-1, removed="", left=LEFT[:2]),
+    boundary_case(0, removed="x", right=RIGHT[:2]),
+    boundary_case(0, right=("done()", "end()")),
+    case(0, right=RIGHT[:2], stale="setup(stage_one; previous)"),  # only 15 matching characters
+])
+def test_boundary_keeps_two_exact_neighbors_on_each_side(original, patch):
+    assert attempt(original, patch) is None
+
+
+def test_last_hunk_can_match_after_an_independent_change():
+    original, patch = boundary_case(0, right=RIGHT[:2])
+    first = "head\nold\nmiddle\nstart\n"
+    original = first + original
+    patch = patch.replace("@@ -90", "@@ -1,4 +1,5 @@\n head\n-old\n+new\n+also\n middle\n-start\n+begin\n@@ -90")
+    assert _try_cli_match("a.txt", original, patch) is None
+    assert _try_cli_match("a.txt", original, patch, anchored_context=True)[1] == (
+        original.replace(first, "head\nnew\nalso\nmiddle\nbegin\n").replace(OLD, NEW)
+    )
+    # A previous hunk's cursor is not the start of the file.
+    original, patch = boundary_case(-1, left=LEFT[:2])
+    patch = patch.replace("@@ -90", "@@ -1 +1 @@\n-prefix\n+updated\n@@ -90")
+    assert attempt("prefix\n" + original, patch) is None

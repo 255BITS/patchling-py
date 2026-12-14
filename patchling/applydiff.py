@@ -1067,7 +1067,8 @@ def _anchored_context_position(lines, ops, cursor):
     if not changes:
         return None
     first, end = changes[0], changes[-1] + 1
-    if first < 3 or len(ops) - end < 3 or end - first != len(changes):
+    trailing = len(ops) - end
+    if min(first, trailing) < 2 or end - first != len(changes):
         return None
     edit = ops[first:end]
     removed = [s for kind, s, _ in edit if kind == "del"]
@@ -1076,6 +1077,23 @@ def _anchored_context_position(lines, ops, cursor):
         return None
     block = [text for kind, text, _ in ops if kind != "add"]
     right = first + len(removed)
+    skips = (0, 1, len(block) - 2, len(block) - 1)
+    boundary = None
+    if min(first, trailing) == 2:
+        # A replacement near a file boundary can run out of context. Require
+        # two exact rows on both sides, allowing only the opposite outermost
+        # row to drift. Verify the boundary in the source, before any edits.
+        if not removed or first == trailing:
+            return None
+        boundary = 0 if first == 2 else len(lines) - len(block)
+        skips = (len(block) - 1,) if first == 2 else (0,)
+        # Keep a literal prefix on the remaining edge. A stray brace in
+        # place of a full context line is insufficient here.
+        edge = skips[0]
+        prefix = block[edge].lstrip()[:16]
+        if (len(prefix) < 16 or len(block) > len(lines)
+                or not lines[boundary + edge].lstrip().startswith(prefix)):
+            return None
     # Index only substantial rows requested by the hunk. A duplicate
     # anywhere in the file disqualifies that line as an anchor.
     wanted = {s for s in block if len(s.strip()) >= 16}
@@ -1087,12 +1105,14 @@ def _anchored_context_position(lines, ops, cursor):
         return None
 
     matches = []
-    for skip in (0, 1, len(block) - 2, len(block) - 1):
+    for skip in skips:
         anchors = [j for j, s in enumerate(block) if j != skip and positions.get(s) is not None]
         if (len(anchors) < 3 or anchors[0] >= first or anchors[-1] < right
                 or len({block[j] for j in anchors}) < 3):
             continue
         start = positions[block[anchors[0]]] - anchors[0]
+        if boundary is not None and start != boundary:
+            continue
         if not cursor <= start <= len(lines) - len(block):
             continue
         if [j for j, s in enumerate(block) if s != lines[start + j]] == [skip]:
