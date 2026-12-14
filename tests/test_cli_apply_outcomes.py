@@ -534,6 +534,38 @@ def test_edge_match_never_guesses(body, patch):
     assert _apply_unified(body, patch, exact_positions=False, edge_context=True) is None
 
 
+@pytest.mark.parametrize("side", ["leading", "trailing"])
+def test_local_first_keeps_member_expression_on_unchanged_edge(tmp_path, monkeypatch, side):
+    from patchling.applydiff import _lines_match
+
+    edge = f"call_helper({side}_value, y23, x30, scale)"
+    actual = "    const entry=items.find(item=>item.key===record.key)"
+    quoted = actual.replace("record.key", "i")
+    assert not _lines_match(actual, quoted)
+    original = _EDGE_BODY.replace(edge, actual)
+    patch = _EDGE_PATCH.replace(edge, quoted)
+    path = tmp_path / "field.txt"
+    path.write_text(original)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    assert invoke(monkeypatch, tmp_path, "apply", patch, ["--local-first", "--openai"]) == 0
+    assert path.read_text() == original.replace("first", "revised first").replace("second", "revised second")
+
+
+@pytest.mark.parametrize("other", [
+    "query(item.key)",                       # short
+    "const entry=items.find(item=>item.key!==record.key)",  # different operator
+    "const entry=items.find(item=>other.key===record.key)",  # two names
+    "const entry=items.find(item=>item.key===record.key())", # another call
+    "const entry=items.find(item=>item.key===123456789)",    # literal
+    "const entry=items.find(item=>item.key===the_entirely_unrelated_expression)",
+])
+def test_single_name_fallback_is_conservative(other):
+    from patchling.applydiff import _single_name_drift
+
+    quoted = "query(i)" if other.startswith("query") else "const entry=items.find(item=>item.key===i)"
+    assert not _single_name_drift(quoted, other)
+
+
 def test_local_first_keeps_ambiguous_drift_for_model(monkeypatch, tmp_path):
     original = _EDGE_BODY * 2
     path = tmp_path / "field.txt"
