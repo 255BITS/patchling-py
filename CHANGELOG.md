@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added `--local-first` to both CLI commands. Each section tries the library matcher and only unresolved edits can trigger a repair request.
+
 - Opt into direct OpenAI with `patchling --openai`, `patchling-apply --openai` or `openai_options()`. NanoGPT remains the default.
 - Set reasoning effort independently for generation, repair and relevance checks. Sync and async APIs accept `reasoning_effort`.
 - Set `--generation-timeout` for longer diff requests without changing repair or filtering.

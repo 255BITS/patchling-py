@@ -13,10 +13,13 @@ Patchling 0.9.7 and later support two offline modes. Use **`--check`** to test a
 | `patchling-apply --check diff.patch` | Local | Tests Patchling’s matcher without writing |
 | `patchling-apply --local-only diff.patch` | Local | Validates all edits before writing. Stops on a mismatch |
 | `patchling.apply_diff(directory, diff)` in Python | Local | Validates local matches, then writes changes |
+| `patchling-apply --local-first diff.patch` | Tries the library matcher per section and requests repairs only for unresolved sections | Writes successful files independently |
 | `patchling-apply --dumb diff.patch` | Tries local application first. An unmatched unified hunk can trigger model calls | Can write through either path |
 | `patchling-apply diff.patch` | Uses the CLI model path for ordinary unified edits. Deletions and SEARCH/REPLACE run locally | Writes successful paths independently |
 
 A model repair can differ from a literal translation of the patch. Review the resulting files before keeping them. If a local match fails, compare the patch with the current text before deciding whether to allow a repair.
+
+For a proposal with many files, `--local-first` uses the same local matching as Python's `smartapply`, including context relocation, identifier adaptation and matching just the edited lines. Repeated sections for a path run in order. A mismatch in one file leaves other local matches on the local path. The older `--dumb` mode first tries the entire patch at its specified positions. If that fails, it can send all ordinary edits for repair. Use `--local-only` when sending source text to a model is unacceptable.
 
 All modes check disk targets first. Use project-relative paths to regular files. Patchling refuses conflicting paths such as a file and its child, targets with multiple hard links, symbolic links as file targets and paths containing `..`. For a hard-linked file, make an independent copy at the intended path before retrying. Multiple sections with the same exact path are applied in order. A successful `--check` tests the current paths and contents. Write permissions, later edits and available disk space can still affect the actual apply.
 
