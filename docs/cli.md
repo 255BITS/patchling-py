@@ -131,6 +131,8 @@ patchling "Add logging to the request handlers" src/ --filter-relevant \
 | `--filter-model ID` | Overrides `PATCHLING_FILTER_MODEL` |
 | `--filter-api chat\|decisions` | Defaults to chat. Decisions requires `--openai` and uses GPT-6 Luna. |
 | `--filter-threshold P` | Decisions keeps scores at or above P. Default 0.10, range 0 through 1. |
+| `--filter-keep PATH` | Keep an exact input path even when the filter votes no. Repeat for more paths. |
+| `--filter-budget-bytes N` | Limit the complete source section sent to generation to N UTF-8 bytes, including each file's header. |
 | `--filter-reasoning-effort VALUE` | Override the filter's default reasoning effort |
 | `--filter-concurrency N` | Maximum simultaneous checks, default 8 |
 | `--filter-cache PATH` | Persist decisions to a JSON cache |
@@ -141,6 +143,28 @@ patchling "Add logging to the request handlers" src/ --filter-relevant \
 | `--filter-decisions PATH` | Write per-file decisions as JSON |
 
 Include `--filter-relevant` whenever you pass a filter option. The command stops before generation if the flag is missing. Version 0.9.6 can ignore the options and send the unfiltered input, including files matching a skip pattern.
+
+### Keep a contract in a growing project
+
+```bash
+patchling "Change the routing cost" src/ --openai --filter-relevant \
+  --filter-api decisions --filter-keep src/contracts.py \
+  --filter-budget-bytes 120000 --filter-decisions ../selection.json --call
+```
+
+Paths use the working directory. Pinned files still receive a relevance check.
+An unknown pin, a pin excluded by a skip or size policy, or a budget too small
+for required files stops generation. The filter reserves space for pins,
+explicit policy inclusions and uncertain answers. It considers the remaining
+positive answers in descending probability, breaking ties in input order.
+Chat answers use input order. A file that does not fit is skipped whole so a
+smaller file may fit later. The prompt keeps the original order. If every
+positive answer would be dropped, generation stops.
+
+The report shows the final decision and its reason alongside the original
+score or reply. Different limits can reuse the same cached scores. The
+limit applies only to source text. Allow for instructions, images, the
+filter requests, output and any model repairs when planning costs.
 
 Use separate paths for the cache, its lock directory (for example, `cache.json.lock/`) and the decision report. Keep them outside the project. With the same options, later filtered scans skip these paths, including files used to coordinate cache writes.
 

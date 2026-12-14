@@ -1291,6 +1291,14 @@ def parse_arguments():
         '--filter-threshold', type=float,
         help='Keep files at or above this probability with --filter-api decisions (0 to 1).')
     parser.add_argument(
+        '--filter-keep', action='append', metavar='PATH',
+        help='Keep this input even on a negative relevance answer. Repeat for more files. '
+             'Cannot override file exclusions.')
+    parser.add_argument(
+        '--filter-budget-bytes', type=int, metavar='N',
+        help='Limit the source section of the generation prompt to N UTF-8 bytes including file headers. '
+             'Prefer higher Decisions scores. Never truncate a file.')
+    parser.add_argument(
         '--filter-concurrency', type=int,
         help='Maximum number of relevance checks to run at once (default: 8).')
     parser.add_argument(
@@ -1353,6 +1361,10 @@ def parse_arguments():
             parser.error(f"--{name.replace('_', '-')} needs a value.")
     if any(not pattern.strip() for pattern in args.filter_skip_pattern or ()):
         parser.error("--filter-skip-pattern needs a pattern.")
+    if any(not name.strip() for name in args.filter_keep or ()):
+        parser.error("--filter-keep needs an input path.")
+    if args.filter_budget_bytes is not None and args.filter_budget_bytes <= 0:
+        parser.error("--filter-budget-bytes must be positive.")
     if args.filter_concurrency is None:
         args.filter_concurrency = 8
     if args.openai:
@@ -1785,6 +1797,45 @@ def save_files(files_dict: dict[str, str], target_directory: str | Path) -> None
             f.write(content)
         logger.info("Saved: %s", full_path)
 
+def _fit_filter_inputs(result, files, sizes, keep, budget):
+    """Apply local prompt constraints after classification, outside the cache."""
+    required = set(keep)
+    ranked = []
+    for d in result.decisions:
+        policy = d.skipped_reason not in (None, "truncated")
+        if d.path in keep and policy and d.decision == "no":
+            raise ValueError(f"--filter-keep cannot override {d.skipped_reason} exclusion: {d.path}")
+        if d.failed_open or (policy and d.decision == "yes"):
+            required.add(d.path)
+        elif d.path not in keep and d.decision == "yes":
+            ranked.append(d)
+    mandatory = sum(sizes[p] for p in required)
+    if budget is not None and mandatory > budget:
+        raise ValueError(f"Required files need {mandatory} bytes. Increase --filter-budget-bytes "
+                         "to retain explicit inclusions and uncertain answers.")
+    selected = set(required)
+    used = mandatory
+    # Stable ties, including chat's unscored yes answers. A file that does not
+    # fit need not prevent a smaller, lower-ranked file from fitting.
+    for d in sorted(ranked, key=lambda d: d.probability or 0, reverse=True):
+        cost = sizes[d.path]
+        if budget is None or used + cost <= budget:
+            selected.add(d.path)
+            used += cost
+    if not selected and ranked:
+        raise ValueError("No relevant file fits. Increase --filter-budget-bytes.")
+    for d in result.decisions:
+        if d.path in keep:
+            d.decision = "yes"
+            d.reason = f"Required by --filter-keep. {d.reason}"
+        elif d.path not in selected and d.decision == "yes":
+            d.decision = "no"
+            d.reason = f"Omitted by --filter-budget-bytes. {d.reason}"
+    result.files = {path: content for path, content in files.items() if path in selected}
+    if budget is not None:
+        print(f"Generation source: {used}/{budget} bytes.")
+
+
 def _apply_relevance_filter(project_files, task, args, *, previous_report=None):
     """Narrow the generation prompt, retaining inconclusive answers.
 
@@ -1799,6 +1850,16 @@ def _apply_relevance_filter(project_files, task, args, *, previous_report=None):
         rel = absolute_to_relative(file)
         files_dict[rel] = content
         order.append((rel, file, content))
+
+    keep = {absolute_to_relative(path) for path in getattr(args, "filter_keep", None) or ()}
+    budget = getattr(args, "filter_budget_bytes", None)
+    if keep or budget is not None:
+        missing = keep.difference(files_dict)
+        if missing:
+            raise ValueError(f"--filter-keep path is outside the selected input: {sorted(missing)[0]}")
+        sizes = {rel: len(_cli_files_content([(path, body)]).encode("utf-8")) for rel, path, body in order}
+        if budget is not None and sum(sizes[p] for p in keep) > budget:
+            raise ValueError("Files in --filter-keep exceed --filter-budget-bytes.")
 
     options = dict(
         model=args.filter_model,
@@ -1836,6 +1897,8 @@ def _apply_relevance_filter(project_files, task, args, *, previous_report=None):
         sys.exit(1)
 
     if not result.rejected_status:
+        if keep or budget is not None:
+            _fit_filter_inputs(result, files_dict, sizes, keep, budget)
         print(format_filter_summary(result, verbose=getattr(args, "verbose", False)))
     if getattr(args, "filter_decisions", None):
         report = Path(args.filter_decisions)
