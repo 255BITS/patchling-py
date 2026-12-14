@@ -179,3 +179,59 @@ def test_cli_decision_threshold(monkeypatch, tmp_path):
     report = json.loads((tmp_path / "choices.json").read_text())
     assert report["files"] == ["a.txt"]
     assert sorted(d["probability"] for d in report["decisions"]) == [.4, .8]
+
+
+def test_cli_ranks_whole_sources_keeps_pins_and_reuses_raw_cache(monkeypatch, tmp_path, fake_tiktoken):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("OPENAI_API_KEY", "dummy")
+    monkeypatch.setattr("patchling.core.shutil.which", lambda name: None)
+    files = {"A": "aa", "B": "🌙", "C": "cc", "D": "d" * 50, "E": "ee", "F": "ff"}
+    scores = {"A": .1, "B": .9, "C": .7, "D": .99, "E": .01, "F": .7}
+    requests = []
+    for name, text in files.items():
+        (tmp_path / name).write_text(text, encoding="utf-8")
+
+    def respond(req):
+        path = json.loads(req.content)["input"][0]["content"][0]["data"]["path"]
+        requests.append(path)
+        return httpx.Response(200, json=answer(scores[path]))
+
+    intercept(monkeypatch, respond)
+
+    def run(*options):
+        monkeypatch.setattr(sys, "argv", [
+            "patchling", "change", *files, "--openai", "--nobeep", "--filter-relevant",
+            "--filter-api", "decisions", "--filter-decisions", "report", "--filter-cache", "cache",
+            *options,
+        ])
+        with pytest.raises(SystemExit) as exc:
+            main()
+        assert exc.value.code == 0
+        prompt = tmp_path / "prompt.txt"
+        text = prompt.read_text(encoding="utf-8")
+        prompt.unlink()
+        return json.loads((tmp_path / "report").read_text()), text
+
+    def source(names):
+        return "".join(f"File: {name}\nContent:\n{files[name]}\n" for name in names)
+
+    limit = len(source("BCE").encode("utf-8"))
+    opts = ["--filter-keep", "./E", "--filter-keep", "E", "--filter-budget-bytes"]
+    report, text = run(*opts, str(limit))
+    assert report["files"] == list("BCE")
+    assert text.endswith(source("BCE"))
+    assert len(requests) == len(files)
+    decisions = {d["path"]: d for d in report["decisions"]}
+    assert decisions["E"]["probability"] == .01 and decisions["E"]["decision"] == "yes"
+    assert "--filter-keep" in decisions["E"]["reason"]
+    assert "--filter-budget-bytes" in decisions["D"]["reason"]
+    assert decisions["D"]["decision"] == "no" and decisions["D"]["probability"] == .99
+    # A multibyte character makes the exact byte boundary matter.
+    smaller, text = run(*opts, str(limit - 1))
+    assert smaller["files"] == list("BE")
+    assert text.endswith(source("BE"))
+    original, text = run()
+    assert original["files"] == list("ABCDF")
+    assert text.endswith(source("ABCDF"))
+    assert len(requests) == len(files)
+    assert all(d["cached"] for d in original["decisions"])

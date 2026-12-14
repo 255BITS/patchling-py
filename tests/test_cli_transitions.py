@@ -518,3 +518,55 @@ def test_save_diff_race_aborts_before_apply(monkeypatch):
     assert Path("race.patch").read_text() == "other process\n"
     assert not list(Path.cwd().glob(".patchling-*"))
     assert Path("note.txt").read_text() == "before\n"
+
+
+@pytest.mark.parametrize("flags,code", [
+    (["--filter-budget-bytes", "12"], 2),
+    (["--filter-keep", "one"], 2),
+    (["--filter-relevant", "--filter-budget-bytes", "0"], 2),
+    (["--filter-relevant", "--filter-budget-bytes", "-2"], 2),
+    (["--filter-relevant", "--filter-keep", "  "], 2),
+    (["--filter-relevant", "--filter-keep", "absent"], 1),
+    (["--filter-relevant", "--filter-keep", "one", "--filter-budget-bytes", "2"], 1),
+    (["--filter-relevant", "--filter-keep", "one", "--filter-skip-pattern", "one"], 1),
+    (["--filter-relevant", "--filter-keep", "one", "--filter-max-bytes", "1",
+      "--filter-oversize", "exclude"], 1),
+])
+def test_unusable_filter_limits_stop_before_paid_calls(monkeypatch, flags, code):
+    Path("one").write_text("hello")
+    monkeypatch.setenv("PATCHLING_LLM_API_KEY", "test")
+    request = Mock(side_effect=AssertionError("unexpected classifier"))
+    monkeypatch.setattr(core, "call_llm", request)
+    assert cli(monkeypatch, "edit", "one", "--call", *flags) == code
+    request.assert_not_called()
+    core.call_llm_for_diff.assert_not_called()
+
+
+@pytest.mark.parametrize("response,extra,expected", [
+    ("yes", [], "No relevant file fits"),
+    ("?", [], "Required files need"),
+    ("yes", ["--filter-max-bytes", "1", "--filter-oversize", "include"], "Required files need"),
+])
+def test_budget_cannot_silently_discard_every_file(monkeypatch, capsys, response, extra, expected):
+    Path("one").write_text("hello")
+    monkeypatch.setenv("PATCHLING_LLM_API_KEY", "test")
+    monkeypatch.setattr(core, "call_llm", lambda **kw: {"choices": [{"message": {"content": response}}]})
+    assert cli(monkeypatch, "edit", "one", "--call", "--filter-relevant",
+               "--filter-budget-bytes", "3", *extra) == 1
+    assert expected in capsys.readouterr().out
+    core.call_llm_for_diff.assert_not_called()
+
+
+def test_chat_budget_reserves_uncertain_answers_then_uses_input_order(monkeypatch):
+    files = {p: p * 4 for p in "abc"}
+    for p, body in files.items():
+        Path(p).write_text(body)
+    monkeypatch.setenv("PATCHLING_LLM_API_KEY", "test")
+    replies = iter(["yes", "yes", "unclear"])
+    monkeypatch.setattr(core, "call_llm", lambda **kw: {"choices": [{"message": {"content": next(replies)}}]})
+    generate = Mock(return_value=("", CREATE, 1, 1, 2))
+    monkeypatch.setattr(core, "call_llm_for_diff", generate)
+    target = core._cli_files_content([("a", files["a"]), ("c", files["c"])])
+    assert cli(monkeypatch, "edit", *files, "--call", "--filter-relevant", "--filter-concurrency", "1",
+               "--filter-budget-bytes", str(len(target.encode("utf-8")))) == 0
+    assert generate.call_args.args[2] == target
