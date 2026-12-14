@@ -566,6 +566,55 @@ def test_single_name_fallback_is_conservative(other):
     assert not _single_name_drift(quoted, other)
 
 
+def _grouped_replacements():
+    source = "record(task, paid ? 'paid' : delayed ? 'delayed' : 'pending')"
+    quoted = "record(task, delayed ? 'delayed' : paid ? 'paid' : 'pending')"
+    edge = "call_helper(leading_value, y23, x30, scale)"
+
+    def names(s):
+        return s.replace("first", "value = compute_value()").replace("second", "total = read_total()")
+
+    return names(_EDGE_BODY.replace(edge, source)), names(_EDGE_PATCH.replace(edge, quoted))
+
+
+@pytest.mark.parametrize("eol", ["\n", "\r\n"])
+def test_local_first_preserves_reordered_edge_around_unique_edits(tmp_path, monkeypatch, eol):
+    from patchling.applydiff import _lines_match
+
+    original, patch = _grouped_replacements()
+    assert not _lines_match(original.splitlines()[0], patch.splitlines()[3][1:])
+    assert core._try_local_apply("field.txt", original, patch) is None
+    path = tmp_path / "field.txt"
+    path.write_bytes(original.replace("\n", eol).encode())
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    assert invoke(monkeypatch, tmp_path, "apply", patch, ["--local-first", "--openai"]) == 0
+    expected = original.replace("value =", "revised value =").replace("total =", "revised total =")
+    assert path.read_bytes() == expected.replace("\n", eol).encode()
+
+
+@pytest.mark.parametrize("case", ["repeat", "short", "stale", "addition", "deletion", "interior", "other edge"])
+def test_grouped_replacements_require_every_anchor(case):
+    from patchling.applydiff import _apply_unified
+
+    body, patch = _grouped_replacements()
+    if case == "repeat":
+        body += "total = read_total()\n"
+    elif case == "short":
+        body, patch = (s.replace("value = compute_value()", "value") for s in (body, patch))
+    elif case == "stale":
+        body = body.replace("read_total", "new_total")
+    elif case == "addition":
+        body = body.replace("total = read_total()\n", "")
+        patch = patch.replace("-total = read_total()\n", "").replace("-11,9", "-11,8")
+    elif case == "deletion":
+        patch = patch.replace("+revised value = compute_value()\n", "").replace("+11,9", "+11,8")
+    elif case == "interior":
+        patch = patch.replace("between", "wrong")
+    else:
+        patch = patch.replace("trailing_value", "trailing_values")
+    assert _apply_unified(body, patch, exact_positions=False, edge_context=True) is None
+
+
 def test_local_first_keeps_ambiguous_drift_for_model(monkeypatch, tmp_path):
     original = _EDGE_BODY * 2
     path = tmp_path / "field.txt"

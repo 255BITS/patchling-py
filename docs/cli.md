@@ -110,6 +110,10 @@ outer context line of a hunk. It needs three lines of context on each side,
 a unique exact interior including every deletion, and a close match to the
 outer line. A single identifier can also differ (for example, `index` vs
 `item.index`) on a long outer line if its other text matches exactly.
+For two or more replacements grouped into one hunk, the outer line can
+also differ when **each** replacement deletes a line of at least 12
+non-padding characters that occurs exactly once in the source. This still
+requires the exact interior, the opposite edge and all the other context.
 The source text wins for that line. Unresolved sections still
 go to the repair model. This also applies to `patchling-apply --local-first`.
 
