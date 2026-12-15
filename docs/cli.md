@@ -110,7 +110,7 @@ Use `--call` to review edits to files with multiple hard links. Before applying,
 | `--generation-timeout SECONDS` | Positive provider timeout per generation attempt. Background mode uses a shared submission and polling deadline of 1800 seconds by default. Filtering and repair keep their own timeouts |
 | `--apply-reasoning-effort VALUE` | Effort for the model used with `--apply` |
 | `--local-first` | With `--apply`, try local matching on each section before paying for repair. Generation still calls the selected provider |
-| `--anchored-context` | With `--local-first`, try an extra match using unique lines on both sides of an insertion or replacement. Off by default |
+| `--anchored-context` | With `--local-first`, use unique exact lines to preserve one stale context line near an edge or between replacements. Off by default |
 | `--apply-json` | With `--apply`, write one JSON result to standard output and send diagnostics to standard error |
 | `--applymodel ID` | CLI apply model, overriding `PATCHLING_SMARTAPPLY_MODEL`. Independent of `--model` |
 | `--temperature NUMBER` | Generation temperature, default `1.0` |
@@ -149,6 +149,18 @@ just two context rows if both match exactly and reach the actual file
 boundary. The other side still needs at least three rows. Only its
 outermost row may differ, and its first 16 characters after indentation
 must still match. The same unique anchors are required.
+
+For several replacements in one hunk, `--anchored-context` can also
+recognize a single omitted substring in an unchanged line **between**
+replacements. Each replacement must remove exactly one unique line of at
+least 16 characters after trimming and add at least one nonblank line.
+The hunk must have at least three exact context lines on each outer edge,
+including a unique line of that length at each end. The shortened quote
+needs two consecutive exact context rows on either side. It must still
+match at least 16 characters after indentation at the start and eight
+before trailing whitespace at the end. The source row must fit in 1,024
+characters. Every other row must match exactly. The original line survives
+intact, including the omitted text.
 
 This adds a matching strategy after the existing ones. It does not impose
 these restrictions on earlier matches. A unique location alone cannot

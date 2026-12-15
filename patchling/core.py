@@ -1231,8 +1231,8 @@ def _add_local_first_option(parser):
 
 def _add_anchored_context_option(parser):
     parser.add_argument('--anchored-context', action='store_true',
-                        help='Allow one stale outer context line around an insertion or replacement '
-                             'when unique exact lines on both sides locate it. Requires local matching.')
+                        help='Use unique exact lines to preserve one stale outer context line '
+                             'or a shortened context line between replacements. Requires local matching.')
 
 
 def _cli_provider(args, *, repair=False):

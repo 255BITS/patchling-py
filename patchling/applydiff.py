@@ -1055,8 +1055,67 @@ def _unique_edge_position(lines, ops, cursor):
     return start
 
 
+def _grouped_context_position(lines, ops, cursor, first, end):
+    """Recover one omitted substring in context between separate replacements."""
+    if min(first, len(ops) - end) < 3:
+        return None
+    counts = Counter(lines)
+
+    def anchor(text):
+        return len(text.strip()) >= 16 and counts[text] == 1
+
+    if not (any(anchor(text) for _, text, _ in ops[:first])
+            and any(anchor(text) for _, text, _ in ops[end:])):
+        return None
+    # Each group must replace exactly one unique source row with at least
+    # one nonblank line. Refuse insertions, deletions and interleaved edits.
+    i = first
+    while i < end:
+        if ops[i][0] != "del" or not anchor(ops[i][1]):
+            return None
+        i += 1
+        added = False
+        while i < end and ops[i][0] == "add":
+            added |= bool(ops[i][1].strip())
+            i += 1
+        if not added or ops[i][0] != "context":
+            return None
+        while i < end and ops[i][0] == "context":
+            i += 1
+
+    start = lines.index(ops[first][1]) - first
+    if start < cursor:
+        return None
+    row = start
+    mismatch = None
+    for i, (kind, text, _) in enumerate(ops):
+        if kind == "add":
+            continue
+        if row >= len(lines):
+            return None
+        if text != lines[row]:
+            if (mismatch is not None or not first < i < end - 1
+                    or any(op[0] != "context" for op in ops[i - 2:i + 3])):
+                return None
+            mismatch = i, lines[row]
+        row += 1
+    if mismatch is None:
+        return None
+    index, source = mismatch
+    quoted = ops[index][1]
+    if not len(quoted) < len(source) <= 1024:
+        return None
+    # Keep a substantial literal prefix and suffix. When they overlap,
+    # leave at least eight characters before any trailing padding.
+    cut = min(len(os.path.commonprefix((quoted, source))), len(quoted.rstrip()) - 8)
+    if cut < 16 or len(quoted[:cut].lstrip()) < 16 or not source.endswith(quoted[cut:]):
+        return None
+    ops[index][1] = source
+    return start
+
+
 def _anchored_context_position(lines, ops, cursor):
-    """Reconcile one stale context row around a single well-anchored edit.
+    """Reconcile one stale context row around well-anchored edits.
 
     This opt-in fallback uses line identity, never a similarity score or
     line-number hint. Each side must independently identify the same span.
@@ -1068,7 +1127,9 @@ def _anchored_context_position(lines, ops, cursor):
         return None
     first, end = changes[0], changes[-1] + 1
     trailing = len(ops) - end
-    if min(first, trailing) < 2 or end - first != len(changes):
+    if end - first != len(changes):
+        return _grouped_context_position(lines, ops, cursor, first, end)
+    if min(first, trailing) < 2:
         return None
     edit = ops[first:end]
     removed = [s for kind, s, _ in edit if kind == "del"]
