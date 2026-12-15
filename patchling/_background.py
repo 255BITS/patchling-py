@@ -12,6 +12,31 @@ class PendingResponseError(RuntimeError):
     """The provider accepted a job but we could not obtain its result."""
 
 
+class SubmissionServerError(RuntimeError):
+    """The initial POST returned a server error without a response resource."""
+
+    def __init__(self, reply):
+        self.status = reply.status_code
+        delay = reply.headers.get("retry-after", "0").strip()
+        self.retry_after = int(delay) if delay.isascii() and delay.isdigit() and len(delay) <= 6 else None
+        super().__init__(f"OpenAI Responses submission returned HTTP {self.status}.")
+
+
+def _submitted(reply):
+    # A failed POST can still have cost money. Keep failures that carry a
+    # response ID or usage out of the no-result category. Never post twice.
+    if 500 <= reply.status_code < 600:
+        try:
+            data = reply.json()
+        except ValueError:
+            data = {}
+        fields = {"id", "response_id", "response", "usage", "output", "status"}
+        if isinstance(data, dict) and not any(isinstance(obj, dict) and fields.intersection(obj)
+                                              for obj in (data, data.get("error"))):
+            raise SubmissionServerError(reply)
+    return _decode(reply)
+
+
 def _input(content):
     if isinstance(content, str):
         return content
@@ -115,7 +140,7 @@ def generate(*, api_key, base_url, model, messages, max_tokens, reasoning_effort
                       follow_redirects=False) as client:
         deadline = time.monotonic() + seconds
         try:
-            data = _decode(client.post("responses", json=body, timeout=min(60, seconds)))
+            data = _submitted(client.post("responses", json=body, timeout=min(60, seconds)))
         except httpx.TimeoutException:
             raise
         except httpx.RequestError:

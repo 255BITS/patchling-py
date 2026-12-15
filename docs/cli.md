@@ -185,6 +185,13 @@ contain source text.
   and preserves any earlier filter counts. The provider may have processed
   the request. Budget for that possibility before retrying. A model reply
   containing the words “request timed out” cannot set it.
+* If the initial OpenAI background POST returns HTTP 5xx without a
+  response resource, `generation_error` is `"background_submission"`.
+  `generation_http_status` is the HTTP status. `generation_retry_after`
+  gives integer seconds from Retry-After, zero when absent, or null if the
+  value cannot be read as seconds. Patchling never repeats the POST. A
+  missing job ID leaves billing uncertain. Allow for the cost of both
+  requests if you decide to retry. Errors while polling never set this field.
 * If polling reaches the deadline after OpenAI accepted the request,
   `generation_error` is `"background_pending"`. Usage and the proposal
   are unknown. Patchling makes no edits. The field is absent on success.
