@@ -87,6 +87,38 @@ def test_drop_during_poll_never_repeats_submission(job, monkeypatch, capsys, tmp
     assert "background_options" not in body and "service_tier" not in body
 
 
+@pytest.mark.parametrize("status,code", [("completed", 0), ("incomplete", 1)])
+def test_generation_preserves_only_reported_cache_counts(job, monkeypatch, capsys, status, code):
+    details = {"cached_tokens": 0, "cache_write_tokens": 456, "private": "sensitive"}
+    usage = dict(FINAL["usage"], input_tokens_details=details)
+    job.replies.extend([ACCEPTED, dict(FINAL, status=status, usage=usage)])
+    assert run(monkeypatch, "--openai-completion-window", "2h", "--apply", "--apply-json", "--local-first") == code
+    out, err = capsys.readouterr()
+    receipt = json.loads(out)
+    assert receipt["ok"] is (code == 0)
+    assert receipt["generation"] == {
+        "model": "gpt-6.3-astra", "prompt_tokens": 600, "completion_tokens": 80, "total_tokens": 680,
+        "prompt_tokens_details": {"cached_tokens": 0, "cache_write_tokens": 456},
+    }
+    assert "sensitive" not in out + err
+    assert [request.method for request in job.requests] == ["POST", "GET"]
+
+
+@pytest.mark.parametrize("details", [
+    {"cached_tokens": 502, "cache_write_tokens": 99}, {"cached_tokens": -1},
+    {"cached_tokens": True}, {"cache_write_tokens": "sensitive"}, {"cache_write_tokens": 4.0},
+    {"unknown": 123}, None, [],
+])
+def test_bad_cache_details_do_not_invalidate_generation(job, monkeypatch, capsys, details):
+    job.replies.append(dict(FINAL, usage=dict(FINAL["usage"], input_tokens_details=details)))
+    assert run(monkeypatch, "--apply", "--apply-json", "--local-first") == 0
+    out, err = capsys.readouterr()
+    assert "sensitive" not in out + err
+    generation = json.loads(out)["generation"]
+    assert "prompt_tokens_details" not in generation
+    assert generation["prompt_tokens"] == 600 and generation["total_tokens"] == 680
+
+
 @pytest.mark.parametrize("window", ["2h", "8h"])
 def test_delayed_proposal_uses_standard_and_polls_one_id(job, monkeypatch, tmp_path, capsys, window):
     job.replies.extend([ACCEPTED] * 12 + [httpx.ReadTimeout("lost"), POLLING, FINAL])

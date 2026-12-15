@@ -109,6 +109,33 @@ def test_apply_json_has_one_result_even_with_false_status_in_source(tmp_path, mo
     assert (tmp_path / "ok.txt").read_text() == new + "\n"
 
 
+@pytest.mark.parametrize("openai", [True, False])
+@pytest.mark.parametrize("reason", ["stop", "length"])
+def test_cache_counts_for_openai_chat_only(tmp_path, monkeypatch, capsys, openai, reason):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("OPENAI_API_KEY", "dummy")
+    monkeypatch.setenv("NANOGPT_API_KEY", "dummy")
+    (tmp_path / "one.txt").write_text("old\n")
+    flags = ["--openai"] if openai else []
+    monkeypatch.setattr(sys, "argv", [
+        "patchling", "edit", "one.txt", "--apply", "--apply-json", "--local-first", "--nowarn", "--nobeep", *flags,
+    ])
+    details = SimpleNamespace(cached_tokens=4, cache_write_tokens=None, other="sensitive")
+    usage = SimpleNamespace(prompt_tokens=8, completion_tokens=9, prompt_tokens_details=details)
+    reply = core._completion.completion("```diff\n" + change("one.txt") + "```", usage, reason)
+    client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=lambda **kw: reply)))
+    monkeypatch.setattr(core, "OpenAI", lambda **kwargs: client)
+    assert core.main() == (0 if reason == "stop" else 1)
+    out, err = capsys.readouterr()
+    assert "sensitive" not in out + err
+    generation = json.loads(out)["generation"]
+    assert generation["total_tokens"] == 17
+    if openai:
+        assert generation["prompt_tokens_details"] == {"cached_tokens": 4}
+    else:
+        assert "prompt_tokens_details" not in generation
+
+
 @pytest.mark.parametrize("reason,usage,pricing,expected", [
     ("length", {"prompt_tokens": 48267, "completion_tokens": 17000}, None, (48267, 17000)),
     ("content_filter", None, {"inputTokens": "13", "outputTokens": 4}, (13, 4)),

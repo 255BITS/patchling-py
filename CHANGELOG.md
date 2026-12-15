@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `--openai --apply-json` preserves the reported prompt cache read and write counts on complete and incomplete generation replies. These counts are included in the input total.
+
 - Added `--openai-completion-window` for unattended OpenAI background proposals. Select `2h` or `8h` to use Standard processing with a longer polling deadline. The default remains `soonest`.
 
 - Both CLIs now honor `--local-first` within multi-hunk repair windows. A mismatch in one hunk no longer forces model requests for locally applicable hunks in the same section when each can be located independently.

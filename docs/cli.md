@@ -219,6 +219,12 @@ contain source text.
   retains any reported token counts. In that case `ok` is false, `apply` is
   null and the CLI discards the partial proposal. Include these counts when
   adding up the cost of retries.
+* With `--openai`, `generation.prompt_tokens_details` can include
+  `cached_tokens` (reads) and `cache_write_tokens` (writes). Both count
+  toward `prompt_tokens`. With 600 input tokens, 250 reads and 50 writes,
+  300 input tokens remain at the ordinary rate. Missing counts are unknown.
+  A reported zero is preserved. Impossible counts are omitted. Use the
+  provider's billing records for the rates and any discounts.
 * A transport timeout during diff generation adds `"generation_error": "timeout"`.
   The CLI exits with failure, leaves `generation`, `repair` and `apply` null,
   and preserves any earlier filter counts. The provider may have processed

@@ -586,6 +586,7 @@ def call_llm_for_diff(
     on_usage: Callable[[dict[str, int]], None] | None = None,
     call_llm: Callable[..., Any] | None = None,
     _cli_logger: logging.Logger | None = None,
+    _cli_cache: dict[str, int] | None = None,
 ) -> tuple[str, str, int, int, int]:
     if call_llm is None:
         from .core import call_llm
@@ -596,7 +597,7 @@ def call_llm_for_diff(
                             temperature, max_tokens, budget_tokens, on_token, timeout, _cli_logger,
                             reasoning_effort=reasoning_effort)
     response = call_llm(api_key=resolve_api_key(api_key), base_url=base_url, **request)
-    return _parse_diff_response(response, start_time, on_usage, _cli_logger)
+    return _parse_diff_response(response, start_time, on_usage, _cli_logger, _cli_cache)
 
 
 def _diff_prompts(system_prompt, user_prompt, model):
@@ -647,14 +648,17 @@ def _diff_request(system_prompt, user_prompt, files_content, model, base_url, im
     return request
 
 
-def _parse_diff_response(response, start_time, on_usage, _cli_logger=None):
+def _parse_diff_response(response, start_time, on_usage, _cli_logger=None, _cli_cache=None):
     log = _cli_logger or logger
     full_response = _completion.assistant_text(response).strip()
     if log.isEnabledFor(logging.DEBUG):
         log.debug("Debug: Raw LLM Response\n---\n%s\n---", full_response)
+    usage = _completion.field(response, "usage")
     prompt_tokens, completion_tokens, total_tokens = _completion.token_counts(
-        _completion.field(response, "usage"), pricing=_completion.field(response, "x_nanogpt_pricing")
+        usage, pricing=_completion.field(response, "x_nanogpt_pricing")
     )
+    if _cli_cache is not None:
+        _cli_cache.update(_completion.prompt_cache_counts(usage, prompt_tokens))
 
     minutes, seconds = divmod(int(time.monotonic() - start_time), 60)
     time_str = f"{minutes}m {seconds}s" if minutes else f"{seconds}s"
@@ -2318,6 +2322,9 @@ def _run_cli(args, report=None):
 
     generate_max_tokens = args.max_tokens if args.max_tokens is not None else 30000
     transport = {}
+    cache = {}
+    if report is not None and args.openai:
+        transport["_cli_cache"] = cache
     if getattr(args, "openai_background", False):
         window = getattr(args, "openai_completion_window", None)
         transport["call_llm"] = (partial(_background.generate, completion_window=window)
@@ -2364,6 +2371,8 @@ def _run_cli(args, report=None):
             if report is not None:
                 report["generation"] = dict(model=args.model, prompt_tokens=prompt,
                                             completion_tokens=completion, total_tokens=total)
+                if args.openai and exc.prompt_cache:
+                    report["generation"]["prompt_tokens_details"] = exc.prompt_cache
             print(f"The provider reported {total} tokens for incomplete generation with {args.model}.")
         print(f"Diff generation failed. No proposal saved or applied. {exc}")
         return 1
@@ -2371,6 +2380,8 @@ def _run_cli(args, report=None):
     if report is not None:
         report["generation"] = dict(model=args.model, prompt_tokens=prompt_tokens,
                                     completion_tokens=completion_tokens, total_tokens=total_tokens)
+        if cache:
+            report["generation"]["prompt_tokens_details"] = cache
     if total_tokens:
         print(f"The provider reported {total_tokens} tokens for generation with {args.model}.")
         if VERBOSE:
