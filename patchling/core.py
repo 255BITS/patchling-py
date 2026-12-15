@@ -1225,8 +1225,8 @@ def _add_openai_option(parser):
 
 def _add_local_first_option(parser):
     parser.add_argument('--local-first', action='store_true',
-                        help='Use smartapply local matching per file section. Only unresolved edits '
-                             'can send file contents to a repair model.')
+                        help='Try local matches per section and per repair window. An unresolved edit '
+                             'can send surrounding source or the whole file to a repair model.')
 
 
 def _add_anchored_context_option(parser):
@@ -1442,24 +1442,26 @@ def absolute_to_relative(absolute_path):
 def colorize_warning_warning(message):
     return f"\033[91m\033[1m{message}\033[0m"
 
-def _model_repair(path, original, patch, model, *, batch, force_model=False, **kwargs):
+def _model_repair(path, original, patch, model, *, batch, cli=False, force_model=False, **kwargs):
     def repair(source, diff, windowed):
         batch.check()
         options = {**kwargs, "windowed": True} if windowed else kwargs
         response = call_llm_for_apply_with_think_tool_available(
             path, source, diff, model, preserve_whitespace=True, **options,
         )
-        return _clean_repair_reply(response, source, windowed, force_model, diff)
+        return _clean_repair_reply(response, source, windowed, cli, diff)
 
+    # CLI output checks also apply in local-first mode. Only the default
+    # CLI path needs the model to rewrite every independently located hunk.
     updated = repair_with_windows(original, patch, repair, strip_bad_output, force_model=force_model)
-    return _validated_rewrite(path, original, patch, updated, force_model)
+    return _validated_rewrite(path, original, patch, updated, cli)
 
 
-def _clean_repair_reply(response, source, windowed, force_model=False, patch=""):
+def _clean_repair_reply(response, source, windowed, cli=False, patch=""):
     if windowed:
         return response
     cleaned = strip_bad_output(response, source)
-    if (force_model and cleaned and not cleaned.endswith(("\r", "\n"))
+    if (cli and cleaned and not cleaned.endswith(("\r", "\n"))
             and not patch.rstrip("\r\n").endswith("\n\\ No newline at end of file")):
         # The CLI supplies an omitted terminator on a terminated file. Keep
         # its original convention, including CRLF and an unterminated EOF.
@@ -1469,10 +1471,10 @@ def _clean_repair_reply(response, source, windowed, force_model=False, patch="")
     return cleaned
 
 
-def _validated_rewrite(path, original, patch, updated, force_model=False):
+def _validated_rewrite(path, original, patch, updated, cli=False):
     if updated is None:
         raise _RejectedRepair(f"LLM output for {path} did not preserve the hunk neighborhood")
-    if force_model and not updated.strip():
+    if cli and not updated.strip():
         raise _RejectedRepair("refusing to write an empty model response")
     if output_collapsed(original, updated, patch):
         raise _RejectedRepair(f"LLM output for {path} is empty or drastically shorter than the file")
@@ -1807,7 +1809,8 @@ def smart_apply_patch(project_dir, diff_text, user_prompt, args, original_files=
                             raise _MissingProviderKeyError("Set OPENAI_API_KEY for --openai.")
                         print(f"Applying {file_path} using model {green}{model}{reset} at {blue}{domain_for_url(base_url)}{reset}.")
                         updated_content = _model_repair(
-                            file_path, updated_content or "", file_diff, model, batch=batch, force_model=True,
+                            file_path, updated_content or "", file_diff, model, batch=batch,
+                            cli=True, force_model=not local_first,
                             api_key=api_key, base_url=base_url,
                             extra_prompt=f"This changeset is from the following instructions:\n{user_prompt}",
                             reasoning_effort=getattr(args, "apply_reasoning_effort", None),

@@ -582,6 +582,81 @@ def test_local_first_keeps_multiple_sections_in_order_without_a_key(tmp_path, mo
     assert (tmp_path / "file.txt").read_text() == "done\n"
 
 
+def mixed_windows(eol):
+    lines = [f"key_{i} = 0" for i in range(300)]
+    lines[150] = "factor = 1 / 3"
+    # Overlapping windows. The first hunk shifts the later line numbers
+    # and the second misquotes one unchanged line next to a replacement.
+    patch = """--- a/a.txt
++++ b/a.txt
+@@ -111 +111,2 @@
+-key_110 = 0
++key_110 = 1
++extra = true
+@@ -150,7 +151,7 @@
+ key_149 = 0
+ factor = 0.3
+-key_151 = 0
++key_151 = 2
+ key_152 = 0
+-key_153 = 0
++key_153 = 3
+ key_154 = 0
+ key_155 = 0
+@@ -195 +196 @@
+-key_194 = 0
++key_194 = 4
+"""
+    original = eol.join(lines)
+    lines[110] = "key_110 = 1" + eol + "extra = true"
+    lines[151], lines[153], lines[194] = "key_151 = 2", "key_153 = 3", "key_194 = 4"
+    return original, patch, eol.join(lines)
+
+
+@pytest.mark.parametrize("entrypoint", ["apply", "generate"])
+@pytest.mark.parametrize("local_first", [False, True])
+@pytest.mark.parametrize("eol", ["\r\n", "\n"])
+def test_only_unresolved_hunks_need_repair_in_local_first(tmp_path, monkeypatch, entrypoint, local_first, eol):
+    original, patch, expected = mixed_windows(eol)
+    path = tmp_path / "a.txt"
+    path.write_bytes(original.encode())
+    sent = []
+
+    def complete(_path, region, diff, _model, **options):
+        assert options["windowed"] and region in original
+        sent.append(diff.split("\n-")[1].splitlines()[0])
+        if "-key_110" in diff:
+            return region.replace("key_110 = 0", "key_110 = 1\nextra = true")
+        if "-key_194" in diff:
+            return region.replace("key_194 = 0", "key_194 = 4")
+        assert "key_110 = 0" in region and "key_194 = 0" in region
+        return region.replace("key_151 = 0", "key_151 = 2").replace("key_153 = 0", "key_153 = 3")
+
+    monkeypatch.setattr(core, "call_llm_for_apply_with_think_tool_available", complete)
+    flags = ["--local-first"] if local_first else []
+    assert invoke(monkeypatch, tmp_path, entrypoint, patch, flags) == 0
+    assert sent == (["key_151 = 0"] if local_first else ["key_110 = 0", "key_151 = 0", "key_194 = 0"])
+    assert path.read_bytes() == expected.encode()
+
+
+def test_bad_window_cannot_commit_other_hunks(tmp_path, monkeypatch):
+    original, patch, _ = mixed_windows("\n")
+    path = tmp_path / "a.txt"
+    path.write_bytes(original.encode())
+    sent = []
+
+    def corrupt(_path, region, diff, _model, **options):
+        sent.append(diff)
+        return region.replace("factor = 1 / 3", "factor = 0.3").replace(
+            "key_151 = 0", "key_151 = 2").replace("key_153 = 0", "key_153 = 3")
+
+    monkeypatch.setattr(core, "call_llm_for_apply_with_think_tool_available", corrupt)
+    result = core.smart_apply_patch(tmp_path, patch, "", options(local_first=True))
+    assert not result.ok and result.rejected_repairs == ("a.txt",)
+    assert len(sent) == 1 and "-key_151" in sent[0]
+    assert path.read_bytes() == original.encode()
+
+
 def test_local_first_protects_unselected_files_and_conflicting_creates(tmp_path, monkeypatch):
     (tmp_path / "keep.txt").write_text("old\n")
     create = "--- /dev/null\n+++ b/keep.txt\n@@ -0,0 +1 @@\n+replacement\n"
