@@ -31,7 +31,7 @@ def job(tmp_path, monkeypatch, fake_tiktoken):
     monkeypatch.setenv("PATCHLING_LLM_API_KEY", "unrelated-secret")
     monkeypatch.setenv("PATCHLING_LLM_BASE_URL", "https://elsewhere.example/v1")
     (tmp_path / "a.txt").write_text("old\n")
-    job = SimpleNamespace(now=0, requests=[], replies=[])
+    job = SimpleNamespace(now=0, requests=[], replies=[], times=[])
     clock = SimpleNamespace(monotonic=lambda: job.now, sleep=lambda t: setattr(job, "now", job.now + t))
     monkeypatch.setattr(_background, "time", clock)
     original = httpx.Client
@@ -40,6 +40,7 @@ def job(tmp_path, monkeypatch, fake_tiktoken):
         assert request.headers["authorization"] == "Bearer openai-test-key"
         assert b"unrelated-secret" not in request.content
         job.requests.append(request)
+        job.times.append(job.now)
         out = job.replies.pop(0)
         if isinstance(out, Exception):
             raise out
@@ -83,6 +84,59 @@ def test_drop_during_poll_never_repeats_submission(job, monkeypatch, capsys, tmp
     assert body["model"] == "gpt-6.3-astra" and "temperature" not in body
     assert "File: a.txt" in body["input"][0]["content"] and body["instructions"]
     assert "tools" not in body
+    assert "background_options" not in body and "service_tier" not in body
+
+
+@pytest.mark.parametrize("window", ["2h", "8h"])
+def test_delayed_proposal_uses_standard_and_polls_one_id(job, monkeypatch, tmp_path, capsys, window):
+    job.replies.extend([ACCEPTED] * 12 + [httpx.ReadTimeout("lost"), POLLING, FINAL])
+    assert run(monkeypatch, "--openai-completion-window", window, "--apply", "--apply-json", "--local-first") == 0
+    assert json.loads(capsys.readouterr().out)["repair"]["requests"] == 0
+    assert (tmp_path / "a.txt").read_text() == "new\n"
+    body = json.loads(job.requests[0].content)
+    assert body["background"] is True and body["store"] is False
+    assert body["background_options"] == {"completion_window": window}
+    assert body["service_tier"] == "default" and "stream" not in body
+    assert body["reasoning"] == {"effort": "xhigh"}
+    assert job.requests[0].method == "POST"
+    assert all(req.method == "GET" and str(req.url) == BASE+"/"+KEY for req in job.requests[1:])
+    assert job.times[-2] - job.times[-3] == 60
+    assert job.times[-1] - job.times[-2] == 10
+
+
+@pytest.mark.parametrize("args,deadline", [
+    ([], 1800), (["soonest"], 1800), (["2h"], 9000), (["8h"], 30600),
+    (["8h", "--generation-timeout", "40"], 40),
+])
+def test_target_and_provider_deadline_are_independent(job, monkeypatch, capsys, args, deadline):
+    job.replies.extend([ACCEPTED, httpx.Response(429, headers={"Retry-After": "60000"})])
+    flags = ["--openai-completion-window", *args] if args else []
+    assert run(monkeypatch, "--apply", "--apply-json", *flags) == 1
+    assert json.loads(capsys.readouterr().out)["generation_error"] == "background_pending"
+    assert [req.method for req in job.requests] == ["POST", "GET"] and job.now == deadline
+    if deadline == 1800:
+        body = json.loads(job.requests[0].content)
+        assert "background_options" not in body and "service_tier" not in body
+
+
+@pytest.mark.parametrize("flags", [
+    ["--openai", "--openai-completion-window", "2h"],
+    ["--openai-completion-window", "soonest"],
+    ["--openai-background", "--openai-completion-window", "8h"],
+    ["--openai", "--openai-background", "--openai-completion-window", "3h"],
+])
+def test_invalid_window_stops_before_filtering(job, monkeypatch, flags):
+    monkeypatch.setattr(sys, "argv", ["patchling", "edit", "a.txt", "--call", "--filter-relevant", *flags])
+    with pytest.raises(SystemExit) as exc:
+        core.main()
+    assert exc.value.code == 2 and not job.requests
+
+
+def test_rejected_window_never_reposts_at_regular_prices(job, monkeypatch, tmp_path):
+    job.replies.append(httpx.Response(400, json={"error": {"message": "unsupported window"}}))
+    assert run(monkeypatch, "--openai-completion-window", "2h", "--call") == 1
+    assert [req.method for req in job.requests] == ["POST"]
+    assert not (tmp_path / "diff.patch").exists()
 
 
 def test_review_file_with_image_and_intermediate_commentary(job, monkeypatch, tmp_path):
