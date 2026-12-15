@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `--anchored-context` can preserve an unchanged line quoted with one missing substring between independently anchored replacements.
+
 - `--apply-json` reports a server error on the initial OpenAI background submission separately from a polling failure. The CLI still submits only once.
 
 - `--anchored-context` can match a replacement when two exact context lines reach the start or end of the file. Only the outermost context line on the opposite side may differ.

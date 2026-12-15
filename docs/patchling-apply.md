@@ -48,8 +48,9 @@ insufficient to reproduce the result.
 
 When generation used `--anchored-context`, include it on both commands
 above. This adds a fallback for a single stale context row near the edge
-of a hunk with unique exact lines on both sides of the change. It keeps
-the actual source row. See the [matching conditions](cli.md#scope-and-options).
+of a hunk or a shortened quote between separate replacements. Both
+require unique exact lines and preserve the actual source row.
+See the [matching conditions](cli.md#scope-and-options).
 It requires `--smart-match` in offline modes. For model-assisted application
 use it with `--local-first`. All other modes reject this flag.
 

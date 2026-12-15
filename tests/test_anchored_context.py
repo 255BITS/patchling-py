@@ -138,3 +138,71 @@ def test_last_hunk_can_match_after_an_independent_change():
     original, patch = boundary_case(-1, left=LEFT[:2])
     patch = patch.replace("@@ -90", "@@ -1 +1 @@\n-prefix\n+updated\n@@ -90")
     assert attempt("prefix\n" + original, patch) is None
+
+
+LABEL = "        title_for_section('overview', active, metadata)"
+QUOTE = LABEL.replace(" active,", "")
+OTHER = "notify_observers(previous)"
+REVISED = "notify_observers(current)"
+
+
+def grouped_case(*, left=LEFT, right=RIGHT, gap=("prepare()", "refresh()", QUOTE, "flush()", "done()"),
+                 label=LABEL, removed=OLD, added=(NEW, "update()"), other=OTHER, revised=(REVISED,)):
+    real = [*left, *([removed] if removed else []), *(label if s == QUOTE else s for s in gap),
+            *([other] if other else []), *right]
+    body = [*(" " + s for s in left), *(["-" + removed] if removed else []), *("+" + s for s in added),
+            *(" " + s for s in gap), *(["-" + other] if other else []), *("+" + s for s in revised),
+            *(" " + s for s in right)]
+    count = sum(not s.startswith("-") for s in body)
+    header = f"--- a/a.txt\n+++ b/a.txt\n@@ -60,{len(real)} +60,{count} @@"
+    return "\n".join(real) + "\n", "\n".join([header, *body]) + "\n"
+
+
+@pytest.mark.parametrize("eol", ["\n", "\r\n"])
+def test_grouped_replacements_keep_the_source_row(eol):
+    original, patch = grouped_case()
+    original = ("start\n" + original).replace("\n", eol)
+    expected = original.replace(OLD, NEW + eol + "update()").replace(OTHER, REVISED)
+    assert _apply_unified(original, patch, exact_positions=False, edge_context=True) is None
+    assert _apply_unified(original, patch, exact_positions=True, anchored_context=True) is None
+    assert attempt(original, patch) == expected
+    assert _try_cli_match("a.txt", original, patch, anchored_context=True)[1] == expected
+
+
+def test_grouped_edits_respect_previous_hunks():
+    original, patch = grouped_case()
+    first = "@@ -1 +1,2 @@\n-head\n+begin\n+again\n"
+    patch = patch.replace("@@ -60", first + "@@ -60")
+    assert attempt("head\n" + original, patch) == (
+        "begin\nagain\n" + original.replace(OLD, NEW + "\nupdate()").replace(OTHER, REVISED)
+    )
+    # Even a unique location cannot overlap an earlier replacement.
+    assert attempt(original, patch.replace("-head\n", "-" + LEFT[0] + "\n")) is None
+
+
+@pytest.mark.parametrize("original,patch", [
+    grouped_case(left=LEFT[:2]), grouped_case(right=RIGHT[:2]),
+    grouped_case(left=("a", "b", "c")), grouped_case(right=("a", "b", "c")),
+    grouped_case(gap=("a", QUOTE, "b", "c")), grouped_case(gap=("a", "b", QUOTE, "c")),
+    grouped_case(added=()), grouped_case(revised=()), grouped_case(added=("  ",)),
+    grouped_case(removed=""), grouped_case(other=""), grouped_case(removed="short"),
+    grouped_case(other="short"), grouped_case(other=OLD),
+    grouped_case(label=LABEL.replace("active", "x" * 1024)),
+    grouped_case(label=LABEL.replace("overview", "overview2")),
+    grouped_case(label=LABEL.replace("metadata", "extra")),
+    grouped_case(label=QUOTE[1:]), grouped_case(label=QUOTE + " and more"),
+    grouped_case(label=QUOTE.replace("title", "x title")),  # short prefix
+    grouped_case(label=QUOTE[:-3] + "data" + QUOTE[-3:]),  # short suffix
+])
+def test_grouped_edits_require_separation_and_a_single_interior_omission(original, patch):
+    assert attempt(original, patch) is None
+
+
+def test_grouped_edits_require_every_anchor_and_all_other_rows():
+    original, patch = grouped_case()
+    for extra in (OLD, OTHER, "\n".join(LEFT), "\n".join(RIGHT)):
+        assert attempt(original + extra + "\n", patch) is None
+    for extra in (OLD, OTHER, "refresh()", "prepare()", RIGHT[0]):
+        assert attempt(original.replace(extra, extra + "_changed"), patch) is None
+    assert attempt(original, patch + "\\ No newline at end of file\n") is None
+    assert attempt(original[:-20], patch) is None
