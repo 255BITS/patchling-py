@@ -19,7 +19,9 @@ class IncompleteCompletionError(RuntimeError):
         super().__init__(*args)
         # Save only the numeric usage on failures. A truncated reply may
         # contain sensitive code, even when no patch can be recovered.
-        self.token_usage = token_counts(field(response, "usage"), pricing=field(response, "x_nanogpt_pricing"))
+        usage = field(response, "usage")
+        self.token_usage = token_counts(usage, pricing=field(response, "x_nanogpt_pricing"))
+        self.prompt_cache = prompt_cache_counts(usage, self.token_usage[0])
 
 
 def field(obj, name, default=None):
@@ -45,6 +47,22 @@ def token_counts(usage, *, pricing=None) -> tuple[int, int, int]:
         prompt = count(field(usage, "prompt_tokens") or field(usage, "input_tokens"))
         completion = count(field(usage, "completion_tokens") or field(usage, "output_tokens"))
     return prompt, completion, count(field(usage, "total_tokens")) or (prompt + completion)
+
+
+def prompt_cache_counts(usage, prompt):
+    """Read optional, disjoint subsets of input tokens from Responses or Chat."""
+    details = field(usage, "input_tokens_details")
+    if details is None:
+        details = field(usage, "prompt_tokens_details")
+    result = {}
+    for key in ("cached_tokens", "cache_write_tokens"):
+        n = field(details, key)
+        if n is None:
+            continue
+        if type(n) is not int or n < 0:
+            return {}
+        result[key] = n
+    return result if sum(result.values()) <= prompt else {}
 
 
 def check_finish_reason(reason, part=None, *, response=None):
