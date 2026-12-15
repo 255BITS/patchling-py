@@ -144,6 +144,52 @@ def test_never_follows_redirects_or_changed_ids(job, monkeypatch, tmp_path, caps
     assert not (tmp_path / "diff.patch").exists()
 
 
+@pytest.mark.parametrize("status,headers,seconds", [
+    (500, {}, 0), (503, {"Retry-After": "30"}, 30),
+    (502, {"Retry-After": "later"}, None), (504, {"Retry-After": "9" * 40}, None),
+])
+def test_submission_server_error_is_one_post_with_no_proposal(job, monkeypatch, capsys, tmp_path,
+                                                              status, headers, seconds):
+    job.replies.append(httpx.Response(status, headers=headers, json={"error": {"message": "sensitive"}}))
+    assert run(monkeypatch, "--apply", "--apply-json", "--save-diff", "out.patch") == 1
+    out, err = capsys.readouterr()
+    receipt = json.loads(out)
+    assert receipt["ok"] is False and receipt["generation_error"] == "background_submission"
+    assert receipt["generation_http_status"] == status and receipt["generation_retry_after"] == seconds
+    assert all(receipt[k] is None for k in ("generation", "repair", "apply"))
+    assert [req.method for req in job.requests] == ["POST"] and job.now == 0
+    assert "sensitive" not in out + err and "openai-test-key" not in out + err
+    assert f"HTTP {status}" in err and "unknown" in err
+    assert not (tmp_path / "out.patch").exists() and (tmp_path / "a.txt").read_text() == "old\n"
+
+
+@pytest.mark.parametrize("reply", [
+    httpx.Response(429, text="HTTP 500"), httpx.Response(401, text="background_submission"),
+    httpx.Response(500, json=ACCEPTED), httpx.Response(503, json={"error": {"response_id": KEY}}),
+    httpx.Response(500, json={"usage": FINAL["usage"]}), httpx.Response(500, json=[FINAL]),
+    httpx.Response(200, text="HTTP 500 background_submission"),
+])
+def test_ambiguous_results_or_other_statuses_do_not_signal_a_server_error(job, monkeypatch, capsys, reply):
+    job.replies.append(reply)
+    assert run(monkeypatch, "--apply", "--apply-json") == 1
+    receipt = json.loads(capsys.readouterr().out)
+    assert "generation_error" not in receipt and "generation_http_status" not in receipt
+    assert [req.method for req in job.requests] == ["POST"]
+
+
+def test_post_gateway_error_without_json_and_polling_failure_are_distinct(job, monkeypatch, capsys):
+    job.replies.append(httpx.Response(502, text="sensitive"))
+    assert run(monkeypatch, "--apply", "--apply-json") == 1
+    out, err = capsys.readouterr()
+    assert "sensitive" not in out + err and json.loads(out)["generation_error"] == "background_submission"
+    job.replies.extend([ACCEPTED, httpx.Response(500, text="sensitive")])
+    assert run(monkeypatch, "--apply", "--apply-json", "--generation-timeout", "4") == 1
+    out, err = capsys.readouterr()
+    receipt = json.loads(out)
+    assert receipt["generation_error"] == "background_pending" and "generation_http_status" not in receipt
+    assert "sensitive" not in out + err and [req.method for req in job.requests] == ["POST", "POST", "GET"]
+
+
 def test_pending_timeout_is_distinct_from_submission_timeout(job, monkeypatch, capsys):
     job.replies.extend([ACCEPTED, httpx.ReadTimeout("sensitive")])
     assert run(monkeypatch, "--apply", "--apply-json", "--generation-timeout", "4") == 1

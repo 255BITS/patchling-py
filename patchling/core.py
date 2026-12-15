@@ -2325,6 +2325,13 @@ def _run_cli(args, report=None):
                 _cli_logger=cli_logger,
                 **transport,
             )
+    except _background.SubmissionServerError as exc:
+        if report is not None:
+            report.update(generation_error="background_submission", generation_http_status=exc.status,
+                          generation_retry_after=exc.retry_after)
+        print(f"{exc} No job ID or proposal received. Provider usage is unknown. "
+              "A new generation can incur another charge.")
+        return 1
     except _background.PendingResponseError:
         if report is not None:
             report["generation_error"] = "background_pending"
