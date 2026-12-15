@@ -7,6 +7,10 @@ import httpx
 
 from ._completion import IncompleteCompletionError, completion
 
+# Seconds to allow for the provider's target, in addition to the ordinary
+# client timeout. An explicit --generation-timeout always replaces the total.
+WINDOW_SECONDS = {"soonest": 0, "2h": 7200, "8h": 28800}
+
 
 class PendingResponseError(RuntimeError):
     """The provider accepted a job but we could not obtain its result."""
@@ -95,7 +99,7 @@ def _decode(reply):
     return data
 
 
-def _wait(client, data, deadline):
+def _wait(client, data, deadline, *, queue_interval=10.0):
     # A GET can safely be retried on a dropped connection. Never resubmit
     # the original POST, even if the final result becomes unavailable.
     key = data.get("id")
@@ -107,7 +111,7 @@ def _wait(client, data, deadline):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise PendingResponseError("Timed out waiting for the accepted OpenAI response.")
-        delay = min(10.0, delay * 1.5)
+        delay = min(queue_interval if data["status"] == "queued" else 10.0, delay * 1.5)
         try:
             reply = client.get("responses/" + key, timeout=min(60, remaining))
         except httpx.TransportError:
@@ -120,11 +124,13 @@ def _wait(client, data, deadline):
         data = _decode(reply)
         if data.get("id") != key:
             raise ValueError("OpenAI returned a different response ID.")
+        if data.get("status") == "in_progress":
+            delay = min(delay, 10.0)
     return _completed(data)
 
 
 def generate(*, api_key, base_url, model, messages, max_tokens, reasoning_effort=None, timeout=None,
-             temperature=None, budget_tokens=None):
+             temperature=None, budget_tokens=None, completion_window="soonest"):
     """Adapt the CLI's generation inputs and return the usual completion."""
     if base_url != "https://api.openai.com/v1" or not api_key:
         raise ValueError("Background generation requires direct OpenAI credentials.")
@@ -135,7 +141,12 @@ def generate(*, api_key, base_url, model, messages, max_tokens, reasoning_effort
         body["reasoning"] = {"effort": reasoning_effort}
     if temperature is not None and temperature != 1.0 and not re.match(r"^gpt-6(?:[.-]|$)", model):
         body["temperature"] = temperature
-    seconds = timeout if timeout is not None else 1800
+    if completion_window not in WINDOW_SECONDS:
+        raise ValueError("Invalid OpenAI background completion window.")
+    if completion_window != "soonest":
+        body["background_options"] = {"completion_window": completion_window}
+        body["service_tier"] = "default"
+    seconds = timeout if timeout is not None else 1800 + WINDOW_SECONDS[completion_window]
     with httpx.Client(base_url=base_url + "/", headers={"Authorization": "Bearer " + api_key},
                       follow_redirects=False) as client:
         deadline = time.monotonic() + seconds
@@ -145,4 +156,4 @@ def generate(*, api_key, base_url, model, messages, max_tokens, reasoning_effort
             raise
         except httpx.RequestError:
             raise ValueError("Could not confirm submission to OpenAI Responses.") from None
-        return _wait(client, data, deadline)
+        return _wait(client, data, deadline, queue_interval=60.0 if completion_window != "soonest" else 10.0)

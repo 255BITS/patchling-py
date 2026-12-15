@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added `--openai-completion-window` for unattended OpenAI background proposals. Select `2h` or `8h` to use Standard processing with a longer polling deadline. The default remains `soonest`.
+
 - Both CLIs now honor `--local-first` within multi-hunk repair windows. A mismatch in one hunk no longer forces model requests for locally applicable hunks in the same section when each can be located independently.
 
 - `--anchored-context` can preserve an unchanged line quoted with one missing substring between independently anchored replacements.

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from functools import cache
+from functools import cache, partial
 import asyncio
 from contextlib import asynccontextmanager, redirect_stdout
 from http.client import HTTPException
@@ -1283,6 +1283,9 @@ def parse_arguments():
     parser.add_argument('--generation-timeout', type=float, help='Provider timeout in seconds for each generation attempt.')
     parser.add_argument('--openai-background', action='store_true',
                         help='With --openai, submit one Responses API diff and poll it. Temporarily stores the response.')
+    parser.add_argument('--openai-completion-window', choices=tuple(_background.WINDOW_SECONDS),
+                        help='With --openai-background, request a completion target for one diff. '
+                             '2h and 8h select Standard processing on eligible models. Default is soonest.')
     parser.add_argument('--apply-reasoning-effort', type=_effort, help='Independent reasoning effort for --apply, e.g. none.')
     parser.add_argument('--filter-reasoning-effort', type=_effort, help='Override the relevance model’s default effort.')
     parser.add_argument(
@@ -1386,6 +1389,8 @@ def parse_arguments():
         parser.error("--generation-timeout must be finite and positive.")
     if args.openai_background and not args.openai:
         parser.error("--openai-background requires --openai.")
+    if args.openai_completion_window and not args.openai_background:
+        parser.error("--openai-completion-window requires --openai-background.")
     if not 0 <= args.temperature <= 2:
         parser.error("--temperature must be between 0 and 2.")
     # Do not silently send an unfiltered prompt when a caller supplied
@@ -2312,7 +2317,11 @@ def _run_cli(args, report=None):
         sys.exit(0)
 
     generate_max_tokens = args.max_tokens if args.max_tokens is not None else 30000
-    transport = {"call_llm": _background.generate} if getattr(args, "openai_background", False) else {}
+    transport = {}
+    if getattr(args, "openai_background", False):
+        window = getattr(args, "openai_completion_window", None)
+        transport["call_llm"] = (partial(_background.generate, completion_window=window)
+                                 if window else _background.generate)
     try:
         with cli_diagnostics(args.verbose) as cli_logger:
             full_text, diff_text, prompt_tokens, completion_tokens, total_tokens = call_llm_for_diff(

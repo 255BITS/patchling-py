@@ -87,6 +87,25 @@ patchling "Simplify the renderer" src/ --openai --openai-background --call \
 
 Use this option only if [OpenAI's temporary background storage](https://developers.openai.com/api/docs/guides/background) is acceptable for the selected files. Patchling sends `store: false`, but polling still requires temporary retention. The ID lives only in the running process. Stopping the CLI or reaching its deadline can leave a billable job running. Starting the command again creates a new job. Only completed assistant text can become a proposal.
 
+#### Unattended proposals
+
+When a proposal can wait, request a completion window for that one generation.
+
+```bash
+patchling "Simplify the renderer" src/ --openai --openai-background --call \
+  --model gpt-6.3-astra --openai-completion-window 2h
+```
+
+| Window | Processing | Default client deadline |
+| --- | --- | --- |
+| `soonest` (default) | Provider default | 30 minutes |
+| `2h` | Standard | 2 hours 30 minutes |
+| `8h` | Standard | 8 hours 30 minutes |
+
+OpenAI offers [discounted model tokens on eligible requests](https://developers.openai.com/api/docs/guides/background#use-discounted-completion-windows). The window is a target starting at acceptance. Each successive proposal has its own window. Check model support and shared Batch/Background limits before queuing work. A rejected window stops the command without a higher-priced fallback.
+
+`--generation-timeout` replaces the entire client deadline in seconds, including the polling allowance. A shorter timeout can leave a paid proposal running after the CLI exits. Filtering and repair keep their usual pricing and deadlines.
+
 ## Scope and options
 
 With no paths, Patchling scans the current directory. A directory scan skips symlinks, Git metadata and undecodable text. Built-in patterns exclude dotfiles, `prompt.txt`, `diff.patch` and some document and patch formats. The scanner reads Git-style patterns from `.gitignore` and then `.gptignore` in the working directory. A later `!` rule can re-include an ignored file if its parent is scanned.
@@ -107,7 +126,8 @@ Use `--call` to review edits to files with multiple hard links. Before applying,
 | `--openai` | Use the direct OpenAI credential, endpoint and defaults for all model requests |
 | `--reasoning-effort VALUE` | Effort for generation only |
 | `--openai-background` | With `--openai`, submit one diff through the Responses API and poll for completion |
-| `--generation-timeout SECONDS` | Positive provider timeout per generation attempt. Background mode uses a shared submission and polling deadline of 1800 seconds by default. Filtering and repair keep their own timeouts |
+| `--openai-completion-window {soonest,2h,8h}` | With `--openai-background`, select a completion target for diff generation. Defaults to `soonest` |
+| `--generation-timeout SECONDS` | Positive provider timeout per generation attempt. Background mode shares the deadline across submission and polling. See [unattended proposals](#unattended-proposals) for the defaults |
 | `--apply-reasoning-effort VALUE` | Effort for the model used with `--apply` |
 | `--local-first` | With `--apply`, try local matching per section and per repair window. Generation still calls the selected provider |
 | `--anchored-context` | With `--local-first`, use unique exact lines to preserve one stale context line near an edge or between replacements. Off by default |
