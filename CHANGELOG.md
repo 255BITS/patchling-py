@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Both CLIs now honor `--local-first` within multi-hunk repair windows. A mismatch in one hunk no longer forces model requests for locally applicable hunks in the same section when each can be located independently.
+
 - `--anchored-context` can preserve an unchanged line quoted with one missing substring between independently anchored replacements.
 
 - `--apply-json` reports a server error on the initial OpenAI background submission separately from a polling failure. The CLI still submits only once.

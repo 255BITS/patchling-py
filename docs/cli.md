@@ -109,7 +109,7 @@ Use `--call` to review edits to files with multiple hard links. Before applying,
 | `--openai-background` | With `--openai`, submit one diff through the Responses API and poll for completion |
 | `--generation-timeout SECONDS` | Positive provider timeout per generation attempt. Background mode uses a shared submission and polling deadline of 1800 seconds by default. Filtering and repair keep their own timeouts |
 | `--apply-reasoning-effort VALUE` | Effort for the model used with `--apply` |
-| `--local-first` | With `--apply`, try local matching on each section before paying for repair. Generation still calls the selected provider |
+| `--local-first` | With `--apply`, try local matching per section and per repair window. Generation still calls the selected provider |
 | `--anchored-context` | With `--local-first`, use unique exact lines to preserve one stale context line near an edge or between replacements. Off by default |
 | `--apply-json` | With `--apply`, write one JSON result to standard output and send diagnostics to standard error |
 | `--applymodel ID` | CLI apply model, overriding `PATCHLING_SMARTAPPLY_MODEL`. Independent of `--model` |
@@ -133,6 +133,13 @@ non-padding characters that occurs exactly once in the source. This still
 requires the exact interior, the opposite edge and all the other context.
 The source text wins for that line. Unresolved sections still
 go to the repair model. This also applies to `patchling-apply --local-first`.
+
+If a section needs repair and Patchling can locate all its hunks separately,
+`--local-first` tries each hunk against its original source window. Only
+unmatched hunks need repair requests. A window can include surrounding
+text from other hunks. The model must preserve that text. Patchling checks
+the combined edits before writing the file. If the hunks cannot be located
+unambiguously, a repair request can still include the whole file.
 
 With `--anchored-context` a final local fallback can preserve one stale
 context row among the first or last two lines of a hunk, even when the
