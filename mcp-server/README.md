@@ -14,7 +14,7 @@ Use a checkout of [patchling-py](https://github.com/255BITS/patchling-py) and `u
 uvx --from /abs/patchling-py/mcp-server patchling-mcp --help
 ```
 
-This uses the server from the checkout and resolves its Patchling library dependency from the package index. Model defaults come from that library. Patchling 0.9.8 uses `tencent/hy4-flash` for generation, repair and filtering. Set `PATCHLING_MODEL` and `PATCHLING_FILTER_MODEL` to choose alternatives. To use the library from the same checkout, add `--with-editable /abs/patchling-py` before `--from` in the client commands below. Try the full command first.
+This uses the server from the checkout and resolves its Patchling library dependency from the package index. Model defaults come from that library. Patchling 0.9.9 uses `tencent/hy4-flash` for generation, repair and filtering. Set `PATCHLING_MODEL` and `PATCHLING_FILTER_MODEL` to choose alternatives. To use the library from the same checkout, add `--with-editable /abs/patchling-py` before `--from` in the client commands below. Try the full command first.
 
 ```sh
 uvx --with-editable /abs/patchling-py --from /abs/patchling-py/mcp-server patchling-mcp --root /abs/project

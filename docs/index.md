@@ -51,4 +51,4 @@ You should see `TIMEOUT = 30`. The original dictionary still holds `TIMEOUT = 10
 
 [JavaScript](https://github.com/255BITS/patchling) supports browser and Node applications. The [Rust crate](https://github.com/255BITS/patchling/tree/main/rust) provides a native in-memory subset from source. Try the [browser examples](https://255bits.github.io/patchling-examples/gallery.html) or explore the [Python examples](https://github.com/255BITS/patchling-py/tree/main/examples).
 
-These pages cover Patchling 0.9.8. Check your installed version with `patchling --version` and consult the [changelog](https://github.com/255BITS/patchling-py/blob/main/CHANGELOG.md) for changes between versions.
+These pages cover Patchling 0.9.9. Check your installed version with `patchling --version` and consult the [changelog](https://github.com/255BITS/patchling-py/blob/main/CHANGELOG.md) for changes between versions.

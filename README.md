@@ -6,7 +6,7 @@ Generate a unified diff from a goal, review it, and apply it to a dictionary of 
 
 ## Try a patch without a key
 
-On Python 3.10 or newer, run `python -m pip install --upgrade patchling`. This guide covers 0.9.8. Check your installation with `patchling --version`.
+On Python 3.10 or newer, run `python -m pip install --upgrade patchling`. This guide covers 0.9.9. Check your installation with `patchling --version`.
 
 This exact edit runs locally. The original dictionary stays available for comparison.
 
@@ -85,7 +85,7 @@ A failing apply exits with status `1` and can leave successful changes on disk. 
 
 ## Recover a saved proposal
 
-The source checkout adds [diagnostics, checkpoints and validation](docs/recovery.md).
+Patchling 0.9.9 adds [diagnostics, checkpoints and validation](https://gptdiff.255labs.xyz/recovery/).
 Start with a read-only check. The second command writes complete files, keeps
 unfinished files private and exits nonzero if any edit is pending. After
 reviewing and resolving the conflict, resume from the same project root.
@@ -102,7 +102,7 @@ project file. Keep the new checkpoint directory private and outside Git.
 
 ## Use OpenAI directly
 
-In this source checkout, `patchling --openai` uses `OPENAI_API_KEY` and OpenAI Chat Completions for every requested step. Set the key in your environment. Check `patchling --help` for the flag before using this example. Version 0.9.8 predates it.
+`patchling --openai` uses `OPENAI_API_KEY` and OpenAI Chat Completions for every requested step. Set the key in your environment. Check `patchling --help` for the flag before using this example. This flag requires 0.9.9 or newer.
 
 ```bash
 patchling "Increase the timeout to 30 seconds" settings.py --openai --call \

@@ -388,7 +388,7 @@ This preview sends eligible source files to the [OpenAI Decisions API](https://d
 
 `PATCHLING_LLM_API_KEY` and `PATCHLING_LLM_BASE_URL` configure generation and filtering. The CLI apply step can use separate credentials and a separate endpoint with `PATCHLING_SMARTAPPLY_API_KEY` and `PATCHLING_SMARTAPPLY_BASE_URL`. See [configuration and model precedence](installation.md#configuration).
 
-Generation, CLI repair and filtering each default to `tencent/hy4-flash` in Patchling 0.9.8. To use the same alternative model for generation and CLI repair, set both model variables or pass both options.
+Generation, CLI repair and filtering each default to `tencent/hy4-flash` in Patchling 0.9.9. To use the same alternative model for generation and CLI repair, set both model variables or pass both options.
 
 ```bash
 patchling "Update the timeout" settings.py --model qwen/qwen4-35b-a3b \

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.9 — 2026-12-16
 
 - Added `apply_anchored`, `plan_anchored` and opt-in anchored smart application. Inspect pending hunks in memory, recognize unique complete postimages and retain omitted standalone comments.
 - Added [private recovery and v2 diagnostics](docs/recovery.md) to both CLIs. Resume a saved proposal offline or explicitly allow repairs of eligible pending windows. The default `--apply-json` format remains v1.

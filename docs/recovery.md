@@ -1,7 +1,7 @@
 # Recover a proposal
 
 Use a saved diff to find the first mismatch, keep safe edits and resume
-without regenerating a proposal. These options are in the source checkout.
+without regenerating a proposal. Recovery requires Patchling 0.9.9 or newer.
 Check `patchling-apply --help` for `--resume` before using an installed build.
 
 ## Inspect a saved diff
@@ -141,8 +141,8 @@ postimage must be unique with nonblank context on both sides.
 
 The [smart matcher](cli.md#scope-and-options) can also adapt identifiers
 and handle certain stale context rows. For conservative in-memory replay
-use [`apply_anchored`](api.md#apply_anchored). The JavaScript and Rust
-source checkouts offer `applyAnchored` and `apply_anchored` respectively.
+use [`apply_anchored`](api.md#apply_anchored). JavaScript 0.3.6 and Rust
+also offer `applyAnchored` and `apply_anchored` respectively.
 To inspect a partial proposal in memory, use [`plan_anchored`](api.md#plan_anchored)
 in Python or Rust, or `planAnchored` in JavaScript. Each returns the
 complete file map, staged text for pending paths and update hunk decisions.
