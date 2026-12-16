@@ -15,8 +15,9 @@ import requests
 class IncompleteCompletionError(RuntimeError):
     """The provider stopped before returning a complete response."""
 
-    def __init__(self, *args, response=None):
+    def __init__(self, *args, response=None, code="incomplete_reply"):
         super().__init__(*args)
+        self.code = code
         # Save only the numeric usage on failures. A truncated reply may
         # contain sensitive code, even when no patch can be recovered.
         usage = field(response, "usage")
@@ -73,7 +74,7 @@ def check_finish_reason(reason, part=None, *, response=None):
     if reason in ("length", "max_tokens"):
         raise IncompleteCompletionError(
             f"The reply hit the output limit ({reason}). Try a smaller edit or increase the token limit.",
-            response=response,
+            response=response, code="truncated_reply",
         )
     if reason in ("content_filter", "refusal", "error", "cancelled", "canceled", "tool_calls", "function_call"):
         raise IncompleteCompletionError(f"LLM completion was incomplete (finish_reason: {reason}).", response=response)

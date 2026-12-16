@@ -65,6 +65,9 @@ can contain source text.
 
 With `--openai`, requests use `OPENAI_API_KEY` and the direct OpenAI API. By default, generation, repair and chat relevance use `/v1/chat/completions`. The optional Decisions filter uses `/v1/decisions`. The CLI ignores Patchling and GPTDIFF key, model and base URL settings for that invocation. Each role defaults to `gpt-6-luna`. Explicit model flags override individual chat roles. The normal NanoGPT defaults still apply on the next invocation without the flag.
 
+With `--recovery-dir` or `--corrections 1`, explicitly select a non-Luna
+author using `--model`. Luna can still merge eligible pending windows.
+
 This example sends the selected text to OpenAI and **writes edits immediately**. Run in a disposable copy. Filtering, generation and application can each incur charges.
 
 ```bash
@@ -130,8 +133,14 @@ Use `--call` to review edits to files with multiple hard links. Before applying,
 | `--generation-timeout SECONDS` | Positive provider timeout per generation attempt. Background mode shares the deadline across submission and polling. See [unattended proposals](#unattended-proposals) for the defaults |
 | `--apply-reasoning-effort VALUE` | Effort for the model used with `--apply` |
 | `--local-first` | With `--apply`, try local matching per section and per repair window. Generation still calls the selected provider |
-| `--anchored-context` | With `--local-first`, use unique exact lines to preserve one stale context line near an edge or between replacements. Off by default |
+| `--anchored-context` | With `--local-first`, try unique exact anchors around stale context, an omitted comment or a complete postimage. Off by default |
 | `--apply-json` | With `--apply`, write one JSON result to standard output and send diagnostics to standard error |
+| `--diagnostics` | Request the [v2 receipt](recovery.md#read-the-receipt) with hashes, hunk decisions and refusal reasons |
+| `--diagnostic-excerpts FILE` | Save bounded mismatch fragments in a new private file. Implies `--diagnostics` |
+| `--recovery-dir DIR` | Start a [private checkpoint](recovery.md) while applying. Stage pending files and try local matches without automatic repair requests |
+| `--repair-pending` | Allow paid repair of eligible pending windows in recovery mode |
+| `--validate JSON_ARGV` | Run the caller's [bounded validator](recovery.md#validate-the-assembled-project) after a complete apply |
+| `--corrections 0\|1` | Budget at most one corrective generation after a nonzero validator exit. Defaults to zero |
 | `--applymodel ID` | CLI apply model, overriding `PATCHLING_SMARTAPPLY_MODEL`. Independent of `--model` |
 | `--temperature NUMBER` | Generation temperature, default `1.0` |
 | `--max_tokens N` | Cap for generation and apply requests. By default generation uses 30,000 and repair sizes the output budget from the input |
@@ -189,8 +198,10 @@ before trailing whitespace at the end. The source row must fit in 1,024
 characters. Every other row must match exactly. The original line survives
 intact, including the omitted text.
 
-This adds a matching strategy after the existing ones. It does not impose
-these restrictions on earlier matches. A unique location alone cannot
+The [anchored matcher](recovery.md#what-can-match) also recounts valid
+hunks and can preserve an omitted standalone comment or skip a complete
+postimage. The existing identifier and context strategies remain available.
+A unique location alone cannot
 establish whether an edit still makes sense. Review the diff and run tests,
 especially if the surrounding control flow has changed. For offline replay,
 pass the [same flag to `patchling-apply`](patchling-apply.md#replay-a-local-first-proposal).

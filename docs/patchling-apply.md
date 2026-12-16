@@ -14,6 +14,10 @@ Patchling 0.9.7 and later support two offline modes. Use **`--check`** to test a
 | `patchling-apply --local-only diff.patch` | Local | Validates all edits before writing. Stops on a mismatch |
 | `patchling-apply --check --smart-match diff.patch` | Local | Tries the local part of `--local-first` without writing |
 | `patchling-apply --local-only --smart-match diff.patch` | Local | Tries the same matcher and writes only after all sections match |
+| `patchling-apply --recovery-dir ../run diff.patch` | Local | Writes complete files and checkpoints unfinished files privately |
+| `patchling-apply --resume ../run --check` | Local | Verifies the checkpoint and current project without writing |
+| `patchling-apply --resume ../run --local-only` | Local | Checks every affected file before writing any remaining project changes |
+| `patchling-apply --resume ../run --repair-pending` | Allows paid requests for eligible unresolved windows | Writes only complete files |
 | `patchling.apply_diff(directory, diff)` in Python | Local | Validates local matches, then writes changes |
 | `patchling-apply --local-first diff.patch` | Tries the library matcher per section and requests repairs only for unresolved sections | Writes successful files independently |
 | `patchling-apply --dumb diff.patch` | Tries local application first. An unmatched unified hunk can trigger model calls | Can write through either path |
@@ -57,8 +61,15 @@ above. This adds a fallback for a single stale context row near the edge
 of a hunk or a shortened quote between separate replacements. Both
 require unique exact lines and preserve the actual source row.
 See the [matching conditions](cli.md#scope-and-options).
-It requires `--smart-match` in offline modes. For model-assisted application
-use it with `--local-first`. All other modes reject this flag.
+It also recounts well-formed hunks and can preserve a narrowly identified
+comment gap or skip a complete postimage. Use it with `--smart-match`
+in offline modes or `--local-first` for model-assisted application.
+Recovery modes enable anchored matching automatically.
+
+For a saved proposal, start with `--check --smart-match --anchored-context
+--diagnostics`. The [recovery guide](recovery.md) explains how to interpret
+the v2 JSON, stage matches, resume safely and run a trusted validator.
+`--apply-json` by itself selects the v1 receipt.
 
 ## Usage
 

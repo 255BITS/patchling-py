@@ -5,6 +5,7 @@ Existing names such as ``generate_diff`` and ``smartapply`` stay in place.
 """
 
 from .applydiff import apply_diff, extract_diff_blocks, parse_diff_per_file
+from ._hunks import AnchoredPlan, apply_anchored, plan_anchored
 from .core import (
     SmartApplyDetailedResult,
     IncompleteCompletionError,
@@ -83,6 +84,9 @@ __all__ = [
     "TransformResult",
     "TransformRound",
     "apply_diff",
+    "apply_anchored",
+    "plan_anchored",
+    "AnchoredPlan",
     "build_environment",
     "call_llm",
     "call_llm_for_diff",
