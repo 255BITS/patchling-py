@@ -68,9 +68,67 @@ print(diff)
 - `on_usage` receives a dictionary with `prompt_tokens`, `completion_tokens` and `total_tokens` after generation. Missing counts can be zero.
 - `call_llm` injects a transport. It receives keyword arguments for `api_key`, `base_url`, `model`, `messages`, `max_tokens`, `temperature` and `budget_tokens`, plus `reasoning_effort`, `timeout` and `on_token` when supplied. Return a chat completion object or dictionary with `choices[0].message.content` and optional `usage`. See the [offline example](https://github.com/255BITS/patchling-py/blob/main/examples/usage_example.py).
 
+## apply_anchored
+
+`apply_anchored(diff_text, files) -> dict[str, str]` replays unified hunks
+entirely in memory, without a provider. It returns a fresh map or raises
+`ValueError`. Repeated sections see the preceding result. A wrong line
+number or count is recoverable when the body identifies a unique ordered
+span. An edit already present between exact anchors is a no-op.
+
+```python
+from patchling import apply_anchored
+
+snapshot = {"steps": "start\nready\n// Keep this note.\nold\nfinish\n"}
+change = "--- a/steps\n+++ b/steps\n@@ -90,4 +90,5 @@\n start\n ready\n-old\n+new\n finish\n"
+updated = apply_anchored(change, snapshot)
+assert updated["steps"] == "start\nready\n// Keep this note.\nnew\nfinish\n"
+assert "old" in snapshot["steps"]
+```
+
+See [matching limits](recovery.md#what-can-match) for the exact deletion,
+comment and postimage rules. The [CLI](recovery.md) handles checkpoints,
+filesystem checks and validator processes.
+
+## plan_anchored
+
+Use `plan_anchored(diff_text, files) -> AnchoredPlan` to inspect a partial
+proposal offline. Each complete file appears in `plan.files`. Paths in
+`plan.pending` retain their original contents there. The separate
+`plan.staged` map shows what the matched hunks would do inside those files.
+Both maps contain source text. Keep them private.
+
+`plan.hunks` lists update decisions without the text. Read `section`,
+`hunk`, `ranges`, `candidates`, `method`, `reason` and the source and
+staged coordinates as in the [CLI receipt](recovery.md#read-the-receipt).
+An unresolved hunk blocks later sections for that file. A malformed
+proposal or conflicting file operation can raise `ValueError`.
+
+```python
+from patchling import plan_anchored
+
+source = {"labels": "start\nLoad\nmenu\nLeave\nend\n"}
+diff = ("--- a/labels\n+++ b/labels\n@@ -1,2 +1,3 @@\n start\n Load\n+Save\n"
+        "@@ -3,3 +4,3 @@\n menu\n-Exit\n+Quit\n end\n")
+plan = plan_anchored(diff, source)
+assert plan.pending == ["labels"] and plan.files == source
+assert plan.hunks[1]["reason"] == "deletion_mismatch"
+assert plan.hunks[1]["source_line"] == 4
+assert plan.staged["labels"] == "start\nLoad\nSave\nmenu\nLeave\nend\n"
+```
+
+After reviewing the conflict, resolve it against the original input map
+and plan the same diff again. A complete `Quit` block between `menu` and
+`end` satisfies the second hunk. Starting from the original map avoids
+replaying additions on top of a partial preview.
+
 ## smartapply
 
-`smartapply(diff_text, files, model=None, api_key=None, base_url=None, max_tokens=None, *, reasoning_effort=None, timeout=None, concurrency=8) -> dict[str, str]`
+`smartapply(diff_text, files, model=None, api_key=None, base_url=None, max_tokens=None, *, reasoning_effort=None, timeout=None, concurrency=8, anchored_context=False) -> dict[str, str]`
+
+`anchored_context=True` also enables comment recovery and full postimage
+checks in `smartapply_detailed` and `asmartapply`. These APIs can still
+adapt identifiers and request repairs. Use `apply_anchored` to stay offline.
 
 Returns a new dictionary. Untouched files remain in the map. Repeated sections for the same path run in order, each reading the previous result. Different paths may run concurrently, up to `concurrency`, a positive integer.
 

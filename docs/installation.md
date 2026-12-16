@@ -10,7 +10,7 @@ patchling --version
 patchling-apply --version
 ```
 
-The [PyPI release history](https://pypi.org/project/patchling/#history) lists published versions. This guide covers 0.9.8. Check for `--check` and `--local-only` in `patchling-apply --help` before using the offline commands. To see your installed package’s actual defaults, run the following command.
+The [PyPI release history](https://pypi.org/project/patchling/#history) lists published versions. This guide covers 0.9.9. Check for `--check` and `--local-only` in `patchling-apply --help` before using the offline commands. To see your installed package’s actual defaults, run the following command.
 
 ```bash
 python -c "import patchling as p; print(p.__version__, p.DEFAULT_MODEL, p.DEFAULT_FILTER_MODEL)"
@@ -58,7 +58,7 @@ By default the endpoint is [NanoGPT](https://nano-gpt.com/api) at `https://nano-
 | CLI repair | `PATCHLING_SMARTAPPLY_MODEL` | `patchling --applymodel` or `patchling-apply --model` |
 | Relevance | `PATCHLING_FILTER_MODEL` | `filter_relevant(..., model=...)` or `patchling --filter-model` |
 
-All four roles default to [Hy4 Flash](https://nano-gpt.com/models/text/tencent/hy4-flash) (`tencent/hy4-flash`) in Patchling 0.9.8. CLI repair and relevance each have their own setting. Changing `PATCHLING_MODEL` alone leaves those defaults intact. To keep the previous defaults, set all three model variables to `xiaomi/mimo-v2.6-flash`. See [choosing a model](https://github.com/255BITS/patchling-py#choosing-a-model) for context.
+All four roles default to [Hy4 Flash](https://nano-gpt.com/models/text/tencent/hy4-flash) (`tencent/hy4-flash`) in Patchling 0.9.9. CLI repair and relevance each have their own setting. Changing `PATCHLING_MODEL` alone leaves those defaults intact. To keep the previous defaults, set all three model variables to `xiaomi/mimo-v2.6-flash`. See [choosing a model](https://github.com/255BITS/patchling-py#choosing-a-model) for context.
 
 The CLI repair step also accepts `PATCHLING_SMARTAPPLY_API_KEY` and `PATCHLING_SMARTAPPLY_BASE_URL`. Omitted values inherit the corresponding `PATCHLING_LLM_*` settings. When changing providers, ensure each key belongs to its endpoint.
 

@@ -185,3 +185,61 @@ async def arepair_with_windows(original, patch, repair, unwrap):
         if request is None:
             return result
         reply = await repair(*request)
+
+
+def pending_window(section, decision):
+    """A recovery request needs a unique bracketed span and exact deletions.
+
+    Only expose the hunk's own source neighborhood. The ordinary repair
+    planner may choose a full-file request. Recovery must never widen one.
+    """
+    if section.literal or any(nl for _, _, nl in decision.ops):
+        return None
+    raw = section.original.splitlines(keepends=True)
+    windows = _plan(raw, decision.raw)
+    if not windows or len(windows) != 1:
+        return None
+    win, = windows
+    if (win.start, win.end) != (decision.start, decision.end):
+        return None
+    old = [(k, text) for k, text in win.ops if k != "add"]
+    if (not old or old[0][0] != "context" or old[-1][0] != "context"
+            or not any(k == "add" for k, _ in win.ops)):
+        return None
+    lines = [s.rstrip("\r\n") for s in raw[win.start:win.end]]
+    if (not lines[0].strip() or not lines[-1].strip()
+            or lines[0] != old[0][1] or lines[-1] != old[-1][1]
+            or any(k == "del" and text != line for (k, text), line in zip(old, lines))):
+        return None
+    win.left, win.right = win.start, win.end
+    win.patch = re.sub(r"^@@ -\d+,(\d+) \+\d+,", r"@@ -1,\1 +1,", win.patch)
+    return "".join(raw[win.start:win.end]), win
+
+
+def verify_pending(section, decision, win, response=None, *, reuse=False):
+    """Validate an exact splice. Only the original proposal can supply new text."""
+    from . import core
+    from .applydiff import _replay_hunks
+
+    raw = section.original.splitlines(keepends=True)
+    region = "".join(raw[win.start:win.end])
+    current = iter(raw[win.start:win.end])
+    ops = []
+    for kind, text, marker in decision.ops:
+        if kind != "add":
+            source = next(current).rstrip("\r\n")
+            if kind == "del" and source != text:
+                raise core._RejectedRepair("Changed deletion", "deletion_mismatch")
+            text = source
+        ops.append((kind, text, marker))
+    expected = _replay_hunks(region, [(0, ops, None)], False, exact_positions=True)
+    if not reuse:
+        if not isinstance(response, str):
+            raise core._RejectedRepair("No usable reply", "empty_reply")
+        edited = _replacement(raw, win, response)
+        if edited is None:
+            edited = _replacement(raw, win, core.strip_bad_output(response, region))
+        core._validated_rewrite(decision.record["path"], region, win.patch, edited, cli=True)
+        if edited != expected:
+            raise core._RejectedRepair("Nonliteral change in the repair window")
+    decision.accept("repair", win.start, ops)

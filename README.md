@@ -6,7 +6,7 @@ Generate a unified diff from a goal, review it, and apply it to a dictionary of 
 
 ## Try a patch without a key
 
-On Python 3.10 or newer, run `python -m pip install --upgrade patchling`. This guide covers 0.9.8. Check your installation with `patchling --version`.
+On Python 3.10 or newer, run `python -m pip install --upgrade patchling`. This guide covers 0.9.9. Check your installation with `patchling --version`.
 
 This exact edit runs locally. The original dictionary stays available for comparison.
 
@@ -83,9 +83,26 @@ Use `patchling "goal" --apply --local-first` or `patchling-apply diff.patch --lo
 
 A failing apply exits with status `1` and can leave successful changes on disk. Inspect `git status --short` and `git diff` before retrying. See [CLI options](https://github.com/255BITS/patchling-py/blob/main/docs/cli.md) and [bounded verification](https://github.com/255BITS/patchling-py/blob/main/docs/examples/automation.md). The legacy commands `gptdiff` and `gptpatch` remain available.
 
+## Recover a saved proposal
+
+Patchling 0.9.9 adds [diagnostics, checkpoints and validation](https://gptdiff.255labs.xyz/recovery/).
+Start with a read-only check. The second command writes complete files, keeps
+unfinished files private and exits nonzero if any edit is pending. After
+reviewing and resolving the conflict, resume from the same project root.
+
+```bash
+patchling-apply --check --smart-match --anchored-context --diagnostics ../proposal.patch
+patchling-apply --recovery-dir ../run --diagnostics ../proposal.patch
+patchling-apply --resume ../run --local-only --diagnostics
+```
+
+These commands make zero model requests. Add `--local-only` to the second
+command to require a match across the whole proposal before writing any
+project file. Keep the new checkpoint directory private and outside Git.
+
 ## Use OpenAI directly
 
-In this source checkout, `patchling --openai` uses `OPENAI_API_KEY` and OpenAI Chat Completions for every requested step. Set the key in your environment. Check `patchling --help` for the flag before using this example. Version 0.9.8 predates it.
+`patchling --openai` uses `OPENAI_API_KEY` and OpenAI Chat Completions for every requested step. Set the key in your environment. Check `patchling --help` for the flag before using this example. This flag requires 0.9.9 or newer.
 
 ```bash
 patchling "Increase the timeout to 30 seconds" settings.py --openai --call \

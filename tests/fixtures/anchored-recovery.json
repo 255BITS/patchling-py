@@ -1,0 +1,865 @@
+[
+  {
+    "id": "comment and recount",
+    "original": {
+      "f": "begin()\nready()\nold_a()\nwait()\ncheck()\n// Keep this note.\nold_b()\ndone()\nend()\n"
+    },
+    "diff": "--- a/f\n+++ b/f\n@@ -90,8 +90,8 @@\n begin()\n ready()\n-old_a()\n+new_a()\n wait()\n check()\n-old_b()\n+new_b()\n+extra()\n done()\n end()\n",
+    "expected": {
+      "f": "begin()\nready()\nnew_a()\nwait()\ncheck()\n// Keep this note.\nnew_b()\nextra()\ndone()\nend()\n"
+    }
+  },
+  {
+    "id": "counts corrected",
+    "original": {
+      "f": "begin()\nready()\nold_a()\nwait()\ncheck()\n// Keep this note.\nold_b()\ndone()\nend()\n"
+    },
+    "diff": "--- a/f\n+++ b/f\n@@ -1,8 +1,9 @@\n begin()\n ready()\n-old_a()\n+new_a()\n wait()\n check()\n-old_b()\n+new_b()\n+extra()\n done()\n end()\n",
+    "expected": {
+      "f": "begin()\nready()\nnew_a()\nwait()\ncheck()\n// Keep this note.\nnew_b()\nextra()\ndone()\nend()\n"
+    }
+  },
+  {
+    "id": "recount only",
+    "original": {
+      "f": "begin()\nready()\nold_a()\nwait()\ncheck()\nold_b()\ndone()\nend()\n"
+    },
+    "diff": "--- a/f\n+++ b/f\n@@ -90,8 +90,8 @@\n begin()\n ready()\n-old_a()\n+new_a()\n wait()\n check()\n-old_b()\n+new_b()\n+extra()\n done()\n end()\n",
+    "expected": {
+      "f": "begin()\nready()\nnew_a()\nwait()\ncheck()\nnew_b()\nextra()\ndone()\nend()\n"
+    }
+  },
+  {
+    "id": "CRLF and BOM",
+    "original": {
+      "f": "﻿begin()\r\nready()\r\nold_a()\r\nwait()\r\ncheck()\r\n// Keep this note.\r\nold_b()\r\ndone()\r\nend()\r\n"
+    },
+    "diff": "--- a/f\n+++ b/f\n@@ -90,8 +90,8 @@\n begin()\n ready()\n-old_a()\n+new_a()\n wait()\n check()\n-old_b()\n+new_b()\n+extra()\n done()\n end()\n",
+    "expected": {
+      "f": "﻿begin()\r\nready()\r\nnew_a()\r\nwait()\r\ncheck()\r\n// Keep this note.\r\nnew_b()\r\nextra()\r\ndone()\r\nend()\r\n"
+    }
+  },
+  {
+    "id": "mixed endings",
+    "original": {
+      "f": "begin()\nready()\r\nold_a()\nwait()\ncheck()\n// Keep this note.\r\nold_b()\ndone()\nend()\n"
+    },
+    "diff": "--- a/f\n+++ b/f\n@@ -90,8 +90,8 @@\n begin()\n ready()\n-old_a()\n+new_a()\n wait()\n check()\n-old_b()\n+new_b()\n+extra()\n done()\n end()\n",
+    "expected": {
+      "f": "begin()\nready()\r\nnew_a()\nwait()\ncheck()\n// Keep this note.\r\nnew_b()\nextra()\ndone()\nend()\n"
+    }
+  },
+  {
+    "id": "EOF marker",
+    "original": {
+      "f": "begin()\nready()\nold_a()\nwait()\ncheck()\n// Keep this note.\nold_b()\ndone()\nend()"
+    },
+    "diff": "--- a/f\n+++ b/f\n@@ -90,8 +90,8 @@\n begin()\n ready()\n-old_a()\n+new_a()\n wait()\n check()\n-old_b()\n+new_b()\n+extra()\n done()\n end()\n\\ No newline at end of file\n",
+    "expected": {
+      "f": "begin()\nready()\nnew_a()\nwait()\ncheck()\n// Keep this note.\nnew_b()\nextra()\ndone()\nend()"
+    }
+  },
+  {
+    "id": "unmarked final context",
+    "original": {
+      "f": "begin()\nready()\nold_a()\nwait()\ncheck()\n// Keep this note.\nold_b()\ndone()\nend()"
+    },
+    "diff": "--- a/f\n+++ b/f\n@@ -90,8 +90,8 @@\n begin()\n ready()\n-old_a()\n+new_a()\n wait()\n check()\n-old_b()\n+new_b()\n+extra()\n done()\n end()\n",
+    "expected": {
+      "f": "begin()\nready()\nnew_a()\nwait()\ncheck()\n// Keep this note.\nnew_b()\nextra()\ndone()\nend()"
+    }
+  },
+  {
+    "id": "literal delta and repeated path",
+    "original": {
+      "f": "begin()\nready()\nold_a()\nwait()\ncheck()\n// Keep this note.\nold_b()\ndone()\nend()\n"
+    },
+    "diff": "--- a/f\n+++ b/f\n@@ -90,8 +90,8 @@\n begin()\n ready()\n-old_a()\n+new_a()\n wait()\n check()\n-old_b()\n+new_b()\n+extra()\n done()\n end()\n--- a/f\n+++ b/f\n@@ -4 +4 @@\n-new_b()\n+last_b()\n",
+    "expected": {
+      "f": "begin()\nready()\nnew_a()\nwait()\ncheck()\n// Keep this note.\nlast_b()\nextra()\ndone()\nend()\n"
+    }
+  },
+  {
+    "id": "duplicate anchors",
+    "original": {
+      "f": "begin()\nready()\nold_a()\nwait()\ncheck()\n// Keep this note.\nold_b()\ndone()\nend()\nbegin()\nready()\nold_a()\nwait()\ncheck()\n// Keep this note.\nold_b()\ndone()\nend()\n"
+    },
+    "diff": "--- a/f\n+++ b/f\n@@ -90,8 +90,8 @@\n begin()\n ready()\n-old_a()\n+new_a()\n wait()\n check()\n-old_b()\n+new_b()\n+extra()\n done()\n end()\n",
+    "refused": true
+  },
+  {
+    "id": "competing contiguous span",
+    "original": {
+      "f": "begin()\nready()\nold_a()\nwait()\ncheck()\n// Keep this note.\nold_b()\ndone()\nend()\nbegin()\nready()\nold_a()\nwait()\ncheck()\nold_b()\ndone()\nend()\n"
+    },
+    "diff": "--- a/f\n+++ b/f\n@@ -90,8 +90,8 @@\n begin()\n ready()\n-old_a()\n+new_a()\n wait()\n check()\n-old_b()\n+new_b()\n+extra()\n done()\n end()\n",
+    "refused": true
+  },
+  {
+    "id": "traversal",
+    "original": {
+      "../f": "begin()\nready()\nold_a()\nwait()\ncheck()\n// Keep this note.\nold_b()\ndone()\nend()\n"
+    },
+    "diff": "--- a/../f\n+++ b/../f\n@@ -90,8 +90,8 @@\n begin()\n ready()\n-old_a()\n+new_a()\n wait()\n check()\n-old_b()\n+new_b()\n+extra()\n done()\n end()\n",
+    "refused": true
+  },
+  {
+    "id": "invalid operation",
+    "original": {
+      "f": "begin()\nready()\nold_a()\nwait()\ncheck()\n// Keep this note.\nold_b()\ndone()\nend()\n"
+    },
+    "diff": "--- a/f\n+++ b/f\n@@ -90,8 +90,8 @@\n begin()\n ready()\n-old_a()\n+new_a()\n wait()\n check()\n-old_b()\n+new_b()\n?extra()\n done()\n end()\n",
+    "refused": true
+  },
+  {
+    "id": "bad EOF operation",
+    "original": {
+      "f": "begin()\nready()\nold_a()\nwait()\ncheck()\n// Keep this note.\nold_b()\ndone()\nend()\n"
+    },
+    "diff": "--- a/f\n+++ b/f\n@@ -90,8 +90,8 @@\n begin()\n ready()\n-old_a()\n+new_a()\n\\ random\n wait()\n check()\n-old_b()\n+new_b()\n+extra()\n done()\n end()\n",
+    "refused": true
+  },
+  {
+    "id": "misplaced EOF",
+    "original": {
+      "f": "begin()\nready()\nold_a()\nwait()\ncheck()\n// Keep this note.\nold_b()\ndone()\nend()\n"
+    },
+    "diff": "--- a/f\n+++ b/f\n@@ -90,8 +90,8 @@\n begin()\n ready()\n-old_a()\n+new_a()\n\\ No newline at end of file\n wait()\n check()\n-old_b()\n+new_b()\n+extra()\n done()\n end()\n",
+    "refused": true
+  },
+  {
+    "id": "ambiguous plus",
+    "original": {
+      "f": "begin()\nready()\nold_a()\nwait()\ncheck()\n// Keep this note.\nold_b()\ndone()\nend()\n"
+    },
+    "diff": "--- a/f\n+++ b/f\n@@ -90,8 +90,8 @@\n begin()\n ready()\n-old_a()\n+new_a()\n wait()\n check()\n-old_b()\n+new_b()\n++extra()\n done()\n end()\n",
+    "refused": true
+  },
+  {
+    "id": "statement",
+    "original": {
+      "f": "begin()\nready()\nold_a()\nwait()\ncheck()\nact()\nold_b()\ndone()\nend()\n"
+    },
+    "diff": "--- a/f\n+++ b/f\n@@ -90,8 +90,8 @@\n begin()\n ready()\n-old_a()\n+new_a()\n wait()\n check()\n-old_b()\n+new_b()\n+extra()\n done()\n end()\n",
+    "refused": true
+  },
+  {
+    "id": "directive",
+    "original": {
+      "f": "begin()\nready()\nold_a()\nwait()\ncheck()\n//go:generate tool\nold_b()\ndone()\nend()\n"
+    },
+    "diff": "--- a/f\n+++ b/f\n@@ -90,8 +90,8 @@\n begin()\n ready()\n-old_a()\n+new_a()\n wait()\n check()\n-old_b()\n+new_b()\n+extra()\n done()\n end()\n",
+    "refused": true
+  },
+  {
+    "id": "spaced directive",
+    "original": {
+      "f": "begin()\nready()\nold_a()\nwait()\ncheck()\n// clang-format off\nold_b()\ndone()\nend()\n"
+    },
+    "diff": "--- a/f\n+++ b/f\n@@ -90,8 +90,8 @@\n begin()\n ready()\n-old_a()\n+new_a()\n wait()\n check()\n-old_b()\n+new_b()\n+extra()\n done()\n end()\n",
+    "refused": true
+  },
+  {
+    "id": "quoted text",
+    "original": {
+      "f": "begin()\nready()\nold_a()\nwait()\ncheck()\n\"// leave me\"\nold_b()\ndone()\nend()\n"
+    },
+    "diff": "--- a/f\n+++ b/f\n@@ -90,8 +90,8 @@\n begin()\n ready()\n-old_a()\n+new_a()\n wait()\n check()\n-old_b()\n+new_b()\n+extra()\n done()\n end()\n",
+    "refused": true
+  },
+  {
+    "id": "doc directive",
+    "original": {
+      "f": "begin()\nready()\nold_a()\nwait()\ncheck()\n// @ts-ignore\nold_b()\ndone()\nend()\n"
+    },
+    "diff": "--- a/f\n+++ b/f\n@@ -90,8 +90,8 @@\n begin()\n ready()\n-old_a()\n+new_a()\n wait()\n check()\n-old_b()\n+new_b()\n+extra()\n done()\n end()\n",
+    "refused": true
+  },
+  {
+    "id": "data",
+    "original": {
+      "f": "begin()\nready()\nold_a()\nwait()\ncheck()\n/* Keep. */\nold_b()\ndone()\nend()\n"
+    },
+    "diff": "--- a/f\n+++ b/f\n@@ -90,8 +90,8 @@\n begin()\n ready()\n-old_a()\n+new_a()\n wait()\n check()\n-old_b()\n+new_b()\n+extra()\n done()\n end()\n",
+    "refused": true
+  },
+  {
+    "id": "double slash expression",
+    "original": {
+      "f": "begin()\nready()\nold_a()\nwait()\ncheck()\n// 2 + 3\nold_b()\ndone()\nend()\n"
+    },
+    "diff": "--- a/f\n+++ b/f\n@@ -90,8 +90,8 @@\n begin()\n ready()\n-old_a()\n+new_a()\n wait()\n check()\n-old_b()\n+new_b()\n+extra()\n done()\n end()\n",
+    "refused": true
+  },
+  {
+    "id": "template",
+    "original": {
+      "f": "value = `\nbegin()\nready()\nold_a()\nwait()\ncheck()\n// Keep this note.\nold_b()\ndone()\nend()\n`\n"
+    },
+    "diff": "--- a/f\n+++ b/f\n@@ -90,8 +90,8 @@\n begin()\n ready()\n-old_a()\n+new_a()\n wait()\n check()\n-old_b()\n+new_b()\n+extra()\n done()\n end()\n",
+    "refused": true
+  },
+  {
+    "id": "multiline literal",
+    "original": {
+      "f": "\"\"\"\nbegin()\nready()\nold_a()\nwait()\ncheck()\n// Keep this note.\nold_b()\ndone()\nend()\n\"\"\"\n"
+    },
+    "diff": "--- a/f\n+++ b/f\n@@ -90,8 +90,8 @@\n begin()\n ready()\n-old_a()\n+new_a()\n wait()\n check()\n-old_b()\n+new_b()\n+extra()\n done()\n end()\n",
+    "refused": true
+  },
+  {
+    "id": "block",
+    "original": {
+      "f": "/*\nbegin()\nready()\nold_a()\nwait()\ncheck()\n// Keep this note.\nold_b()\ndone()\nend()\n*/\n"
+    },
+    "diff": "--- a/f\n+++ b/f\n@@ -90,8 +90,8 @@\n begin()\n ready()\n-old_a()\n+new_a()\n wait()\n check()\n-old_b()\n+new_b()\n+extra()\n done()\n end()\n",
+    "refused": true
+  },
+  {
+    "id": "line continuation",
+    "original": {
+      "f": "call \\\nbegin()\nready()\nold_a()\nwait()\ncheck()\n// Keep this note.\nold_b()\ndone()\nend()\ndone\n"
+    },
+    "diff": "--- a/f\n+++ b/f\n@@ -90,8 +90,8 @@\n begin()\n ready()\n-old_a()\n+new_a()\n wait()\n check()\n-old_b()\n+new_b()\n+extra()\n done()\n end()\n",
+    "refused": true
+  },
+  {
+    "id": "changed deletion",
+    "original": {
+      "f": "begin()\nready()\nold_a()\nwait()\ncheck()\n// Keep this note.\nother_b()\ndone()\nend()\n"
+    },
+    "diff": "--- a/f\n+++ b/f\n@@ -90,8 +90,8 @@\n begin()\n ready()\n-old_a()\n+new_a()\n wait()\n check()\n-old_b()\n+new_b()\n+extra()\n done()\n end()\n",
+    "refused": true
+  },
+  {
+    "id": "long deletion drift",
+    "original": {
+      "f": "begin()\nready()\nold_a()\nwait()\ncheck()\n// Keep this note.\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaX\ndone()\nend()\n"
+    },
+    "diff": "--- a/f\n+++ b/f\n@@ -90,8 +90,8 @@\n begin()\n ready()\n-old_a()\n+new_a()\n wait()\n check()\n-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaY\n+new_b()\n+extra()\n done()\n end()\n",
+    "refused": true
+  },
+  {
+    "id": "crossed matches",
+    "original": {
+      "f": "end2\nbegin()\nready()\nold_a()\nwait()\ncheck()\n// Keep this note.\nold_b()\ndone()\nend()\n"
+    },
+    "diff": "--- a/f\n+++ b/f\n@@ -90,8 +90,8 @@\n begin()\n ready()\n-old_a()\n+new_a()\n wait()\n check()\n-old_b()\n+new_b()\n+extra()\n done()\n end()\n@@ -123 +123 @@\n-end2\n+new2\n",
+    "refused": true
+  },
+  {
+    "id": "overlapping matches",
+    "original": {
+      "f": "begin()\nready()\nold_a()\nwait()\ncheck()\n// Keep this note.\nold_b()\ndone()\nend()\n"
+    },
+    "diff": "--- a/f\n+++ b/f\n@@ -90,8 +90,8 @@\n begin()\n ready()\n-old_a()\n+new_a()\n wait()\n check()\n-old_b()\n+new_b()\n+extra()\n done()\n end()\n@@ -8 +8 @@\n-done()\n+done2()\n",
+    "refused": true
+  },
+  {
+    "id": "complete postimage",
+    "original": {
+      "f": "before\nnew\nafter\n"
+    },
+    "diff": "--- a/f\n+++ b/f\n@@ -70,3 +70,3 @@\n before\n-old\n+new\n after\n",
+    "expected": {
+      "f": "before\nnew\nafter\n"
+    }
+  },
+  {
+    "id": "lone new line",
+    "original": {
+      "f": "unrelated\nnew\nafter\n"
+    },
+    "diff": "--- a/f\n+++ b/f\n@@ -70,3 +70,3 @@\n before\n-old\n+new\n after\n",
+    "refused": true
+  },
+  {
+    "id": "ambiguous postimage",
+    "original": {
+      "f": "before\nnew\nafter\nbefore\nnew\nafter\n"
+    },
+    "diff": "--- a/f\n+++ b/f\n@@ -70,3 +70,3 @@\n before\n-old\n+new\n after\n",
+    "refused": true
+  },
+  {
+    "id": "competing preimage and postimage",
+    "original": {
+      "f": "before\nnew\nafter\nbefore\nold\nafter\n"
+    },
+    "diff": "--- a/f\n+++ b/f\n@@ -70,3 +70,3 @@\n before\n-old\n+new\n after\n",
+    "refused": true
+  },
+  {
+    "id": "old and satisfied",
+    "original": {
+      "f": "before\nnew\nafter\nok\nold_a()\n"
+    },
+    "diff": "--- a/f\n+++ b/f\n@@ -70,3 +70,3 @@\n before\n-old\n+new\n after\n@@ -204 +204 @@\n-old_a()\n+new_a()\n",
+    "expected": {
+      "f": "before\nnew\nafter\nok\nnew_a()\n"
+    }
+  },
+  {
+    "id": "insertion replay",
+    "original": {
+      "f": "before\nnew\nafter\n"
+    },
+    "diff": "--- a/f\n+++ b/f\n@@ -70,3 +70,3 @@\n before\n+new\n after\n",
+    "expected": {
+      "f": "before\nnew\nafter\n"
+    }
+  },
+  {
+    "id": "ordered sections",
+    "original": {
+      "f": "head\none\ntail\n"
+    },
+    "diff": "--- a/f\n+++ b/f\n@@ -1 +1 @@\n-one\n+two\n--- a/f\n+++ b/f\n@@ -2 +2 @@\n-two\n+three\n",
+    "expected": {
+      "f": "head\nthree\ntail\n"
+    }
+  },
+  {
+    "id": "no partial project",
+    "original": {
+      "g": "valid\n",
+      "f": "stale\n"
+    },
+    "diff": "--- a/g\n+++ b/g\n@@ -1 +1 @@\n-valid\n+updated\n--- a/f\n+++ b/f\n@@ -70,3 +70,3 @@\n before\n-old\n+new\n after\n",
+    "refused": true
+  },
+  {
+    "id": "create and delete",
+    "original": {
+      "gone": "old\n"
+    },
+    "diff": "--- /dev/null\n+++ b/f\n@@ -0,0 +1 @@\n+fresh\n--- a/gone\n+++ /dev/null\n@@ -1 +0,0 @@\n-old\n",
+    "expected": {
+      "f": "fresh\n"
+    }
+  },
+  {
+    "id": "stale deletion",
+    "original": {
+      "gone": "not old\n"
+    },
+    "diff": "--- a/gone\n+++ /dev/null\n@@ -1 +0,0 @@\n-old\n",
+    "refused": true
+  },
+  {
+    "id": "portable raw header",
+    "original": {
+      "party.odin": "load_party()\ncheck_slots()\nrevive_old()\nchoose_slot()\nreserve_slot()\nfinish_search()\n// Leave the ribbon on the ledger.\nif_empty_return_false()\nspend_points()\nplace_unit()\nupdate_party()\n"
+    },
+    "diff": "--- a/party.odin\n+++ b/party.odin\n@@ -90,10 +90,10 @@\n load_party()\n check_slots()\n-revive_old()\n+revive_new()\n choose_slot()\n reserve_slot()\n finish_search()\n-if_empty_return_false()\n+if_empty_abort()\n+record_result()\n spend_points()\n place_unit()\n update_party()\n",
+    "expected": {
+      "party.odin": "load_party()\ncheck_slots()\nrevive_new()\nchoose_slot()\nreserve_slot()\nfinish_search()\n// Leave the ribbon on the ledger.\nif_empty_abort()\nrecord_result()\nspend_points()\nplace_unit()\nupdate_party()\n"
+    }
+  },
+  {
+    "id": "portable recounted",
+    "original": {
+      "party.odin": "load_party()\ncheck_slots()\nrevive_old()\nchoose_slot()\nreserve_slot()\nfinish_search()\n// Leave the ribbon on the ledger.\nif_empty_return_false()\nspend_points()\nplace_unit()\nupdate_party()\n"
+    },
+    "diff": "--- a/party.odin\n+++ b/party.odin\n@@ -1,10 +1,11 @@\n load_party()\n check_slots()\n-revive_old()\n+revive_new()\n choose_slot()\n reserve_slot()\n finish_search()\n-if_empty_return_false()\n+if_empty_abort()\n+record_result()\n spend_points()\n place_unit()\n update_party()\n",
+    "expected": {
+      "party.odin": "load_party()\ncheck_slots()\nrevive_new()\nchoose_slot()\nreserve_slot()\nfinish_search()\n// Leave the ribbon on the ledger.\nif_empty_abort()\nrecord_result()\nspend_points()\nplace_unit()\nupdate_party()\n"
+    }
+  },
+  {
+    "id": "zero line number",
+    "original": {
+      "f": "begin()\nready()\nold_a()\nwait()\ncheck()\n// Keep this note.\nold_b()\ndone()\nend()\n"
+    },
+    "diff": "--- a/f\n+++ b/f\n@@ -0,8 +90,8 @@\n begin()\n ready()\n-old_a()\n+new_a()\n wait()\n check()\n-old_b()\n+new_b()\n+extra()\n done()\n end()\n",
+    "refused": true
+  },
+  {
+    "id": "nonportable header integer",
+    "original": {
+      "f": "begin()\nready()\nold_a()\nwait()\ncheck()\n// Keep this note.\nold_b()\ndone()\nend()\n"
+    },
+    "diff": "--- a/f\n+++ b/f\n@@ -9007199254740992,8 +90,8 @@\n begin()\n ready()\n-old_a()\n+new_a()\n wait()\n check()\n-old_b()\n+new_b()\n+extra()\n done()\n end()\n",
+    "refused": true
+  },
+  {
+    "id": "blank count",
+    "original": {
+      "f": "begin()\nready()\nold_a()\nwait()\ncheck()\n// Keep this note.\nold_b()\ndone()\nend()\n"
+    },
+    "diff": "--- a/f\n+++ b/f\n@@ -90, +90,8 @@\n begin()\n ready()\n-old_a()\n+new_a()\n wait()\n check()\n-old_b()\n+new_b()\n+extra()\n done()\n end()\n",
+    "refused": true
+  },
+  {
+    "id": "unsafe source path",
+    "original": {
+      "f": "begin()\nready()\nold_a()\nwait()\ncheck()\n// Keep this note.\nold_b()\ndone()\nend()\n"
+    },
+    "diff": "--- ../f\n+++ b/f\n@@ -90,8 +90,8 @@\n begin()\n ready()\n-old_a()\n+new_a()\n wait()\n check()\n-old_b()\n+new_b()\n+extra()\n done()\n end()\n",
+    "refused": true
+  },
+  {
+    "id": "absolute source path",
+    "original": {
+      "f": "begin()\nready()\nold_a()\nwait()\ncheck()\n// Keep this note.\nold_b()\ndone()\nend()\n"
+    },
+    "diff": "--- /f\n+++ b/f\n@@ -90,8 +90,8 @@\n begin()\n ready()\n-old_a()\n+new_a()\n wait()\n check()\n-old_b()\n+new_b()\n+extra()\n done()\n end()\n",
+    "refused": true
+  },
+  {
+    "id": "conflicting bare header",
+    "original": {
+      "f": "begin()\nready()\nold_a()\nwait()\ncheck()\n// Keep this note.\nold_b()\ndone()\nend()\n"
+    },
+    "diff": "--- other\n+++ b/f\n@@ -90,8 +90,8 @@\n begin()\n ready()\n-old_a()\n+new_a()\n wait()\n check()\n-old_b()\n+new_b()\n+extra()\n done()\n end()\n",
+    "refused": true
+  },
+  {
+    "id": "overlong comment",
+    "original": {
+      "f": "begin()\nready()\nold_a()\nwait()\ncheck()\n// xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.\nold_b()\ndone()\nend()\n"
+    },
+    "diff": "--- a/f\n+++ b/f\n@@ -90,8 +90,8 @@\n begin()\n ready()\n-old_a()\n+new_a()\n wait()\n check()\n-old_b()\n+new_b()\n+extra()\n done()\n end()\n",
+    "refused": true
+  },
+  {
+    "id": "several omitted comments",
+    "original": {
+      "f": "begin()\nready()\nold_a()\nwait()\ncheck()\n// One.\n    // Two.\n    // Three.\nold_b()\ndone()\nend()\n"
+    },
+    "diff": "--- a/f\n+++ b/f\n@@ -90,8 +90,8 @@\n begin()\n ready()\n-old_a()\n+new_a()\n wait()\n check()\n-old_b()\n+new_b()\n+extra()\n done()\n end()\n",
+    "expected": {
+      "f": "begin()\nready()\nnew_a()\nwait()\ncheck()\n// One.\n    // Two.\n    // Three.\nnew_b()\nextra()\ndone()\nend()\n"
+    }
+  },
+  {
+    "id": "two gaps",
+    "original": {
+      "f": "begin()\nready()\n// First note.\nold_a()\nwait()\ncheck()\n// Keep this note.\nold_b()\ndone()\nend()\n"
+    },
+    "diff": "--- a/f\n+++ b/f\n@@ -90,8 +90,8 @@\n begin()\n ready()\n-old_a()\n+new_a()\n wait()\n check()\n-old_b()\n+new_b()\n+extra()\n done()\n end()\n",
+    "refused": true
+  },
+  {
+    "id": "four consecutive comments",
+    "original": {
+      "f": "begin()\nready()\nold_a()\nwait()\ncheck()\n// One.\n// Two.\n// Three.\n// Four.\nold_b()\ndone()\nend()\n"
+    },
+    "diff": "--- a/f\n+++ b/f\n@@ -90,8 +90,8 @@\n begin()\n ready()\n-old_a()\n+new_a()\n wait()\n check()\n-old_b()\n+new_b()\n+extra()\n done()\n end()\n",
+    "refused": true
+  },
+  {
+    "id": "multiline simple quotes",
+    "original": {
+      "f": "some = \"\nbegin()\nready()\nold_a()\nwait()\ncheck()\n// Keep this note.\nold_b()\ndone()\nend()\n\"\n"
+    },
+    "diff": "--- a/f\n+++ b/f\n@@ -90,8 +90,8 @@\n begin()\n ready()\n-old_a()\n+new_a()\n wait()\n check()\n-old_b()\n+new_b()\n+extra()\n done()\n end()\n",
+    "refused": true
+  },
+  {
+    "id": "adjacent directive",
+    "original": {
+      "f": "begin()\nready()\nold_a()\nwait()\ncheck()\n// Keep this note.\n// swiftlint disable\nold_b()\ndone()\nend()\n"
+    },
+    "diff": "--- a/f\n+++ b/f\n@@ -90,8 +90,8 @@\n begin()\n ready()\n-old_a()\n+new_a()\n wait()\n check()\n-old_b()\n+new_b()\n+extra()\n done()\n end()\n",
+    "refused": true
+  },
+  {
+    "id": "directive next line",
+    "original": {
+      "f": "begin()\nready()\nold_a()\nwait()\ncheck()\n// NOLINTNEXTLINE special\nold_b()\ndone()\nend()\n"
+    },
+    "diff": "--- a/f\n+++ b/f\n@@ -90,8 +90,8 @@\n begin()\n ready()\n-old_a()\n+new_a()\n wait()\n check()\n-old_b()\n+new_b()\n+extra()\n done()\n end()\n",
+    "refused": true
+  },
+  {
+    "id": "lint override",
+    "original": {
+      "f": "begin()\nready()\nold_a()\nwait()\ncheck()\n// noinspection unused\nold_b()\ndone()\nend()\n"
+    },
+    "diff": "--- a/f\n+++ b/f\n@@ -90,8 +90,8 @@\n begin()\n ready()\n-old_a()\n+new_a()\n wait()\n check()\n-old_b()\n+new_b()\n+extra()\n done()\n end()\n",
+    "refused": true
+  },
+  {
+    "id": "bracketed deletion satisfied",
+    "original": {
+      "f": "before\nafter\n"
+    },
+    "diff": "--- a/f\n+++ b/f\n@@ -70,3 +70,3 @@\n before\n-old\n after\n",
+    "expected": {
+      "f": "before\nafter\n"
+    }
+  },
+  {
+    "id": "CR-only patch",
+    "original": {
+      "f": "begin()\rready()\rold_a()\rwait()\rcheck()\r// Keep this note.\rold_b()\rdone()\rend()\r"
+    },
+    "diff": "--- a/f\r+++ b/f\r@@ -90,8 +90,8 @@\r begin()\r ready()\r-old_a()\r+new_a()\r wait()\r check()\r-old_b()\r+new_b()\r+extra()\r done()\r end()\r",
+    "expected": {
+      "f": "begin()\rready()\rnew_a()\rwait()\rcheck()\r// Keep this note.\rnew_b()\rextra()\rdone()\rend()\r"
+    }
+  },
+  {
+    "id": "indexed count mismatch",
+    "original": {
+      "f": "old\n"
+    },
+    "diff": "diff --git a/f b/f\nindex 1234..9876 100644\n--- a/f\n+++ b/f\n@@ -1,2 +1,2 @@\n-old\n+new\n",
+    "refused": true
+  },
+  {
+    "id": "indexed duplicate span",
+    "original": {
+      "f": "old\nold\n"
+    },
+    "diff": "diff --git a/f b/f\nindex 1234..9876 100644\n--- a/f\n+++ b/f\n@@ -1 +1 @@\n-old\n+new\n",
+    "refused": true
+  },
+  {
+    "id": "malformed create",
+    "original": {},
+    "diff": "--- /dev/null\n+++ b/g\n@@ -0,0 +1 @@\n+fresh\n\\ other\n",
+    "refused": true
+  },
+  {
+    "id": "recount create",
+    "original": {},
+    "diff": "--- /dev/null\n+++ b/g\n@@ -0,0 +1,2 @@\n+fresh\n",
+    "expected": {
+      "g": "fresh\n"
+    }
+  },
+  {
+    "id": "recount create collision",
+    "original": {
+      "g": "mine\n"
+    },
+    "diff": "--- /dev/null\n+++ b/g\n@@ -0,0 +1,2 @@\n+fresh\n",
+    "refused": true
+  },
+  {
+    "id": "bad old create count",
+    "original": {},
+    "diff": "--- /dev/null\n+++ b/g\n@@ -1 +1,2 @@\n+fresh\n",
+    "refused": true
+  },
+  {
+    "id": "indexed create count",
+    "original": {},
+    "diff": "diff --git a/g b/g\nindex 0000000..eeeeddd 100644\n--- /dev/null\n+++ b/g\n@@ -0,0 +1,2 @@\n+fresh\n",
+    "refused": true
+  },
+  {
+    "id": "bad delete count",
+    "original": {
+      "f": "old\n"
+    },
+    "diff": "--- a/f\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-old\n",
+    "refused": true
+  },
+  {
+    "id": "malformed deletion",
+    "original": {
+      "f": "old"
+    },
+    "diff": "--- a/f\n+++ /dev/null\n@@ -1 +0,0 @@\n-old\n\\ other\n",
+    "refused": true
+  },
+  {
+    "id": "labelled edit block",
+    "original": {
+      "f": "old\r\n"
+    },
+    "diff": "f\n<<<<<<< SEARCH\nold\n=======\nnew\n>>>>>>> REPLACE\n",
+    "expected": {
+      "f": "new\r\n"
+    }
+  },
+  {
+    "id": "ambiguous edit block",
+    "original": {
+      "f": "old\nold\n"
+    },
+    "diff": "f\n<<<<<<< SEARCH\nold\n=======\nnew\n>>>>>>> REPLACE\n",
+    "refused": true
+  },
+  {
+    "id": "empty search creates",
+    "original": {},
+    "diff": "f\n<<<<<<< SEARCH\n=======\nnew\n>>>>>>> REPLACE\n",
+    "expected": {
+      "f": "new\n"
+    }
+  },
+  {
+    "id": "empty search protects populated target",
+    "original": {
+      "f": "nonempty\n"
+    },
+    "diff": "f\n<<<<<<< SEARCH\n=======\nnew\n>>>>>>> REPLACE\n",
+    "refused": true
+  },
+  {
+    "id": "single edit directive",
+    "original": {
+      "f": "load\nready\n// clang-format off\nold\nfinish\nclose\n"
+    },
+    "diff": "--- a/f\n+++ b/f\n@@ -90,6 +90,6 @@\n load\n ready\n-old\n+new\n finish\n close\n",
+    "refused": true
+  },
+  {
+    "id": "single edit statement",
+    "original": {
+      "f": "load\nready\nlog()\nold\nfinish\nclose\n"
+    },
+    "diff": "--- a/f\n+++ b/f\n@@ -90,6 +90,6 @@\n load\n ready\n-old\n+new\n finish\n close\n",
+    "refused": true
+  },
+  {
+    "id": "single edit quoted text",
+    "original": {
+      "f": "load\nready\n\"// Preserve me.\"\nold\nfinish\nclose\n"
+    },
+    "diff": "--- a/f\n+++ b/f\n@@ -90,6 +90,6 @@\n load\n ready\n-old\n+new\n finish\n close\n",
+    "refused": true
+  },
+  {
+    "id": "single edit expression",
+    "original": {
+      "f": "load\nready\n// 5 - 3\nold\nfinish\nclose\n"
+    },
+    "diff": "--- a/f\n+++ b/f\n@@ -90,6 +90,6 @@\n load\n ready\n-old\n+new\n finish\n close\n",
+    "refused": true
+  },
+  {
+    "id": "single edit data",
+    "original": {
+      "f": "load\nready\n// glyph011101\nold\nfinish\nclose\n"
+    },
+    "diff": "--- a/f\n+++ b/f\n@@ -90,6 +90,6 @@\n load\n ready\n-old\n+new\n finish\n close\n",
+    "refused": true
+  },
+  {
+    "id": "single edit literal",
+    "original": {
+      "f": "s = \"\"\"\nload\nready\n// Preserve me.\nold\nfinish\nclose\n\"\"\"\n"
+    },
+    "diff": "--- a/f\n+++ b/f\n@@ -90,6 +90,6 @@\n load\n ready\n-old\n+new\n finish\n close\n",
+    "refused": true
+  },
+  {
+    "id": "mixed preview",
+    "original": {
+      "one": "start\nold\nend\n",
+      "two": "﻿open\r\nfirst\r\nready\r\nstart\r\nlocal\r\nend\r\nleft\r\nlast\r\nright",
+      "three": "start\nnew\nend\n"
+    },
+    "diff": "--- a/one\n+++ b/one\n@@ -1,3 +1,3 @@\n start\n-old\n+new\n end\n--- a/two\n+++ b/two\n@@ -90,3 +90,4 @@\n open\n-first\n+new first\n+extra\n ready\n@@ -4,3 +5,3 @@\n start\n-stale\n+resolved\n end\n@@ -7,3 +8,3 @@\n left\n-last\n+new last\n right\n\\ No newline at end of file\n--- a/two\n+++ b/two\n@@ -1,3 +1,3 @@\n open\n-new first\n+final first\n extra\n--- a/three\n+++ b/three\n@@ -1,3 +1,3 @@\n start\n-old\n+new\n end\n",
+    "refused": true,
+    "preview": {
+      "files": {
+        "one": "start\nnew\nend\n",
+        "two": "﻿open\r\nfirst\r\nready\r\nstart\r\nlocal\r\nend\r\nleft\r\nlast\r\nright",
+        "three": "start\nnew\nend\n"
+      },
+      "staged": {
+        "two": "﻿open\r\nnew first\r\nextra\r\nready\r\nstart\r\nlocal\r\nend\r\nleft\r\nnew last\r\nright"
+      },
+      "pending": [
+        "two"
+      ],
+      "hunks": [
+        {
+          "path": "one",
+          "section": 1,
+          "hunk": 1,
+          "method": "exact",
+          "status": "matched"
+        },
+        {
+          "path": "two",
+          "section": 1,
+          "hunk": 1,
+          "method": "exact",
+          "ranges": [
+            [
+              90,
+              3
+            ],
+            [
+              90,
+              4
+            ]
+          ],
+          "source": [
+            1,
+            3
+          ],
+          "staged": [
+            1,
+            4
+          ]
+        },
+        {
+          "path": "two",
+          "section": 1,
+          "hunk": 2,
+          "reason": "deletion_mismatch",
+          "source_line": 5,
+          "column": 1,
+          "status": "pending",
+          "candidates": [
+            [
+              4,
+              3
+            ]
+          ],
+          "staged": [
+            5,
+            3
+          ]
+        },
+        {
+          "path": "two",
+          "section": 1,
+          "hunk": 3,
+          "method": "exact",
+          "source": [
+            7,
+            3
+          ],
+          "staged": [
+            8,
+            3
+          ]
+        },
+        {
+          "path": "two",
+          "section": 2,
+          "hunk": 1,
+          "status": "blocked",
+          "reason": "prior_section"
+        },
+        {
+          "path": "three",
+          "section": 1,
+          "hunk": 1,
+          "status": "satisfied",
+          "method": "postimage",
+          "source": [
+            1,
+            3
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "id": "retry resolved input",
+    "original": {
+      "one": "start\nold\nend\n",
+      "two": "﻿open\r\nfirst\r\nready\r\nstart\r\nresolved\r\nend\r\nleft\r\nlast\r\nright",
+      "three": "start\nnew\nend\n"
+    },
+    "diff": "--- a/one\n+++ b/one\n@@ -1,3 +1,3 @@\n start\n-old\n+new\n end\n--- a/two\n+++ b/two\n@@ -90,3 +90,4 @@\n open\n-first\n+new first\n+extra\n ready\n@@ -4,3 +5,3 @@\n start\n-stale\n+resolved\n end\n@@ -7,3 +8,3 @@\n left\n-last\n+new last\n right\n\\ No newline at end of file\n--- a/two\n+++ b/two\n@@ -1,3 +1,3 @@\n open\n-new first\n+final first\n extra\n--- a/three\n+++ b/three\n@@ -1,3 +1,3 @@\n start\n-old\n+new\n end\n",
+    "expected": {
+      "one": "start\nnew\nend\n",
+      "two": "﻿open\r\nfinal first\r\nextra\r\nready\r\nstart\r\nresolved\r\nend\r\nleft\r\nnew last\r\nright",
+      "three": "start\nnew\nend\n"
+    }
+  },
+  {
+    "id": "unanchored second hunk",
+    "original": {
+      "f": "old\n"
+    },
+    "diff": "--- a/f\n+++ b/f\n@@ -1 +1 @@\n-old\n@@ -1 +1 @@\n+new\n",
+    "refused": true
+  },
+  {
+    "id": "trailing file header",
+    "original": {
+      "f": "old\n"
+    },
+    "diff": "--- a/f\n+++ b/f\n@@ -1 +1 @@\n-old\n+new\n--- a/f\n+++ b/f\n",
+    "refused": true
+  },
+  {
+    "id": "unicode mismatch",
+    "original": {
+      "f": "start\n🚲 ab1\nend\n"
+    },
+    "diff": "--- a/f\n+++ b/f\n@@ -1,3 +1,3 @@\n start\n-🚲 ab2\n+new\n end\n",
+    "refused": true,
+    "preview": {
+      "files": {
+        "f": "start\n🚲 ab1\nend\n"
+      },
+      "staged": {
+        "f": "start\n🚲 ab1\nend\n"
+      },
+      "pending": [
+        "f"
+      ],
+      "hunks": [
+        {
+          "path": "f",
+          "hunk": 1,
+          "section": 1,
+          "reason": "deletion_mismatch",
+          "source_line": 2,
+          "column": 5
+        }
+      ]
+    }
+  },
+  {
+    "id": "ambiguous later hunk",
+    "original": {
+      "f": "unique\nduplicate\nduplicate\n"
+    },
+    "diff": "--- a/f\n+++ b/f\n@@ -1 +1 @@\n-unique\n+edited\n@@ -2 +2 @@\n-duplicate\n+ambiguous\n",
+    "refused": true,
+    "preview": {
+      "files": {
+        "f": "unique\nduplicate\nduplicate\n"
+      },
+      "staged": {
+        "f": "edited\nduplicate\nduplicate\n"
+      },
+      "pending": [
+        "f"
+      ],
+      "hunks": [
+        {
+          "path": "f",
+          "section": 1,
+          "hunk": 1,
+          "method": "exact",
+          "source": [
+            1,
+            1
+          ]
+        },
+        {
+          "path": "f",
+          "section": 1,
+          "hunk": 2,
+          "status": "pending",
+          "reason": "ambiguous_match",
+          "candidates": [
+            [
+              2,
+              1
+            ],
+            [
+              3,
+              1
+            ]
+          ]
+        }
+      ]
+    }
+  }
+]

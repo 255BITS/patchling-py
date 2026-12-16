@@ -14,6 +14,7 @@ import sys
 import argparse
 from functools import partial
 from pathlib import Path
+from patchling import _apply_options
 from patchling._diagnostics import cli_diagnostics
 from patchling.applydiff import LocalMatchError, _apply_local
 from patchling.core import (
@@ -32,6 +33,8 @@ def parse_arguments():
     parser.add_argument('--version', action='version', version=f'%(prog)s {__version__}')
     _add_openai_option(parser)
     group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument("--resume", metavar="DIR", help="Revalidate and continue a private recovery checkpoint.")
+    _apply_options.add_options(parser, generating=False)
     group.add_argument(
         "--diff",
         type=str,
@@ -75,6 +78,7 @@ def parse_arguments():
                              'Can adapt names and relocate edits. Never requests a repair.')
     mode.add_argument('--dumb', action='store_true', help='Try local application first. An unmatched hunk can trigger model calls.')
     args = parser.parse_args()
+    _apply_options.check_options(parser, args, generating=False)
     if args.smart_match and not (args.check or args.local_only):
         parser.error("--smart-match requires --check or --local-only.")
     if args.anchored_context and not (args.smart_match or args.local_first):
@@ -85,15 +89,20 @@ def parse_arguments():
         parser.error("--model needs a value.")
     if args.max_tokens is not None and args.max_tokens <= 0:
         parser.error("--max_tokens must be positive.")
-    if args.openai and args.applymodel is None:
+    if args.openai and args.applymodel is None and not args.resume:
         args.applymodel = _OPENAI_MODEL
     return args
 
 def main():
-    args = parse_arguments()
+    return _apply_options.run(parse_arguments(), _run_cli)
+
+
+def _run_cli(args, report=None):
     import patchling.core as gd
     gd.VERBOSE = args.verbose
-    if args.diff is not None:
+    if args.resume:
+        diff_text = None
+    elif args.diff is not None:
         diff_text = args.diff
     else:
         diff_path = Path(args.diff_file)
@@ -109,17 +118,21 @@ def main():
         print(f"Project directory does not exist or is not a directory: {project_dir}")
         return 1
 
-    if args.verbose:
+    if args.verbose and diff_text is not None:
         print("\n\033[1;34mDiff to be applied:\033[0m")
         print(color_code_diff(diff_text))
         print("")
+
+    if report is not None or args.recovery_dir or args.resume or args.validate:
+        from ._application import apply_proposal
+        return apply_proposal(project_dir, diff_text, args, report)
 
     if args.check or args.local_only or args.dumb:
         try:
             with cli_diagnostics(args.verbose):
                 matcher = partial(_try_cli_match, anchored_context=args.anchored_context)
                 changed = _apply_local(project_dir, diff_text, check=args.check,
-                                       matcher=matcher if args.smart_match else None)
+                                       matcher=matcher if args.smart_match else None, anchored=args.anchored_context)
         except LocalMatchError as exc:
             if not args.dumb:
                 print(f"Local check failed. {exc} No files written.")

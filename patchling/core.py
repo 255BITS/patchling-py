@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from functools import cache, partial
 import asyncio
-from contextlib import asynccontextmanager, redirect_stdout
+from contextlib import asynccontextmanager
 from http.client import HTTPException
 from pathlib import Path
 from types import SimpleNamespace
@@ -39,7 +39,8 @@ import requests
 from pathspec import GitIgnoreSpec
 from ai_agent_toolbox import Toolbox, XMLParser
 from ._diagnostics import cli_diagnostics, diagnostic_logger
-from . import _background, _completion
+from . import _apply_options, _background, _completion
+from ._hunks import plan_section
 from ._completion import IncompleteCompletionError
 from .editblocks import is_parsed_edit_block, read_edit_blocks
 from .applydiff import (
@@ -47,6 +48,7 @@ from .applydiff import (
     is_deletion_patch,
     PatchError,
     _check_file_operation,
+    _file_operation,
     _apply_unified,
     apply_diff,
     extract_diff_blocks,
@@ -177,6 +179,10 @@ def load_project_files(project_dir: str | Path, cwd: str | Path, *, exclude_path
         base = root
 
     def scan(directory):
+        # Checkpoints can contain complete input and staged files. Keep them
+        # out of later directory scans even when they have a visible name.
+        if (directory / ".patchling-recovery").is_file():
+            return
         for item in sorted(directory.iterdir()):
             if item.is_symlink() or item.name == ".git" or (excluded and item.resolve() in excluded):
                 continue
@@ -424,6 +430,7 @@ def call_llm(
     timeout: float | None = None,
     on_token: Callable[[str], None] | None = None,
     max_retries: int = 3,
+    _single_request: bool = False,
 ) -> Any:
     api_key = _provider_key(api_key)
     if _uses_anthropic_messages(base_url):
@@ -446,7 +453,7 @@ def call_llm(
     try:
         response = _completion.request_with_backoff(send, max_retries)
     except TypeError as exc:
-        if "reasoning_effort" not in request or not _provider_rejected_reasoning_effort(exc):
+        if _single_request or "reasoning_effort" not in request or not _provider_rejected_reasoning_effort(exc):
             raise
         del request["reasoning_effort"]
         response = _completion.request_with_backoff(send, max_retries)
@@ -893,6 +900,10 @@ class SmartApplyError(Exception):
 class _RejectedRepair(SmartApplyError):
     """A model reply failed validation before the file could be written."""
 
+    def __init__(self, message, code="intent_mismatch"):
+        super().__init__(message)
+        self.code = code
+
 
 def sized_max_tokens(original_content, file_diff):
     """Budget completion tokens from the input size.
@@ -935,6 +946,7 @@ def smartapply(
     reasoning_effort: str | None = None,
     timeout: float | None = None,
     concurrency: int = _DEFAULT_APPLY_CONCURRENCY,
+    anchored_context: bool = False,
 ) -> dict[str, str]:
     """Apply unified diffs or path-labelled Aider edit blocks to file contents.
     
@@ -955,6 +967,7 @@ def smartapply(
         api_key: Optional API key override
         timeout: Provider request timeout in seconds for each file
         concurrency: Maximum files processed at once (default 8)
+        anchored_context: Try unique comment gaps and complete postimages locally
         base_url: Optional API base URL override
 
     Returns:
@@ -984,7 +997,8 @@ def smartapply(
     """
     return _run_smartapply(
         diff_text, files, model, api_key, base_url, max_tokens,
-        concurrency=concurrency, timeout=timeout, reasoning_effort=reasoning_effort, raise_errors=True
+        concurrency=concurrency, timeout=timeout, reasoning_effort=reasoning_effort, raise_errors=True,
+        anchored_context=anchored_context,
     ).files
 
 
@@ -999,6 +1013,7 @@ def smartapply_detailed(
     reasoning_effort: str | None = None,
     timeout: float | None = None,
     concurrency: int = _DEFAULT_APPLY_CONCURRENCY,
+    anchored_context: bool = False,
 ) -> SmartApplyDetailedResult:
     """Apply every parsed file and return its outcome in diff order.
 
@@ -1006,7 +1021,8 @@ def smartapply_detailed(
     """
     return _run_smartapply(
         diff_text, files, model, api_key, base_url, max_tokens,
-        concurrency=concurrency, timeout=timeout, reasoning_effort=reasoning_effort, raise_errors=False
+        concurrency=concurrency, timeout=timeout, reasoning_effort=reasoning_effort, raise_errors=False,
+        anchored_context=anchored_context,
     )
 
 
@@ -1040,11 +1056,12 @@ def _run_smartapply(
     timeout: float | None,
     reasoning_effort: str | None,
     raise_errors: bool,
+    anchored_context: bool,
 ) -> SmartApplyDetailedResult:
     _validate_apply_concurrency(concurrency)
     if model is None:
         model = resolve_model(None)
-    parsed_diffs = _smartapply_patches(diff_text)
+    parsed_diffs = _smartapply_patches(diff_text, anchored_context)
 
     # Copy so a failure cannot hand back a half-mutated caller dict, and so
     # the input is left alone as the docstring promises.
@@ -1056,7 +1073,7 @@ def _run_smartapply(
     batch = _RepairBatch()
 
     def apply_file(path, original, patch):
-        local = _try_local_apply(path, original, patch)
+        local = _smart_match(path, original, patch, anchored_context)
         if local is not None:
             return local
         updated = _model_repair(
@@ -1099,9 +1116,9 @@ def _validate_apply_concurrency(concurrency):
         raise ValueError("concurrency must be a positive integer")
 
 
-def _smartapply_patches(diff_text):
+def _smartapply_patches(diff_text, anchored_context):
     try:
-        parsed_diffs = _patch_groups(diff_text)
+        parsed_diffs = _patch_groups(diff_text, anchored=anchored_context)
     except PatchError as exc:
         raise SmartApplyError(str(exc)) from exc
     if not parsed_diffs and read_edit_blocks(diff_text) is not None:
@@ -1130,14 +1147,45 @@ def _try_local_apply(path, original, patch):
     return None
 
 
-def _try_cli_match(path, original, patch, *, anchored_context=False):
+def _smart_match(path, original, patch, anchored_context):
+    if not anchored_context:
+        return _try_local_apply(path, original, patch)
+    plan = None
+    if original is not None and not _file_operation(patch) and not is_parsed_edit_block(patch):
+        plan = plan_section(original, patch, path)
+        if plan.unsafe:
+            raise SmartApplyError(f"{path}: unsafe or ambiguous hunk")
+    match = _try_cli_match(path, original, patch, anchored_context=True, plan=plan, edge_context=False)
+    # Keep the in-memory status vocabulary unchanged.
+    return ("adapted", match[1]) if match and match[0] == "anchored" else match
+
+
+def _try_cli_match(path, original, patch, *, anchored_context=False, plan=None, edge_context=True):
     """The complete model-free part of --local-first, also used to replay a saved proposal."""
+    if anchored_context and original is not None and not _file_operation(patch) and not is_parsed_edit_block(patch):
+        plan = plan or plan_section(original, patch, path)
+        # In particular a context-only insertion can also fit an already
+        # updated file. Never let the less strict matchers duplicate it.
+        postimage = any(d.record["method"] == "postimage" for d in plan.decisions)
+        if plan.unsafe:
+            if edge_context and not postimage and plan.can_retry_context():
+                # Prove a contiguous span using the existing anchored edge
+                # rules. Never retry a refused gap with changed lines alone.
+                matched = _apply_unified(original, patch, exact_positions=False,
+                                         edge_context=True, anchored_context=True)
+                if matched is not None:
+                    return "edge context", matched
+            return None
+        if postimage:
+            return ("anchored", plan.replay()) if plan.complete else None
     operation = _try_local_apply(path, original, patch)
-    if operation is None and original:
+    if operation is None and original and edge_context:
         matched = _apply_unified(original, patch, exact_positions=False, edge_context=True,
                                  anchored_context=anchored_context)
         if matched is not None:
             return "edge context", matched
+    if operation is None and anchored_context and plan is not None and plan.complete:
+        return "anchored", plan.replay()
     return operation
 
 
@@ -1148,13 +1196,13 @@ def _record_applied_file(result, path, status, content):
         result[path] = content
 
 
-def _apply_locally(diff_text, files):
+def _apply_locally(diff_text, files, anchored_context=False):
     result = dict(files)
     pending = []
-    for path, sections in _smartapply_patches(diff_text):
+    for path, sections in _smartapply_patches(diff_text, anchored_context):
         original = result.get(path)
         for index, patch in enumerate(sections):
-            local = _try_local_apply(path, original, patch)
+            local = _smart_match(path, original, patch, anchored_context)
             if local is None:
                 pending.append((path, original or "", sections[index:]))
                 break
@@ -1176,12 +1224,13 @@ async def asmartapply(
     reasoning_effort: str | None = None,
     timeout: float | None = None,
     concurrency: int = _DEFAULT_APPLY_CONCURRENCY,
+    anchored_context: bool = False,
 ) -> dict[str, str]:
     """Apply a diff in memory, awaiting model calls for unresolved files."""
     _validate_apply_concurrency(concurrency)
     if model is None:
         model = resolve_model(None)
-    result, pending = await asyncio.to_thread(_apply_locally, diff_text, files)
+    result, pending = await asyncio.to_thread(_apply_locally, diff_text, files, anchored_context)
     if not pending:
         return result
 
@@ -1206,7 +1255,8 @@ async def asmartapply(
 
             for index, patch in enumerate(sections):
                 # The first pending section already missed the local paths.
-                local = await asyncio.to_thread(_try_local_apply, path, original, patch) if index else None
+                local = await asyncio.to_thread(_smart_match, path, original, patch,
+                                                anchored_context) if index else None
                 if local is None:
                     original = original or ""
                     updated = await arepair_with_windows(original, patch, repair, strip_bad_output)
@@ -1235,8 +1285,8 @@ def _add_local_first_option(parser):
 
 def _add_anchored_context_option(parser):
     parser.add_argument('--anchored-context', action='store_true',
-                        help='Use unique exact lines to preserve one stale outer context line '
-                             'or a shortened context line between replacements. Requires local matching.')
+                        help='Match anchored context, including omitted standalone comments, '
+                             'and recognize unique complete postimages. Requires local matching.')
 
 
 def _cli_provider(args, *, repair=False):
@@ -1271,6 +1321,7 @@ def parse_arguments():
     parser.add_argument('--apply', action='store_true', help='Generate a diff and apply it to disk. Takes precedence over --call.')
     _add_local_first_option(parser)
     _add_anchored_context_option(parser)
+    _apply_options.add_options(parser, generating=True)
     parser.add_argument('--prepend', type=str, default=None, help='Prepend instructions from text, a local file, or an HTTP(S) URL')
 
     parser.add_argument('--nobeep', action='store_false', dest='beep', default=True, help='Disable completion notification beep')
@@ -1372,6 +1423,7 @@ def parse_arguments():
     if hasattr(parser, "parse_intermixed_args"):
         parse_fn = parser.parse_intermixed_args
     args = parse_fn()
+    _apply_options.check_options(parser, args, generating=True)
     if not args.prompt.strip():
         parser.error("Enter a nonempty goal.")
     if args.local_first and not args.apply:
@@ -1424,6 +1476,10 @@ def parse_arguments():
         args.applymodel = args.applymodel or _OPENAI_MODEL
         if args.filter_relevant:
             args.filter_model = args.filter_model or _OPENAI_MODEL
+    if (args.recovery_dir or args.corrections) and re.search(
+            r"(?:^|[-/])luna(?:$|[-./:])", resolve_model(args.model), re.IGNORECASE):
+        parser.error("Choose a non-Luna author with --model for recovery or corrections. "
+                     "Use --applymodel to select Luna for merges.")
     if args.filter_api == "decisions":
         if not args.openai:
             parser.error("--filter-api decisions requires --openai.")
@@ -1482,11 +1538,13 @@ def _clean_repair_reply(response, source, windowed, cli=False, patch=""):
 
 def _validated_rewrite(path, original, patch, updated, cli=False):
     if updated is None:
-        raise _RejectedRepair(f"LLM output for {path} did not preserve the hunk neighborhood")
+        raise _RejectedRepair(f"LLM output for {path} did not preserve the hunk neighborhood",
+                              "neighborhood_mismatch")
     if cli and not updated.strip():
-        raise _RejectedRepair("refusing to write an empty model response")
+        raise _RejectedRepair("refusing to write an empty model response", "empty_reply")
     if output_collapsed(original, updated, patch):
-        raise _RejectedRepair(f"LLM output for {path} is empty or drastically shorter than the file")
+        raise _RejectedRepair(f"LLM output for {path} is empty or drastically shorter than the file",
+                              "truncated_reply")
     if not llm_output_respects_diff(original, updated, patch):
         raise _RejectedRepair(
             f"LLM output for {path} did not match the diff's additions and deletions"
@@ -1719,7 +1777,7 @@ def smart_apply_patch(project_dir, diff_text, user_prompt, args, original_files=
     """
     start_time = time.time()
     try:
-        parsed_diffs = _patch_groups(diff_text)
+        parsed_diffs = _patch_groups(diff_text, anchored=getattr(args, "anchored_context", False))
         if original_files is not None:
             original_files = {str(Path(path)): text for path, text in original_files.items()}
         targets = _disk_targets(project_dir, (path for path, _ in parsed_diffs), original_files=original_files)
@@ -1742,6 +1800,8 @@ def smart_apply_patch(project_dir, diff_text, user_prompt, args, original_files=
     rejected_repairs = []
     success_lock = Lock()
     batch = _RepairBatch()
+    trace = getattr(args, "_trace", None)
+    traces = {path: [] for path, _ in parsed_diffs} if trace is not None else None
 
     def record(file_path, changed):
         with success_lock:
@@ -1754,6 +1814,8 @@ def smart_apply_patch(project_dir, diff_text, user_prompt, args, original_files=
 
     def process_file(file_patch):
         file_path, sections = file_patch
+        plan = None
+        repairing = False
         try:
             full_path = targets[file_path]
             if VERBOSE:
@@ -1799,19 +1861,28 @@ def smart_apply_patch(project_dir, diff_text, user_prompt, args, original_files=
 
             with cli_diagnostics(getattr(args, "verbose", False)):
                 updated_content = original_content
-                for file_diff in sections:
+                for number, file_diff in enumerate(sections, 1):
+                    if traces is not None:
+                        plan = plan_section(updated_content or "", file_diff, file_path, number)
+                        traces[file_path].extend(plan.decisions)
                     # A mismatch elsewhere must not turn this local match into
                     # a model rewrite. Keep the same stale-file checks for both.
                     if local_first:
                         operation = _try_cli_match(file_path, updated_content, file_diff,
-                                                   anchored_context=getattr(args, "anchored_context", False))
+                                                   anchored_context=getattr(args, "anchored_context", False),
+                                                   plan=plan)
                     else:
                         operation = _check_file_operation(updated_content, file_diff)
                     if operation is not None:
                         status, updated_content = operation
+                        if plan:
+                            plan.matched(status)
                         if local_first and getattr(args, "verbose", False):
                             print(f"Applied {file_path} locally ({status}).")
                     else:
+                        if getattr(args, "_correction_only", False):
+                            raise SmartApplyError("Unresolved corrective edit")
+                        repairing = True
                         batch.check()
                         api_key, base_url = _cli_provider(args, repair=True)
                         if getattr(args, "openai", False) and not api_key.strip():
@@ -1825,6 +1896,9 @@ def smart_apply_patch(project_dir, diff_text, user_prompt, args, original_files=
                             reasoning_effort=getattr(args, "apply_reasoning_effort", None),
                             **({"_meter": _meter} if _meter is not None else {}),
                             max_tokens=args.max_tokens)
+                        if plan:
+                            plan.repaired("accepted")
+                        repairing = False
             if read_current() != original_content:
                 raise SmartApplyError("File changed while applying the patch")
             changed = updated_content != original_content
@@ -1835,15 +1909,27 @@ def smart_apply_patch(project_dir, diff_text, user_prompt, args, original_files=
                 full_path.write_text(updated_content, encoding="utf-8", newline='')
             record(file_path, changed)
         except Exception as e:
+            rejected = isinstance(e, _RejectedRepair) or (trace is not None and isinstance(e, IncompleteCompletionError))
+            if repairing and plan:
+                plan.repaired("rejected" if rejected else "failed", e.code if rejected else "provider_error")
+            if traces is not None and plan is not None:
+                for i, patch in enumerate(sections[number:], number + 1):
+                    traces[file_path].extend(plan_section("", patch, file_path, i, blocked=True).decisions)
             with success_lock:
                 batch.failed(e)
                 failures[file_path] = str(e)
-                if isinstance(e, _RejectedRepair):
+                if rejected:
                     rejected_repairs.append(file_path)
-            print(f"\033[1;31mFailed to process {file_path}: {str(e)}\033[0m")
+            detail = str(e)
+            if repairing and trace is not None:
+                detail = e.code if rejected else "provider_error"
+            print(f"\033[1;31mFailed to process {file_path}: {detail}\033[0m")
 
     with ThreadPoolExecutor(max_workers=_DEFAULT_APPLY_CONCURRENCY) as pool:
         list(pool.map(process_file, parsed_diffs))
+    if traces is not None:
+        for decisions in traces.values():
+            trace.extend(decisions)
     elapsed = time.time() - start_time
     minutes, seconds = divmod(int(elapsed), 60)
     time_str = f"{minutes}m {seconds}s" if minutes else f"{seconds}s"
@@ -2209,16 +2295,7 @@ def main():
     if os.name == 'nt':
         os.system('color')
 
-    args = parse_arguments()
-    if not getattr(args, "apply_json", False):
-        return _run_cli(args)
-    report = dict(version=1, ok=False, filter=None, generation=None, repair=None, apply=None)
-    args.beep = False
-    try:
-        with redirect_stdout(sys.stderr):
-            return _run_cli(args, report)
-    finally:
-        print(json.dumps(report))
+    return _apply_options.run(parse_arguments(), _run_cli)
 
 
 def _run_cli(args, report=None):
@@ -2320,125 +2397,138 @@ def _run_cli(args, report=None):
             print(f"Image attachments omitted from preview: {len(encoded_images)}.")
         sys.exit(0)
 
-    generate_max_tokens = args.max_tokens if args.max_tokens is not None else 30000
-    transport = {}
-    cache = {}
-    if report is not None and args.openai:
-        transport["_cli_cache"] = cache
-    if getattr(args, "openai_background", False):
-        window = getattr(args, "openai_completion_window", None)
-        transport["call_llm"] = (partial(_background.generate, completion_window=window)
-                                 if window else _background.generate)
-    try:
-        with cli_diagnostics(args.verbose) as cli_logger:
-            full_text, diff_text, prompt_tokens, completion_tokens, total_tokens = call_llm_for_diff(
-                system_prompt, user_prompt, files_content, args.model,
-                temperature=args.temperature,
-                reasoning_effort=args.reasoning_effort,
-                timeout=args.generation_timeout,
-                api_key=api_key,
-                base_url=base_url,
-                max_tokens=generate_max_tokens,
-                budget_tokens=args.anthropic_budget_tokens,
-                images=encoded_images,
-                _cli_logger=cli_logger,
-                **transport,
-            )
-    except _background.SubmissionServerError as exc:
-        if report is not None:
-            report.update(generation_error="background_submission", generation_http_status=exc.status,
-                          generation_retry_after=exc.retry_after)
-        print(f"{exc} No job ID or proposal received. Provider usage is unknown. "
-              "A new generation can incur another charge.")
-        return 1
-    except _background.PendingResponseError:
-        if report is not None:
-            report["generation_error"] = "background_pending"
-        print("OpenAI accepted the background request. The result is still unknown. "
-              "No proposal saved or applied. A new generation can incur another charge.")
-        return 1
-    except (APITimeoutError, httpx.TimeoutException, requests.exceptions.Timeout):
-        # Callers can distinguish a lost reply from a rejected request
-        # without parsing diagnostics or exposing a provider exception.
-        if report is not None:
-            report["generation_error"] = "timeout"
-        print("Diff generation failed. No proposal saved or applied. Request timed out. "
-              "Provider usage is unknown.")
-        return 1
-    except Exception as exc:
-        if isinstance(exc, IncompleteCompletionError) and any(exc.token_usage):
-            prompt, completion, total = exc.token_usage
+    from ._application import apply_proposal, generation_checkpoint
+    with generation_checkpoint(args, project_dir, report) as checkpoint:
+        generate_max_tokens = args.max_tokens if args.max_tokens is not None else 30000
+        transport = {}
+        cache = {}
+        if report is not None and args.openai:
+            transport["_cli_cache"] = cache
+        if getattr(args, "openai_background", False):
+            window = getattr(args, "openai_completion_window", None)
+            transport["call_llm"] = (partial(_background.generate, completion_window=window)
+                                     if window else _background.generate)
+        if checkpoint is not None:
+            transport.setdefault("call_llm", partial(call_llm, max_retries=0, _single_request=True))
+        try:
+            with cli_diagnostics(args.verbose) as cli_logger:
+                full_text, diff_text, prompt_tokens, completion_tokens, total_tokens = call_llm_for_diff(
+                    system_prompt, user_prompt, files_content, args.model,
+                    temperature=args.temperature,
+                    reasoning_effort=args.reasoning_effort,
+                    timeout=args.generation_timeout,
+                    api_key=api_key,
+                    base_url=base_url,
+                    max_tokens=generate_max_tokens,
+                    budget_tokens=args.anthropic_budget_tokens,
+                    images=encoded_images,
+                    _cli_logger=cli_logger,
+                    **transport,
+                )
+        except _background.SubmissionServerError as exc:
             if report is not None:
-                report["generation"] = dict(model=args.model, prompt_tokens=prompt,
-                                            completion_tokens=completion, total_tokens=total)
-                if args.openai and exc.prompt_cache:
-                    report["generation"]["prompt_tokens_details"] = exc.prompt_cache
-            print(f"The provider reported {total} tokens for incomplete generation with {args.model}.")
-        print(f"Diff generation failed. No proposal saved or applied. {exc}")
-        return 1
+                report.update(generation_error="background_submission", generation_http_status=exc.status,
+                              generation_retry_after=exc.retry_after)
+            print(f"{exc} No job ID or proposal received. Provider usage is unknown. "
+                  "A new generation can incur another charge.")
+            return 1
+        except _background.PendingResponseError:
+            if report is not None:
+                report["generation_error"] = "background_pending"
+            print("OpenAI accepted the background request. The result is still unknown. "
+                  "No proposal saved or applied. A new generation can incur another charge.")
+            return 1
+        except (APITimeoutError, httpx.TimeoutException, requests.exceptions.Timeout):
+            # Callers can distinguish a lost reply from a rejected request
+            # without parsing diagnostics or exposing a provider exception.
+            if report is not None:
+                report["generation_error"] = "timeout"
+            print("Diff generation failed. No proposal saved or applied. Request timed out. "
+                  "Provider usage is unknown.")
+            return 1
+        except Exception as exc:
+            if isinstance(exc, IncompleteCompletionError) and any(exc.token_usage):
+                prompt, completion, total = exc.token_usage
+                if report is not None:
+                    report["generation"] = dict(model=args.model, prompt_tokens=prompt,
+                                                completion_tokens=completion, total_tokens=total)
+                    if args.openai and exc.prompt_cache:
+                        report["generation"]["prompt_tokens_details"] = exc.prompt_cache
+                print(f"The provider reported {total} tokens for incomplete generation with {args.model}.")
+            if getattr(args, "diagnostics", False):
+                report["generation_error"] = ("incomplete_reply" if isinstance(exc, IncompleteCompletionError)
+                                              else "provider_error")
+                print("Diff generation failed. No proposal saved or applied.")
+            else:
+                print(f"Diff generation failed. No proposal saved or applied. {exc}")
+            return 1
 
-    if report is not None:
-        report["generation"] = dict(model=args.model, prompt_tokens=prompt_tokens,
-                                    completion_tokens=completion_tokens, total_tokens=total_tokens)
-        if cache:
-            report["generation"]["prompt_tokens_details"] = cache
-    if total_tokens:
-        print(f"The provider reported {total_tokens} tokens for generation with {args.model}.")
-        if VERBOSE:
-            print(f"Reported input and output counts were {prompt_tokens} and {completion_tokens}.")
-    else:
-        print("Generation token count unavailable. See provider usage for charges.")
-    if args.filter_relevant or args.apply:
-        print("Any filtering or file repairs are separate requests.")
+        if report is not None:
+            report["generation"] = dict(model=args.model, prompt_tokens=prompt_tokens,
+                                        completion_tokens=completion_tokens, total_tokens=total_tokens)
+            if cache:
+                report["generation"]["prompt_tokens_details"] = cache
+        if total_tokens:
+            print(f"The provider reported {total_tokens} tokens for generation with {args.model}.")
+            if VERBOSE:
+                print(f"Reported input and output counts were {prompt_tokens} and {completion_tokens}.")
+        else:
+            print("Generation token count unavailable. See provider usage for charges.")
+        if args.filter_relevant or args.apply:
+            print("Any filtering or file repairs are separate requests.")
 
-    exit_status = 0
-    if not diff_text.strip():
-        print("No diff returned. No proposal saved or applied.")
-        print("Check the goal and selected files before trying again.")
-        if full_text:
-            print("Model reply")
-            for line in full_text.splitlines():
-                print(f"  > {line}")
+        exit_status = 0
+        if not diff_text.strip():
+            print("No diff returned. No proposal saved or applied.")
+            print("Check the goal and selected files before trying again.")
+            if full_text and not getattr(args, "diagnostics", False):
+                print("Model reply")
+                for line in full_text.splitlines():
+                    print(f"  > {line}")
+            if args.beep:
+                print("\a")
+            return 1
+
+        original_map = ({absolute_to_relative(file): content for file, content in original_project_files}
+                        if args.apply else None)
+        prepared = None
+        if checkpoint is not None:
+            # An interrupted or failed external copy must not lose a paid
+            # response. The checkpoint already holds the exact source bytes.
+            from . import _recovery
+            prepared = _recovery.prepare(checkpoint, args, diff=diff_text, original_files=original_map,
+                                         generation=report["generation"], filtering=report["filter"])
+
+        if save_proposal:
+            # Save the exact generated text before local matching or model-based
+            # repairs. A failed save must not leave a partially applied tree.
+            try:
+                _save_review_diff(review_path, diff_text)
+            except (OSError, ValueError) as exc:
+                print(f"Could not save {review_path}: {exc}")
+                if not args.diagnostics:
+                    print(diff_text)
+                if checkpoint is not None:
+                    print("The private checkpoint is complete. Resume it after reviewing the saved proposal.")
+                    if args.diagnostics:
+                        report["errors"].append({"reason": "save_diff_failed"})
+                return 1
+            if args.apply:
+                print(f"Saved the generated proposal to {review_path} before application.")
+            else:
+                print(f"Wrote {review_path} for review. No source files changed.")
+
+        if args.apply:
+            print("\nApplying the generated patch to disk.")
+            if not args.diagnostics or args.verbose:
+                print(color_code_diff(diff_text))
+            exit_status = apply_proposal(project_dir, diff_text, args, report, original_files=original_map,
+                                         prompt=user_prompt, system=system_prompt, images=encoded_images,
+                                         transport=transport, checkpoint=checkpoint, prepared=prepared)
         if args.beep:
             print("\a")
-        return 1
 
-    if save_proposal:
-        # Save the exact generated text before local matching or model-based
-        # repairs. A failed save must not leave a partially applied tree.
-        try:
-            _save_review_diff(review_path, diff_text)
-        except (OSError, ValueError) as exc:
-            print(f"Could not save {review_path}: {exc}")
-            print(diff_text)
-            return 1
-        if args.apply:
-            print(f"Saved the generated proposal to {review_path} before application.")
-        else:
-            print(f"Wrote {review_path} for review. No source files changed.")
-
-    if args.apply:
-        print("\nApplying the generated patch to disk.")
-        print(color_code_diff(diff_text))
-        original_map = {
-            absolute_to_relative(file): content
-            for file, content in original_project_files
-        }
-        meter = _RepairMeter() if report is not None else None
-        if meter is not None:
-            report["repair"] = meter.summary
-        outcome = smart_apply_patch(
-            project_dir, diff_text, user_prompt, args, original_files=original_map, _meter=meter
-        )
-        if report is not None:
-            report["ok"] = outcome.ok
-            report["apply"] = outcome.report()
-        if not outcome.ok:
-            exit_status = 1
-    if args.beep:
-        print("\a")
-
-    return exit_status
+        return exit_status
 
 def swallow_reasoning(full_response: str, preserve_whitespace: bool = False) -> tuple[str, str]:
     """

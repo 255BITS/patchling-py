@@ -325,19 +325,20 @@ class LocalMatchError(PatchError):
     """An ordinary unified hunk missed the local matcher and may be repairable."""
 
 
-def _apply_local(project_dir, diff_text, *, check=False, matcher=None) -> bool:
+def _apply_local(project_dir, diff_text, *, check=False, matcher=None, collect_misses=False, anchored=False) -> bool:
     """Return whether this changes files. Raise on refusal, including in check mode."""
-    groups = _patch_groups(diff_text)
+    groups = _patch_groups(diff_text, anchored=anchored)
     if not groups:
         raise PatchError("No file patches found in diff.")
     targets = _disk_targets(project_dir, (path for path, _ in groups))
-    if is_parsed_edit_block(groups[0][1][0]):
+    if not collect_misses and is_parsed_edit_block(groups[0][1][0]):
         return apply_edit_files(project_dir, [(path, sections[0]) for path, sections in groups], check=check)
 
     # Validate all paths and hunks before writing. A model fallback must see
     # the original project and must never run after a partial write failure.
     writes = []
     originals = {}
+    missed = set()
     for path, sections in groups:
         target = targets[path]
         try:
@@ -351,6 +352,9 @@ def _apply_local(project_dir, diff_text, *, check=False, matcher=None) -> bool:
             if matcher is not None:
                 match = matcher(path, updated, patch)
                 if match is None:
+                    if collect_misses:
+                        missed.add(path)
+                        continue
                     raise LocalMatchError(f"{path}: no local smart match.")
                 _, updated = match
                 continue
@@ -366,6 +370,9 @@ def _apply_local(project_dir, diff_text, *, check=False, matcher=None) -> bool:
                     raise LocalMatchError(f"{path}: patch does not match the current file.")
         if updated != original:
             writes.append((target, None if updated is None else updated.encode("utf-8")))
+
+    if missed:
+        raise LocalMatchError(f"{len(missed)} file(s) could not be matched.")
 
     # Smart matching may spend time searching later files. Refuse a stale
     # match before the first write, including a new-file collision.
@@ -472,7 +479,7 @@ def _git_target(line):
     raise PatchError("Conflicting Git paths or unsupported file rename")
 
 
-def _unified_target(src, dest, git):
+def _unified_target(src, dest, git, anchored=False):
     def decode(match):
         raw = match[1] if git or match[2] else match[1].rstrip()
         return _git_name(raw)
@@ -491,6 +498,8 @@ def _unified_target(src, dest, git):
             and old[2:] != new[2:]):
         raise PatchError("Conflicting unified diff paths")
     target = re.sub("^[ab]/", "", names[-1])
+    if anchored and any(re.sub("^[ab]/", "", name) != target for name in names):
+        raise PatchError("Conflicting unified diff paths")
     if not target:
         raise PatchError("Missing unified diff path")
     return target
@@ -554,7 +563,15 @@ def _envelope_groups(lines):
     return _group_sections(diffs)
 
 
-def _patch_groups(diff_text):
+def _patch_groups(diff_text, *, anchored=False):
+    groups = _parse_groups(diff_text, anchored)
+    if anchored:
+        from ._hunks import check_sections
+        check_sections(diff_text, groups)
+    return groups
+
+
+def _parse_groups(diff_text, anchored):
     edits = read_edit_blocks(diff_text)
     if edits is not None:
         groups = _group_sections((e.path, e.patch) for e in edits)
@@ -615,7 +632,7 @@ def _patch_groups(diff_text):
                 if not git_preamble:
                     finish()
                     section = []
-                path = _unified_target(src, dest, git_preamble)
+                path = _unified_target(src, dest, git_preamble, anchored)
                 implicit_deletion = False
                 section.extend([line, lines[i + 1]])
                 git_preamble, in_hunk = None, False
@@ -646,6 +663,8 @@ def _counted_hunk_end(lines, start):
     """Skip a complete counted hunk; use the lenient parser for inaccurate ranges."""
     header = _HUNK_HEADER_RE.match(lines[start])
     if not header or header[1] is None or header[3] is None:
+        return None
+    if any(len(n or "") > 32 for n in header.groups()):
         return None
     old, new = int(header[2] or 1), int(header[4] or 1)
     i = start + 1
@@ -851,6 +870,8 @@ def _parse_hunks_detailed(patch, strict_headers, *, literal_plus=False):
         else:
             match = _HUNK_HEADER_RE.match(header)
             if match:
+                if any(len(n or "") > 32 for n in match.groups()):
+                    return None
                 hint = _hunk_offset(match)
                 if match.group(3) is not None:
                     new_count = int(match.group(4)) if match.group(4) else 1
@@ -1196,6 +1217,13 @@ def _apply_unified(original_content, patch, *, exact_positions, edge_context=Fal
         return None
 
     literal_cr = _literal_cr(patch)
+    return _replay_hunks(original_content, parsed, literal_cr, exact_positions=exact_positions,
+                         edge_context=edge_context, anchored_context=anchored_context)
+
+
+def _replay_hunks(original_content, parsed, literal_cr, *, exact_positions, edge_context=False,
+                  anchored_context=False):
+    """Replay checked operations against one source snapshot, preserving its line endings."""
     lines = _content_lines(original_content, literal_cr)
     ending = _source_endings(original_content, literal_cr)
     # Whether the assembled output ends without a trailing newline is a

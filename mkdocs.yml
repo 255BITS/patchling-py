@@ -54,6 +54,7 @@ nav:
   - API Reference: api.md
   - CLI Reference: cli.md
   - patchling-apply: patchling-apply.md
+  - Recover a proposal: recovery.md
   - Core Concepts: concepts.md
   - Architecture: concepts/architecture.md
   - Examples:
