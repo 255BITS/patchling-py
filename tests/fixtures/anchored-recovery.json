@@ -861,5 +861,218 @@
         }
       ]
     }
+  },
+  {
+    "id": "skipped return before longer suffix",
+    "original": {
+      "f": "module\n\nimport X\n\nprepare\nwork\nreturn\nfinish\ncommit\nreport\ncleanup\nexit\n"
+    },
+    "diff": "--- a/f\n+++ b/f\n@@ -1,9 +1,8 @@\n import X\n \n-prepare\n-work\n-finish\n+stage\n+apply\n commit\n report\n cleanup\n exit\n",
+    "refused": true,
+    "preview": {
+      "files": {
+        "f": "module\n\nimport X\n\nprepare\nwork\nreturn\nfinish\ncommit\nreport\ncleanup\nexit\n"
+      },
+      "staged": {
+        "f": "module\n\nimport X\n\nprepare\nwork\nreturn\nfinish\ncommit\nreport\ncleanup\nexit\n"
+      },
+      "pending": [
+        "f"
+      ],
+      "hunks": [
+        {
+          "status": "pending",
+          "reason": "unverified_gap",
+          "source_line": 7,
+          "column": 1,
+          "gaps": [
+            {
+              "source": [
+                7,
+                1
+              ],
+              "patch_row": 5
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "id": "skipped return control",
+    "original": {
+      "f": "module\n\nimport X\n\nprepare\nwork\nfinish\ncommit\nreport\ncleanup\nexit\n"
+    },
+    "diff": "--- a/f\n+++ b/f\n@@ -1,9 +1,8 @@\n import X\n \n-prepare\n-work\n-finish\n+stage\n+apply\n commit\n report\n cleanup\n exit\n",
+    "expected": {
+      "f": "module\n\nimport X\n\nstage\napply\ncommit\nreport\ncleanup\nexit\n"
+    }
+  },
+  {
+    "id": "two source gaps after additions",
+    "original": {
+      "f": "a\nb\nextra\ncheck\nc\nd\nother\ne\nf\n"
+    },
+    "diff": "--- a/f\n+++ b/f\n@@ -1,6 +1,6 @@\n a\n-b\n+B\n c\n d\n e\n f\n",
+    "refused": true,
+    "preview": {
+      "files": {
+        "f": "a\nb\nextra\ncheck\nc\nd\nother\ne\nf\n"
+      },
+      "staged": {
+        "f": "a\nb\nextra\ncheck\nc\nd\nother\ne\nf\n"
+      },
+      "pending": [
+        "f"
+      ],
+      "hunks": [
+        {
+          "status": "pending",
+          "reason": "unverified_gap",
+          "source_line": 3,
+          "column": 1,
+          "gaps": [
+            {
+              "source": [
+                3,
+                2
+              ],
+              "patch_row": 4
+            },
+            {
+              "source": [
+                7,
+                1
+              ],
+              "patch_row": 6
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "id": "unproven comment before context CRLF",
+    "original": {
+      "f": "first\r\nnext\r\n// go:build linux\r\nlast\r\nend\r\n"
+    },
+    "diff": "--- a/f\n+++ b/f\n@@ -1,4 +1,4 @@\n first\n next\n last\n-end\n+final\n",
+    "refused": true,
+    "preview": {
+      "files": {
+        "f": "first\r\nnext\r\n// go:build linux\r\nlast\r\nend\r\n"
+      },
+      "staged": {
+        "f": "first\r\nnext\r\n// go:build linux\r\nlast\r\nend\r\n"
+      },
+      "pending": [
+        "f"
+      ],
+      "hunks": [
+        {
+          "status": "pending",
+          "reason": "unverified_gap",
+          "source_line": 3,
+          "column": 1,
+          "gaps": [
+            {
+              "source": [
+                3,
+                1
+              ],
+              "patch_row": 3
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "id": "repeated complete context with two possible gaps",
+    "original": {
+      "f": "left\nmissing\nx\nright\nleft\nmissing\nx\nright\n"
+    },
+    "diff": "--- a/f\n+++ b/f\n@@ -1,3 +1,3 @@\n left\n-x\n+y\n right\n",
+    "refused": true,
+    "preview": {
+      "files": {
+        "f": "left\nmissing\nx\nright\nleft\nmissing\nx\nright\n"
+      },
+      "staged": {
+        "f": "left\nmissing\nx\nright\nleft\nmissing\nx\nright\n"
+      },
+      "pending": [
+        "f"
+      ],
+      "hunks": [
+        {
+          "status": "pending",
+          "reason": "unverified_gap",
+          "gap_ambiguous": true
+        }
+      ]
+    }
+  },
+  {
+    "id": "ambiguous interior anchor",
+    "original": {
+      "f": "left\nx\nx\nright\n"
+    },
+    "diff": "--- a/f\n+++ b/f\n@@ -1,3 +1,3 @@\n left\n-x\n+y\n right\n",
+    "refused": true,
+    "preview": {
+      "files": {
+        "f": "left\nx\nx\nright\n"
+      },
+      "staged": {
+        "f": "left\nx\nx\nright\n"
+      },
+      "pending": [
+        "f"
+      ],
+      "hunks": [
+        {
+          "status": "pending",
+          "reason": "unverified_gap",
+          "gap_ambiguous": true
+        }
+      ]
+    }
+  },
+  {
+    "id": "repeated rows with unique alignment",
+    "original": {
+      "f": "left\nx\nrepeat\ninsert\nx\nright\n"
+    },
+    "diff": "--- a/f\n+++ b/f\n@@ -1,5 +1,5 @@\n left\n x\n repeat\n-x\n+y\n right\n",
+    "refused": true,
+    "preview": {
+      "files": {
+        "f": "left\nx\nrepeat\ninsert\nx\nright\n"
+      },
+      "staged": {
+        "f": "left\nx\nrepeat\ninsert\nx\nright\n"
+      },
+      "pending": [
+        "f"
+      ],
+      "hunks": [
+        {
+          "status": "pending",
+          "reason": "unverified_gap",
+          "source_line": 4,
+          "column": 1,
+          "gaps": [
+            {
+              "source": [
+                4,
+                1
+              ],
+              "patch_row": 4
+            }
+          ]
+        }
+      ]
+    }
   }
 ]

@@ -672,3 +672,31 @@ def test_contiguous_edge_match_survives_an_outer_row_elsewhere(monkeypatch, caps
     report = cli(monkeypatch, capsys, "--recovery-dir", "run", "--diff", diff)
     assert report["hunks"][0]["method"] == "edge context"
     assert Path("one").read_text() == src.replace("entry = old_label()", "entry = new_label()")
+
+
+def test_gap_evidence_names_only_the_skipped_row(monkeypatch, capsys):
+    secret = "SENTINEL_OPENAI" + "x" * 500
+    source = "a\nb\n" + secret + "\nc\nd\ne\nf\n"
+    Path("one").write_text(source)
+    diff = "--- a/one\n+++ b/one\n@@ -1,6 +1,6 @@\n a\n-b\n+B\n c\n d\n e\n f\n"
+    result = cli(monkeypatch, capsys, "--diff", diff, "--recovery-dir", "run", "--diagnostic-excerpts",
+                 "private", "--repair-pending", code=1)
+    row, = result["hunks"]
+    assert row["reason"] == "unverified_gap" and row["source_line"] == 3 and row["column"] == 1
+    assert row["gaps"] == [{"source": [3, 1], "patch_row": 4}]
+    assert row["expected_length"] == 0 and row["actual_length"] == len(secret)
+    assert row["actual_sha256"] == _recovery.digest(secret)
+    assert "excerpt" not in str(row) and result["repair"]["requests"] == 0
+    evidence, = json.loads(Path("private").read_bytes())["hunks"]
+    assert evidence["actual_excerpt"] == "[redacted]" and evidence["expected_excerpt"] == ""
+    assert Path("one").read_text() == source
+
+
+def test_ambiguous_gaps_do_not_choose_an_excerpt(monkeypatch, capsys):
+    Path("one").write_text("start\nold\nold\nend\n")
+    result = cli(monkeypatch, capsys, "--diff", edit("one"), "--recovery-dir", "run",
+                 "--diagnostic-excerpts", "private", code=1)
+    row, = result["hunks"]
+    assert row["gap_ambiguous"] and row["reason"] == "unverified_gap"
+    assert not set(row) & {"gaps", "source_line", "column", "actual_sha256", "expected_sha256"}
+    assert not json.loads(Path("private").read_bytes())["hunks"]

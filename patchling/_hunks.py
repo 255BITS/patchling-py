@@ -127,7 +127,7 @@ class Decision:
         self.record.update(status="satisfied" if satisfied else "matched", method=method,
                            source=[start + 1, self.end - start], counts=[old, new])
 
-    def mismatch(self, row, kind, expected, actual):
+    def mismatch(self, row, reason, expected, actual):
         offset = 0
         while offset < min(len(expected), len(actual)) and expected[offset] == actual[offset]:
             offset += 1
@@ -142,7 +142,7 @@ class Decision:
             while end < len(expected) and expected[end] != actual[end]:
                 end += 1
             tail = len(expected) - end
-        self.refuse("deletion_mismatch" if kind == "del" else "context_mismatch")
+        self.refuse(reason)
         self.record.update(source_line=row + 1, column=offset + 1,
                            expected_length=len(expected) - offset - tail,
                            actual_length=len(actual) - offset - tail,
@@ -299,26 +299,43 @@ class _Source:
                     break
         return hits
 
-    def has_gap(self, old):
-        """Refuse a loose subsequence before a changed-lines-only fallback.
-
-        If every old row is present in order but only by skipping source
-        lines, the narrow comment check must have approved those lines.
-        This search can only veto a match. It cannot authorize an edit.
-        """
+    def gap_positions(self, old):
+        """Earliest ordered alignment. Skips can veto a match, never prove it."""
         cursor = 0
-        gap = False
-        for i, (_, text, _) in enumerate(old):
+        aligned = []
+        for _, text, _ in old:
             positions = self.positions.get(text, ())
             index = bisect_left(positions, cursor)
             if index == len(positions):
-                return False
-            if i and positions[index] > cursor:
-                gap = True
+                return None
+            aligned.append(positions[index])
             cursor = positions[index] + 1
-        return gap
+        return aligned if aligned[-1] - aligned[0] + 1 > len(old) else None
 
-    def explain(self, d, old):
+    def explain_gap(self, d, old, aligned):
+        # Every possible alignment lies between the earliest and latest
+        # subsequences. Never single out a row when those witnesses differ.
+        cursor = len(self.lines)
+        for i in reversed(range(len(old))):
+            positions = self.positions[old[i][1]]
+            cursor = positions[bisect_left(positions, cursor) - 1]
+            if cursor != aligned[i]:
+                d.refuse("unverified_gap")
+                d.record["gap_ambiguous"] = True
+                return
+        gaps = []
+        index = 0
+        for row, (kind, _, _) in enumerate(d.ops, 1):
+            if kind == "add":
+                continue
+            if index and (length := aligned[index] - aligned[index - 1] - 1):
+                gaps.append(dict(source=[aligned[index - 1] + 2, length], patch_row=row))
+            index += 1
+        first = gaps[0]["source"][0] - 1
+        d.mismatch(first, "unverified_gap", "", self.lines[first])
+        d.record["gaps"] = gaps
+
+    def explain(self, d, old, aligned):
         # Vote only to locate a *diagnostic*, never to authorize a write.
         scores = Counter()
         for offset, (_, text, _) in enumerate(old):
@@ -335,7 +352,9 @@ class _Source:
         d.end = d.start + len(old)
         for i, (kind, text, _) in enumerate(old, d.start):
             if self.lines[i] != text:
-                d.mismatch(i, kind, text, self.lines[i])
+                if not aligned:
+                    reason = "deletion_mismatch" if kind == "del" else "context_mismatch"
+                    d.mismatch(i, reason, text, self.lines[i])
                 return
         d.refuse("newline_mismatch")
 
@@ -364,9 +383,10 @@ class _Source:
             start, aligned = hits[0]
             d.accept("comment_gap" if aligned is not d.ops else "exact", start, aligned)
         else:
-            self.explain(d, old)
-            if d.record["reason"] != "newline_mismatch" and self.has_gap(old):
-                d.refuse("unverified_gap")
+            aligned = self.gap_positions(old)
+            self.explain(d, old, aligned)
+            if aligned and d.record["reason"] != "newline_mismatch":
+                self.explain_gap(d, old, aligned)
 
 
 def plan_section(original, patch, path, section=1, *, blocked=False):
