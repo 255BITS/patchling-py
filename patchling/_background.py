@@ -16,6 +16,14 @@ class PendingResponseError(RuntimeError):
     """The provider accepted a job but we could not obtain its result."""
 
 
+class UnavailableResponseError(ValueError):
+    """No background result is available under this response ID."""
+
+    def __init__(self, status):
+        self.reason = "expired" if status == 410 else "unavailable"
+        super().__init__(f"OpenAI Responses returned HTTP {status}.")
+
+
 class SubmissionServerError(RuntimeError):
     """The initial POST returned a server error without a response resource."""
 
@@ -99,15 +107,22 @@ def _decode(reply):
     return data
 
 
-def _wait(client, data, deadline, *, queue_interval=10.0):
-    # A GET can safely be retried on a dropped connection. Never resubmit
-    # the original POST, even if the final result becomes unavailable.
+def _response_id(data):
     key = data.get("id")
     if not isinstance(key, str) or not re.fullmatch(r"resp_[a-zA-Z0-9_-]{1,240}", key):
         raise ValueError("Missing or invalid OpenAI response ID.")
+    return key
+
+
+def _wait(client, data, deadline, *, queue_interval=10.0, immediate=False):
+    # A GET can safely be retried on a dropped connection. Never resubmit
+    # the original POST, even if the final result becomes unavailable.
+    key = _response_id(data)
     delay = 2.0
     while data.get("status") in ("queued", "in_progress"):
-        time.sleep(min(delay, max(0, deadline - time.monotonic())))
+        if not immediate:
+            time.sleep(min(delay, max(0, deadline - time.monotonic())))
+        immediate = False
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise PendingResponseError("Timed out waiting for the accepted OpenAI response.")
@@ -121,6 +136,8 @@ def _wait(client, data, deadline, *, queue_interval=10.0):
             if retry.isascii() and retry.isdigit() and len(retry) <= 6:
                 delay = max(delay, int(retry))
             continue
+        if reply.status_code in (404, 410):
+            raise UnavailableResponseError(reply.status_code)
         data = _decode(reply)
         if data.get("id") != key:
             raise ValueError("OpenAI returned a different response ID.")
@@ -129,8 +146,21 @@ def _wait(client, data, deadline, *, queue_interval=10.0):
     return _completed(data)
 
 
+def retrieve(*, api_key, response_id, timeout, completion_window):
+    """Read a previously accepted response. No submission or provider fallback."""
+    if not api_key:
+        raise ValueError("Direct OpenAI credentials are required.")
+    data = {"id": response_id, "status": "queued"}
+    _response_id(data)
+    seconds = timeout or 1800 + WINDOW_SECONDS[completion_window]
+    with httpx.Client(base_url="https://api.openai.com/v1/", headers={"Authorization": "Bearer " + api_key},
+                      follow_redirects=False) as client:
+        return _wait(client, data, time.monotonic() + seconds, immediate=True,
+                     queue_interval=60.0 if completion_window != "soonest" else 10.0)
+
+
 def generate(*, api_key, base_url, model, messages, max_tokens, reasoning_effort=None, timeout=None,
-             temperature=None, budget_tokens=None, completion_window="soonest"):
+             temperature=None, budget_tokens=None, completion_window="soonest", checkpoint=None):
     """Adapt the CLI's generation inputs and return the usual completion."""
     if base_url != "https://api.openai.com/v1" or not api_key:
         raise ValueError("Background generation requires direct OpenAI credentials.")
@@ -149,6 +179,8 @@ def generate(*, api_key, base_url, model, messages, max_tokens, reasoning_effort
     seconds = timeout if timeout is not None else 1800 + WINDOW_SECONDS[completion_window]
     with httpx.Client(base_url=base_url + "/", headers={"Authorization": "Bearer " + api_key},
                       follow_redirects=False) as client:
+        if checkpoint is not None:
+            checkpoint.dispatch(body, completion_window)
         deadline = time.monotonic() + seconds
         try:
             data = _submitted(client.post("responses", json=body, timeout=min(60, seconds)))
@@ -156,4 +188,6 @@ def generate(*, api_key, base_url, model, messages, max_tokens, reasoning_effort
             raise
         except httpx.RequestError:
             raise ValueError("Could not confirm submission to OpenAI Responses.") from None
+        if checkpoint is not None:
+            checkpoint.accept(_response_id(data))
         return _wait(client, data, deadline, queue_interval=60.0 if completion_window != "soonest" else 10.0)

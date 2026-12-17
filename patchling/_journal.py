@@ -112,7 +112,9 @@ class Journal:
         self._key = None
 
     @contextmanager
-    def open(self):
+    def open(self, *, status=False):
+        if status and not (self.resume and self.check):
+            raise Refusal("read_only_status_required")
         marker = self.path / ".patchling-recovery"
         if not self.resume:
             self.path.mkdir(mode=0o700)
@@ -125,12 +127,15 @@ class Journal:
         # The kernel releases this lock on a crash. Check mode never creates
         # the marker or rewrites the manifest.
         with marker.open("rb") as lock:
-            self._lock(lock)
+            # A submitting process owns the lock throughout polling. Status
+            # reads just the last atomically published, authenticated manifest.
+            if not status:
+                self._lock(lock)
             self._marker = os.fstat(lock.fileno())
             if lock.read(3) != b"1\n":
                 raise Refusal("invalid_manifest")
             if self.resume:
-                self._load()
+                self._load(status=status)
             yield self
 
     def _lock(self, lock):
@@ -164,7 +169,21 @@ class Journal:
     def _seal(self, data):
         return hmac.new(self._key, self._binding + _encode(data), hashlib.sha256).hexdigest()
 
-    def _load(self):
+    def encode_packet(self, packet):
+        """Bind the review packet to this project, checkpoint and owner."""
+        return _encode({**packet, "seal": self._seal({"packet": packet})})
+
+    def decode_packet(self, raw):
+        try:
+            packet = json.loads(raw)
+            packet.pop("seal")
+            if not hmac.compare_digest(raw, self.encode_packet(packet)) or packet["version"] != 1:
+                raise Refusal("invalid_packet")
+            return packet
+        except (KeyError, ValueError, TypeError, AttributeError, RecursionError) as exc:
+            raise Refusal("invalid_packet") from exc
+
+    def _load(self, *, status=False):
         try:
             _private(self._manifest)
             self._previous = self._manifest.read_bytes()
@@ -175,7 +194,10 @@ class Journal:
                     or stored["version"] != 1 or not (stored["rounds"] or stored.get("author"))):
                 raise Refusal("invalid_manifest")
             self.data = stored
-            self.verify_inputs()
+            if status:
+                self._verify_dir()
+            else:
+                self.verify_inputs()
         except Refusal:
             raise
         except (KeyError, ValueError, TypeError, AttributeError, OSError, RecursionError) as exc:
@@ -194,6 +216,9 @@ class Journal:
         for i, state in enumerate(self.data["rounds"]):
             self.proposal(i)
             for item in state["files"].values():
+                if "authored" in item:
+                    self.blob(item["authored"]["patch_sha256"])
+                    self.blob(item["authored"]["prior_staged_sha256"])
                 for field in ("initial_sha256", "source_sha256", "staged_sha256"):
                     sha = item.get(field)
                     if sha is not None and sha not in verified:
@@ -222,11 +247,27 @@ class Journal:
                     **{key: sum(r["usage"][key] for r in requests) for key in (
                         "prompt_tokens", "completion_tokens", "total_tokens", "replies", "with_usage")})
 
+    def finish_background(self, status):
+        """Retire the private handle in the same commit as its outcome."""
+        job = self.data.get("background")
+        if job and job["status"] == "accepted":
+            job.pop("response_id", None)
+            job["status"] = status
+
     def add_round(self, text, generation=None, filtering=None):
         self._verify_dir()
         name = "correction.patch" if self.data["rounds"] else "proposal.patch"
-        publish(self.path / name, text.encode())
+        try:
+            publish(self.path / name, text.encode())
+        except FileExistsError:
+            # A crash can land between publishing a retrieved diff and
+            # committing its manifest. Only reuse identical private bytes.
+            if not self.resume or not generation:
+                raise
+            self._read(name, digest(text))
         state = dict(proposal_sha256=digest(text), generation=generation, filter=filtering, files={})
+        if generation:
+            self.finish_background("completed")
         self.data.pop("author", None)
         self.data["rounds"].append(state)
         return state

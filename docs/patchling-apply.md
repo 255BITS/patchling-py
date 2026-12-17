@@ -18,6 +18,10 @@ Patchling 0.9.7 and later support two offline modes. Use **`--check`** to test a
 | `patchling-apply --resume ../run --check` | Local | Verifies the checkpoint and current project without writing |
 | `patchling-apply --resume ../run --local-only` | Local | Checks every affected file before writing any remaining project changes |
 | `patchling-apply --resume ../run --repair-pending` | Allows paid requests for eligible unresolved windows | Writes only complete files |
+| `patchling-apply --status ../run` | Local | Reads the last saved background state |
+| `patchling-apply --reconnect ../run` | OpenAI retrieval only | Saves the accepted proposal privately |
+| `patchling-apply --resume ../run --export-pending PATH` | Local | Previews packet size. Add `--packet FILE` to save it |
+| `patchling-apply --resume ../run --packet FILE --stage-correction PATCH` | Local | Checks and stages a reviewed one-file answer. Add `--check` to preview only |
 | `patchling.apply_diff(directory, diff)` in Python | Local | Validates local matches, then writes changes |
 | `patchling-apply --local-first diff.patch` | Tries the library matcher per section and requests repairs only for unresolved sections | Writes successful files independently |
 | `patchling-apply --dumb diff.patch` | Tries local application first. An unmatched unified hunk can trigger model calls | Can write through either path |
@@ -69,6 +73,9 @@ Recovery modes enable anchored matching automatically.
 For a saved proposal, start with `--check --smart-match --anchored-context
 --diagnostics`. The [recovery guide](recovery.md) explains how to interpret
 the v2 JSON, stage matches, resume safely and run a trusted validator.
+The [background commands](recovery.md#reconnect-to-an-accepted-generation)
+and [correction packets](recovery.md#request-a-one-file-correction) require
+a development build. Check `patchling-apply --help` for availability.
 `--apply-json` by itself selects the v1 receipt.
 
 ## Usage

@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- Save accepted OpenAI background jobs in private recovery directories.
+  Inspect them offline with `--status` and retrieve the proposal with
+  `--reconnect` without repeating generation or applying edits.
+- Show uniquely skipped source ranges and patch rows for `unverified_gap`.
+  Flag ambiguous alignments and keep the refusal.
+- Preview and export [one-file correction packets](docs/recovery.md#request-a-one-file-correction)
+  with optional dependencies. Check and stage a separately reviewed diff
+  before resuming offline.
+
 ## 0.9.9 — 2026-12-16
 
 - Added `apply_anchored`, `plan_anchored` and opt-in anchored smart application. Inspect pending hunks in memory, recognize unique complete postimages and retain omitted standalone comments.

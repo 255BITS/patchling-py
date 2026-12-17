@@ -3,6 +3,8 @@
 Use a saved diff to find the first mismatch, keep safe edits and resume
 without regenerating a proposal. Recovery requires Patchling 0.9.9 or newer.
 Check `patchling-apply --help` for `--resume` before using an installed build.
+The new background and one-file commands below require a development
+build with `--reconnect` and `--export-pending` in its help.
 
 ## Inspect a saved diff
 
@@ -44,7 +46,8 @@ before dispatch. It never retries a lost submission. A complete reply and
 its input snapshots are checkpointed before the optional `--save-diff` copy.
 If saving that copy fails, review `../run/proposal.patch` and resume.
 If `generation_unresolved` appears, no complete proposal was checkpointed.
-Check the provider's history before explicitly starting another run.
+For a [background job](#reconnect-to-an-accepted-generation), check status
+first. Otherwise check the provider's history before starting another run.
 If the source changed during generation or `preflight_interrupted` appears,
 the checkpoint keeps the received proposal and usage but cannot establish
 all original inputs. Review `proposal.patch` against the current source
@@ -79,6 +82,61 @@ to `~/.local/state/patchling/recovery.key`. Resume as the same user in the
 same checkout. Moving the directory, losing the key or editing saved files
 can prevent a resume. Keep the key private and retain it while any
 checkpoint is in use. Remove the directory when recovery is complete.
+
+## Reconnect to an accepted generation
+
+To make a long OpenAI request recoverable, start it with a fresh private
+directory. **This command spends money and can apply edits** if it finishes.
+
+```bash
+patchling "Update the labels" src/ --openai --model gpt-6.3-astra \
+  --openai-background --apply --recovery-dir ../run --diagnostics
+```
+
+If the terminal closes or the deadline passes, work from the same project
+root. Do not repeat the generation command. Read the last committed status,
+even while the original process is polling. This requires no key or network.
+
+```bash
+patchling-apply --status ../run
+```
+
+| `background.status` | What to do |
+| --- | --- |
+| `submission_uncertain` | No usable ID was recorded. The POST may have reached the provider. Check provider history before spending again. |
+| `accepted` | If the original process has stopped, reconnect promptly. `recovery_busy` means another process still holds the checkpoint. |
+| `completed` | Inspect the saved proposal and any `preflight_error`. Check application and validation separately. |
+| `unavailable`, `expired` or `failed` | The response could not be retrieved or produced no usable proposal. Check the provider before deliberately starting a new request in a new directory. |
+
+Only `accepted` has `can_reconnect: true`. With `OPENAI_API_KEY` for the
+original account, retrieve the same response. An optional
+`--generation-timeout SECONDS` limits this wait.
+
+```bash
+patchling-apply --reconnect ../run
+```
+
+Reconnect uses GET only. It never submits, filters, repairs, runs a
+validator or writes project files. A timeout or transient failure can
+leave the job eligible for another reconnect. Once saved, repeating
+reconnect makes no request and adds no usage. Review `proposal.patch`
+(or `correction.patch` for a validator correction) in the checkpoint.
+If a selected input changed, the proposal and usage remain available,
+but `stale_write` blocks application. Otherwise check and apply explicitly.
+
+```bash
+patchling-apply --resume ../run --check --diagnostics
+patchling-apply --resume ../run --local-only --diagnostics
+```
+
+Supply `--validate` again on the last command to run a trusted validator.
+Status and reconnect return v2 JSON. `ok` describes that command alone.
+Public job fields include phase, model, start time and request SHA-256.
+Only the private checkpoint holds the accepted ID and input hashes.
+Patchling records the ID before polling and drops it at a terminal outcome.
+The provider's [temporary retention](https://developers.openai.com/api/docs/guides/background/)
+still applies with `store: false`. Checkpoints created without an ID,
+including those from 0.9.9, cannot recover one later.
 
 ## Read the receipt
 
@@ -121,6 +179,31 @@ section, hunk and input. Mismatch hashes cover the expected and actual rows.
 | `repair.status` of `rejected` | Inspect the separate repair reason, such as `neighborhood_mismatch` or `intent_mismatch`. The local mismatch is still recorded. |
 | `errors` with `invalid_manifest`, `digest_mismatch` or `stale_write` | Stop and check the saved state and concurrent changes. |
 
+### Locate a skipped line
+
+When all old rows appear in order but would skip an executable line, the
+hunk still fails with `unverified_gap`. A unique alignment identifies the
+first skipped line and every skipped range. For example, if the source
+contains an extra `return` on line 7, a receipt can include
+
+```json
+{
+  "status": "pending",
+  "reason": "unverified_gap",
+  "source_line": 7,
+  "column": 1,
+  "gaps": [{"source": [7, 1], "patch_row": 5}]
+}
+```
+
+`patch_row` counts hunk body rows from one, including additions and
+deletions. It points at the first old-side row **after** the gap.
+The header and no-newline markers do not count. On a refused hunk,
+`candidates` and `staged` may only estimate the position. Use `gaps` for
+the skipped ranges. If repeated rows allow several alignments, the
+receipt sets `gap_ambiguous: true` and omits a precise line and excerpt.
+No alignment that skips unverified text authorizes a write or a repair.
+
 To see text around a mismatch, add `--diagnostic-excerpts ../private.json`
 to an **apply** command. This opts into a new private file with up to 96
 characters per fragment. Common credentials are redacted. Treat excerpts,
@@ -146,6 +229,52 @@ also offer `applyAnchored` and `apply_anchored` respectively.
 To inspect a partial proposal in memory, use [`plan_anchored`](api.md#plan_anchored)
 in Python or Rust, or `planAnchored` in JavaScript. Each returns the
 complete file map, staged text for pending paths and update hunk decisions.
+
+## Request a one-file correction
+
+An omitted statement may require a decision about behavior. If the
+unfinished file alone is enough, select just that file for a fresh
+proposal. When the author also needs the prior matches and the failed
+edit, export a packet. Start with a size preview from a pending update.
+
+```bash
+patchling-apply --resume ../run --export-pending src/menu.py
+patchling-apply --resume ../run --export-pending src/menu.py --packet ../input.json
+```
+
+The first command writes nothing. The second creates a new private file.
+Both return `packet.bytes` and `packet.estimated_tokens`. The estimate
+rounds up one token per four characters and excludes the author brief,
+message formatting and output. Repeat `--dependency PATH` on both commands
+to include specific read-only files. Keep the packet private. It contains
+the full `staged_text`, staged and pending hunks, bounded context when
+available, source and stage hashes, and one `expected_output_paths` entry.
+Completed files are omitted unless explicitly selected as dependencies.
+`pending_dependency` means the same resume could change a requested input.
+Choose a stable dependency or complete its changes before exporting.
+Only existing files with pending unified updates are eligible.
+For an older 0.9.9 checkpoint, export can update a skipped-line
+explanation from the same verified input without rewriting the old receipt.
+
+Review the contents before sharing them with a human or a separate,
+explicitly chosen author. Ask for a unified diff against **`staged_text`**.
+Keep the original packet unchanged. Review the answer for intent and
+save it as `../answer.patch`. These steps need no provider.
+
+```bash
+patchling-apply --resume ../run --packet ../input.json --stage-correction ../answer.patch --check
+patchling-apply --resume ../run --packet ../input.json --stage-correction ../answer.patch
+patchling-apply --resume ../run --local-only --diagnostics
+```
+
+The first command checks the answer without saving. The second accepts it
+as the reviewed resolution for the whole file and stages it privately.
+Patchling checks packet integrity, project and dependency hashes, target
+scope and local applicability. It rejects other paths, creations, deletions
+and unresolved hunks. These checks cannot judge the author's design.
+Only the final command installs remaining changes. It rechecks dependencies
+and skips completed files. The original proposal and earlier decisions
+stay in the checkpoint. Keep any separate author usage in your own records.
 
 ## Allow a pending repair
 

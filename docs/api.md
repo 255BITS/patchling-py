@@ -101,6 +101,9 @@ Both maps contain source text. Keep them private.
 `plan.hunks` lists update decisions without the text. Read `section`,
 `hunk`, `ranges`, `candidates`, `method`, `reason` and the source and
 staged coordinates as in the [CLI receipt](recovery.md#read-the-receipt).
+For `unverified_gap`, [skipped ranges](recovery.md#locate-a-skipped-line)
+appear in `gaps` when the alignment is unique. `gap_ambiguous` flags
+multiple possible alignments.
 An unresolved hunk blocks later sections for that file. A malformed
 proposal or conflicting file operation can raise `ValueError`.
 

@@ -50,7 +50,38 @@ def add_options(parser, *, generating):
         parser.set_defaults(corrections=0)
 
 
+def _checkpoint_command(parser, args):
+    """Keep status, retrieval and handoff commands separate from application."""
+    job = args.status is not None or args.reconnect is not None
+    packet = args.export_pending is not None or args.stage_correction is not None
+    if args.generation_timeout is not None and (not args.reconnect or not 0 < args.generation_timeout < math.inf):
+        parser.error("--generation-timeout requires --reconnect and a finite positive number of seconds.")
+    if not packet and (args.dependency or args.packet is not None):
+        parser.error("Use --packet or --dependency with a packet operation.")
+    if not (job or packet):
+        return False
+    if any(s is not None and not s.strip() for s in (
+            args.status, args.reconnect, args.export_pending, args.stage_correction, args.packet, *args.dependency)):
+        parser.error("Expected a nonempty path.")
+    if (args.recovery_dir or args.repair_pending or args.local_only or args.local_first or args.validate
+            or args.diagnostic_excerpts or args.dumb or args.verbose or args.applymodel is not None
+            or args.apply_reasoning_effort or args.openai or args.max_tokens is not None
+            or args.smart_match or args.anchored_context):
+        parser.error("Use checkpoint commands separately from application, validation and provider options.")
+    if job and args.check:
+        parser.error("--check cannot be used with --status or --reconnect.")
+    if packet and not args.resume:
+        parser.error("Packet operations require --resume DIR.")
+    if args.stage_correction and (not args.packet or args.dependency):
+        parser.error("--stage-correction needs --packet FILE. Declare dependencies only when exporting.")
+    if args.export_pending and args.packet and args.check:
+        parser.error("Omit --packet when previewing with --check.")
+    args.diagnostics = True
+    return True
+
+
 def check_options(parser, args, *, generating):
+    command = not generating and _checkpoint_command(parser, args)
     if any(s is not None and not s.strip() for s in (
             args.diagnostic_excerpts, args.recovery_dir, args.resume, args.validation_cwd)):
         parser.error("Expected a nonempty path.")
@@ -60,12 +91,12 @@ def check_options(parser, args, *, generating):
         parser.error("--check is read-only. Use --diagnostics to inspect a match.")
     if args.repair_pending and (args.check or args.local_only or not (args.recovery_dir or args.resume)):
         parser.error("--repair-pending needs --resume or --recovery-dir and cannot run offline.")
-    if args.resume and not (args.check or args.local_only or args.repair_pending):
-        parser.error("--resume requires --check, --local-only or --repair-pending.")
+    if args.resume and not (command or args.check or args.local_only or args.repair_pending):
+        parser.error("--resume requires --check, --local-only, --repair-pending or a packet operation.")
     if not generating and args.dumb and (args.resume or args.recovery_dir or args.diagnostics
                                         or args.diagnostic_excerpts or args.apply_json or args.validate):
         parser.error("Use --local-first instead of --dumb with reporting, recovery or validation.")
-    if args.recovery_dir or args.resume:
+    if not command and (args.recovery_dir or args.resume):
         if not generating and (args.local_only or args.check):
             args.smart_match = True
         else:

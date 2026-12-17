@@ -100,9 +100,16 @@ These commands make zero model requests. Add `--local-only` to the second
 command to require a match across the whole proposal before writing any
 project file. Keep the new checkpoint directory private and outside Git.
 
+The [development recovery guide](docs/recovery.md) covers two new options.
+Use `patchling-apply --status ../run` after an interrupted OpenAI background
+request and `--reconnect ../run` to retrieve it without resubmission.
+For a pending edit, `--resume ../run --export-pending PATH` estimates the
+size of a one-file correction packet before you share any source.
+Check `patchling-apply --help` for these commands in your build.
+
 ## Use OpenAI directly
 
-`patchling --openai` uses `OPENAI_API_KEY` and OpenAI Chat Completions for every requested step. Set the key in your environment. Check `patchling --help` for the flag before using this example. This flag requires 0.9.9 or newer.
+`patchling --openai` uses `OPENAI_API_KEY` and defaults to OpenAI Chat Completions. Set the key in your environment. Check `patchling --help` for the flag before using this example. This flag requires 0.9.9 or newer.
 
 ```bash
 patchling "Increase the timeout to 30 seconds" settings.py --openai --call \

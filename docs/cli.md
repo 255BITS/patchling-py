@@ -88,7 +88,14 @@ patchling "Simplify the renderer" src/ --openai --openai-background --call \
   --model gpt-6.3-astra --reasoning-effort xhigh --generation-timeout 1800
 ```
 
-Use this option only if [OpenAI's temporary background storage](https://developers.openai.com/api/docs/guides/background) is acceptable for the selected files. Patchling sends `store: false`, but polling still requires temporary retention. The ID lives only in the running process. Stopping the CLI or reaching its deadline can leave a billable job running. Starting the command again creates a new job. Only completed assistant text can become a proposal.
+Use this option only if [OpenAI's temporary background storage](https://developers.openai.com/api/docs/guides/background/) is acceptable for the selected files. Patchling sends `store: false`, but polling still requires temporary retention. With `--call` alone the ID lives only in the running process. Stopping the CLI or reaching its deadline can leave a billable job running. Starting the command again creates a new job. Only completed assistant text can become a proposal.
+
+In the development build, `--apply --recovery-dir ../run` also saves the
+accepted ID privately for [retrieval after interruption](recovery.md#reconnect-to-an-accepted-generation).
+This opts into local application if generation completes normally.
+`patchling-apply --status ../run` reads the last saved state offline.
+`patchling-apply --reconnect ../run` can retrieve a proposal without
+submitting another request or applying it.
 
 #### Unattended proposals
 
@@ -250,7 +257,8 @@ contain source text.
   requests if you decide to retry. Errors while polling never set this field.
 * If polling reaches the deadline after OpenAI accepted the request,
   `generation_error` is `"background_pending"`. Usage and the proposal
-  are unknown. Patchling makes no edits. The field is absent on success.
+  are unknown. With a private checkpoint, [check the saved job](recovery.md#reconnect-to-an-accepted-generation)
+  before spending again. The field is absent on success.
 * `repair` counts model `requests`, `replies` and replies `with_usage`. Each
   repair window can incur a separate request. A rejected rewrite or truncated
   reply can still add tokens. When all edits applied locally, `requests` is
@@ -268,6 +276,14 @@ stages separately. Compare the token savings from sending fewer files to the
 generation model with the cost of filtering and repair at each model's rates.
 Counts can be partial when a provider omits usage, declines a request or fails
 during a call. Check provider records for billing.
+
+To investigate zero cache reads, start with a fixed goal, brief and
+ordered set of files. Compare the text previews locally. Change one
+input at a time and check how much of the beginning stays identical.
+`--prepend` goes first, so a changing timestamp or run name there can
+change the first token. Keep stable instructions first when practical.
+Local comparisons cannot establish a cache hit. Only a provider report
+can confirm one.
 
 ## Relevance filter
 

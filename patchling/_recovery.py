@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import core
-from ._hunks import digest, match_edit_block, plan_section
+from ._hunks import Decision, digest, match_edit_block, plan_section
 from ._journal import Refusal, _sync, direct
 from .applydiff import (
     PatchError,
@@ -121,6 +121,24 @@ def _manual_resolution(path, sections, previous, original, current):
     return False
 
 
+def check_dependencies(journal, item):
+    for path, expected in item.get("authored", {}).get("dependencies", {}).items():
+        if digest(read_target(journal.root, path)) != expected:
+            raise Refusal("stale_dependency")
+
+
+def check_correction(proposal, previous, inputs):
+    """Apply the same scope checks to immediate and reconnected replies."""
+    if not proposal.strip() or proposal.strip() == previous.strip():
+        raise Refusal("repeated_or_empty_correction")
+    try:
+        targets = _patch_groups(proposal, anchored=True)
+    except ValueError as exc:
+        raise Refusal("invalid_correction") from exc
+    if not targets or any(path not in inputs for path, _ in targets):
+        raise Refusal("correction_out_of_scope")
+
+
 @dataclass
 class _Work:
     path: str
@@ -150,6 +168,11 @@ class _Work:
             item["source_sha256"] = journal.snapshot(self.before)
 
     def plan(self, journal, args, meter, batch, trace):
+        if "authored" in self.state:
+            check_dependencies(journal, self.state)
+            self.after = journal.blob(self.state["staged_sha256"])
+            trace.extend(Decision("", [], record) for record in self.state["hunks"])
+            return
         content = self.before
         blocked = False
         records = []
@@ -342,7 +365,8 @@ def _repair_settings(journal, args, *, generating):
         )
 
 
-def prepare(journal, args, *, diff=None, original_files=None, generation=None, filtering=None):
+def prepare(journal, args, *, diff=None, original_files=None, generation=None, filtering=None,
+            original_hashes=None):
     """Bind each target to its input bytes before any publication or paid repair."""
     fresh = diff is not None
     if not fresh:
@@ -358,6 +382,13 @@ def prepare(journal, args, *, diff=None, original_files=None, generation=None, f
             state["preflight_error"] = "preflight_interrupted"
             journal.save()
     try:
+        if original_hashes is not None:
+            original_files = {}
+            for path, expected in original_hashes.items():
+                before = read_target(journal.root, path)
+                if digest(before) != expected:
+                    raise Refusal("stale_write")
+                original_files[path] = before
         work = _prepare(journal, state, diff, original_files, fresh=fresh)
         if not args.check and (fresh or args.repair_pending and any(not item.done for item in work)):
             _repair_settings(journal, args, generating=generation is not None)
@@ -392,6 +423,8 @@ def apply(journal, args, meter, trace, work):
     if not args.check:
         journal.verify_inputs()
     for item in work:
+        if not item.done:
+            check_dependencies(journal, item.state)
         if read_target(journal.root, item.path) != item.before:
             raise Refusal("stale_write")
     # As in --local-only, no write can precede a later file's refusal.
@@ -407,6 +440,7 @@ def apply(journal, args, meter, trace, work):
         try:
             journal.verify()
             if item.before != item.after:
+                check_dependencies(journal, item.state)
                 _write(journal.root, item.path, item.before, item.after)
                 changed.append(item.path)
                 print(f"Updated {item.path}.")

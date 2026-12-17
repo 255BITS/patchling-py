@@ -41,6 +41,7 @@ from ai_agent_toolbox import Toolbox, XMLParser
 from ._diagnostics import cli_diagnostics, diagnostic_logger
 from . import _apply_options, _background, _completion
 from ._hunks import plan_section
+from ._journal import Refusal
 from ._completion import IncompleteCompletionError
 from .editblocks import is_parsed_edit_block, read_edit_blocks
 from .applydiff import (
@@ -2397,6 +2398,7 @@ def _run_cli(args, report=None):
             print(f"Image attachments omitted from preview: {len(encoded_images)}.")
         sys.exit(0)
 
+    original_map = dict(original_project_files) if args.apply else None
     from ._application import apply_proposal, generation_checkpoint
     with generation_checkpoint(args, project_dir, report) as checkpoint:
         generate_max_tokens = args.max_tokens if args.max_tokens is not None else 30000
@@ -2406,8 +2408,11 @@ def _run_cli(args, report=None):
             transport["_cli_cache"] = cache
         if getattr(args, "openai_background", False):
             window = getattr(args, "openai_completion_window", None)
-            transport["call_llm"] = (partial(_background.generate, completion_window=window)
-                                     if window else _background.generate)
+            generate = _background.generate
+            if checkpoint is not None:
+                from ._jobs import BackgroundCheckpoint
+                generate = BackgroundCheckpoint(checkpoint, args, original_map, report["filter"]).generate
+            transport["call_llm"] = partial(generate, completion_window=window) if window else generate
         if checkpoint is not None:
             transport.setdefault("call_llm", partial(call_llm, max_retries=0, _single_request=True))
         try:
@@ -2425,6 +2430,8 @@ def _run_cli(args, report=None):
                     _cli_logger=cli_logger,
                     **transport,
                 )
+        except Refusal:
+            raise
         except _background.SubmissionServerError as exc:
             if report is not None:
                 report.update(generation_error="background_submission", generation_http_status=exc.status,
@@ -2437,6 +2444,8 @@ def _run_cli(args, report=None):
                 report["generation_error"] = "background_pending"
             print("OpenAI accepted the background request. The result is still unknown. "
                   "No proposal saved or applied. A new generation can incur another charge.")
+            if checkpoint is not None:
+                print("Check the saved job with patchling-apply --status DIR and use --reconnect DIR to retrieve it.")
             return 1
         except (APITimeoutError, httpx.TimeoutException, requests.exceptions.Timeout):
             # Callers can distinguish a lost reply from a rejected request
@@ -2479,6 +2488,8 @@ def _run_cli(args, report=None):
 
         exit_status = 0
         if not diff_text.strip():
+            if checkpoint is not None and args.openai_background:
+                checkpoint.finish_background("failed")
             print("No diff returned. No proposal saved or applied.")
             print("Check the goal and selected files before trying again.")
             if full_text and not getattr(args, "diagnostics", False):
@@ -2489,8 +2500,6 @@ def _run_cli(args, report=None):
                 print("\a")
             return 1
 
-        original_map = ({absolute_to_relative(file): content for file, content in original_project_files}
-                        if args.apply else None)
         prepared = None
         if checkpoint is not None:
             # An interrupted or failed external copy must not lose a paid

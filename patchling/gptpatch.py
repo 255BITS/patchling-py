@@ -34,6 +34,19 @@ def parse_arguments():
     _add_openai_option(parser)
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--resume", metavar="DIR", help="Revalidate and continue a private recovery checkpoint.")
+    group.add_argument("--status", metavar="DIR", help="Read saved background job status as JSON offline.")
+    group.add_argument("--reconnect", metavar="DIR",
+                       help="Retrieve an accepted OpenAI proposal into its checkpoint without applying it.")
+    parser.add_argument("--generation-timeout", type=float, metavar="SECONDS",
+                        help="Limit the time spent retrieving a response with --reconnect.")
+    packets = parser.add_mutually_exclusive_group()
+    packets.add_argument("--export-pending", metavar="PATH",
+                         help="Preview one unfinished path from --resume. Add --packet FILE to export it.")
+    packets.add_argument("--stage-correction", metavar="PATCH",
+                         help="Verify and stage a reviewed one-file diff against --packet. No project writes.")
+    parser.add_argument("--packet", metavar="FILE", help="Private correction packet to write or verify.")
+    parser.add_argument("--dependency", action="append", default=[], metavar="PATH",
+                        help="Include one read-only dependency in --export-pending. Repeat as needed.")
     _apply_options.add_options(parser, generating=False)
     group.add_argument(
         "--diff",
@@ -100,6 +113,12 @@ def main():
 def _run_cli(args, report=None):
     import patchling.core as gd
     gd.VERBOSE = args.verbose
+    if args.status or args.reconnect:
+        from ._jobs import command
+        return command(args, report)
+    if args.export_pending or args.stage_correction:
+        from ._packets import command
+        return command(args, report)
     if args.resume:
         diff_text = None
     elif args.diff is not None:
