@@ -6,7 +6,7 @@ Turn an editing request into a unified diff or bring a patch of your own. Inspec
 [API reference](api.md){ .md-button }
 [CLI reference](cli.md){ .md-button }
 
-**[Build a strategy RPG with Patchling](examples/saltmere.md)** · [Play the game](https://255bits.github.io/patchling-saltmere/play/) or [apply its fireball patch](https://255bits.github.io/patchling-saltmere/#patch) without a key.
+**[Build a game that improves with each run](examples/saltmere.md)** · Watch a fireball change, follow the diagram and try two short scripts without a key. [Play the finished RPG](https://255bits.github.io/patchling-saltmere/play/).
 
 ## Try a local edit
 

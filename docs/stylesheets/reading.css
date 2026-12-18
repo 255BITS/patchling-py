@@ -114,6 +114,14 @@ body[data-md-color-scheme="slate"] {
 .md-typeset h3 { font-size: 1.16rem; }
 .md-typeset h1 + p { color: var(--md-default-fg-color--light); font-size: .97rem; line-height: 1.55; text-wrap: pretty; }
 .md-typeset h1 + p strong { color: var(--md-typeset-color); }
+.md-typeset .saltmere-reel { width: 100%; margin: 1rem auto; }
+.md-typeset .saltmere-reel video { display: block; width: 100%; height: auto; aspect-ratio: 9 / 4; background: #102623; border-radius: .75rem; }
+.md-typeset .saltmere-reel figcaption { text-align: left; font-size: .78rem; font-style: normal; color: var(--md-default-fg-color--light); max-width: none; margin: .5rem 0 0; }
+.md-typeset .saltmere-loop { display: block; margin: 1rem auto; }
+.md-typeset .saltmere-loop img { display: block; width: 100%; height: auto; }
+@media (max-width: 660px) {
+  .md-typeset .saltmere-loop { max-width: 390px; }
+}
 .md-typeset :is(h1,h2,h3) code { letter-spacing: -.04em; font-size: .81em; font-weight: 650; }
 .md-typeset p:has(> .md-button) { display: flex; gap: .5rem; flex-wrap: wrap; }
 .md-typeset a.md-button { border: 1px solid var(--guide-edge); color: var(--md-typeset-color); background: var(--guide-surface); border-radius: .56rem; padding: .53rem .91rem; text-decoration: none; font-weight: 660; font-size: .79rem; }

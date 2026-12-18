@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="360" height="708" viewBox="0 0 360 708" role="img" aria-labelledby="title desc">
+  <title id="title">From the first game to the next playable edition</title>
+  <desc id="desc">Bootstrap a game from the design brief. Each run reads the previous report, proposes a Patchling diff and playtests a copy. Keep passing builds and feed their results back into the next plan. On failure, repair the candidate or keep the old game. Stop or branch at any good edition.</desc>
+  <defs>
+    <pattern id="dots" width="17" height="17" patternUnits="userSpaceOnUse">
+      <circle cx="1" cy="1" r=".85" fill="#98ddc5" opacity=".16"/>
+    </pattern>
+    <marker id="arrow" viewBox="0 0 10 12" refX="8" refY="6" markerWidth="9" markerHeight="11" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M1 1l7 5-7 5" fill="none" stroke="#76e3ba" stroke-width="2.5" stroke-linejoin="round"/>
+    </marker>
+  </defs>
+  <rect width="100%" height="100%" rx="16" fill="#0b312e"/>
+  <rect width="100%" height="100%" rx="16" fill="url(#dots)"/>
+  <g font-family="Arial, Helvetica, sans-serif" fill="#fffdf6">
+    <g transform="translate(257 13) scale(0.51)" stroke-linejoin="round" stroke-linecap="round" stroke="#ffcd75" stroke-width="1.8" fill="none">
+      <path d="M8 73h161M27 73V45h-3V32h7v5h6v-5h7v5h6v-5h7v13h-3v28m-27-28h27m63 28V45h-3V32h7v5h6v-5h7v5h6v-5h7v13h-3v28m-27-28h27M54 55h63M54 61h63m-54 12q6-21 14 0m1 0q7-21 15 0m1 0q7-21 15 0"/>
+      <path d="M67 55V32l18-19 19 19v23M64 32h43M85 13V0l21 5-21 4M81 53v-9a4.5 4.5 0 0 1 9 0v9M38 58v-4a3 3 0 0 1 6 0v4m84 0v-4a3 3 0 0 1 6 0v4" />
+      <path d="M41 20V10m-5 5h10m81 2V5m-6 6h12M17 79h17m6 0h30m25 0h32m10 0h13m-84 6h18m6 0h11M1 63h24m121-4h16" stroke="#76e3ba"/>
+    </g>
+    <text x="16" y="25" font-size="13" fill="#ffcd75" font-weight="700" text-anchor="start" letter-spacing="1.4">ONCE    /    ./bootstrap.sh</text>
+    <text x="16" y="53" font-size="20.5" fill="#fffdf6" font-weight="700" text-anchor="start">Make the first game.</text>
+    <text x="16" y="78" font-size="15.4" fill="#d4ebe1" font-weight="400" text-anchor="start">Save the rules, source and playtest report.</text>
+    <path d="M43 88v44" fill="none" stroke="#76e3ba" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#arrow)"/>
+    <text x="65" y="116" font-size="13" fill="#ffcd75" font-weight="700" text-anchor="start" letter-spacing="1.4">EACH EDITION    /    ./run.sh</text>
+    <rect x="16" y="139" width="292" height="85" rx="10" fill="#fffdf6"/>
+    <circle cx="42" cy="166" r="14" fill="#12614e"/>
+    <text x="42" y="172" font-size="17" fill="#fffdf6" font-weight="700" text-anchor="middle">1</text>
+    <text x="65" y="172" font-size="17.5" fill="#103c37" font-weight="700" text-anchor="start">Pick an improvement</text>
+    <text x="31" y="196" font-size="15.5" fill="#103c37" font-weight="400" text-anchor="start">Read the last report. Choose one</text>
+    <text x="31" y="214" font-size="15.5" fill="#103c37" font-weight="400" text-anchor="start">change a player will notice.</text>
+    <rect x="16" y="254" width="292" height="85" rx="10" fill="#fffdf6"/>
+    <circle cx="42" cy="281" r="14" fill="#12614e"/>
+    <text x="42" y="287" font-size="17" fill="#fffdf6" font-weight="700" text-anchor="middle">2</text>
+    <text x="65" y="287" font-size="17.5" fill="#103c37" font-weight="700" text-anchor="start">Patch a copy</text>
+    <text x="31" y="311" font-size="15.5" fill="#103c37" font-weight="400" text-anchor="start">Give Patchling a goal and files.</text>
+    <text x="31" y="329" font-size="15.5" fill="#103c37" font-weight="400" text-anchor="start">Apply the proposed diff locally.</text>
+    <rect x="16" y="369" width="292" height="85" rx="10" fill="#fffdf6"/>
+    <circle cx="42" cy="396" r="14" fill="#12614e"/>
+    <text x="42" y="402" font-size="17" fill="#fffdf6" font-weight="700" text-anchor="middle">3</text>
+    <text x="65" y="402" font-size="17.5" fill="#103c37" font-weight="700" text-anchor="start">Playtest the change</text>
+    <text x="31" y="426" font-size="15.5" fill="#103c37" font-weight="400" text-anchor="start">Build, simulate and compare</text>
+    <text x="31" y="444" font-size="15.5" fill="#103c37" font-weight="400" text-anchor="start">the same starting positions.</text>
+    <rect x="16" y="518" width="292" height="85" rx="10" fill="#b3edcf"/>
+    <circle cx="42" cy="545" r="14" fill="#12614e"/>
+    <text x="42" y="551" font-size="17" fill="#fffdf6" font-weight="700" text-anchor="middle">4</text>
+    <text x="65" y="551" font-size="17.5" fill="#103c37" font-weight="700" text-anchor="start">Keep the new edition</text>
+    <text x="31" y="575" font-size="15.5" fill="#103c37" font-weight="400" text-anchor="start">Save the playable build and</text>
+    <text x="31" y="593" font-size="15.5" fill="#103c37" font-weight="400" text-anchor="start">what the tests revealed.</text>
+    <path d="M43 229v18" fill="none" stroke="#76e3ba" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#arrow)"/>
+    <path d="M43 344v18" fill="none" stroke="#76e3ba" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#arrow)"/>
+    <path d="M43 459v52" fill="none" stroke="#76e3ba" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#arrow)"/>
+    <text x="61" y="482" font-size="15" fill="#76e3ba" font-weight="700" text-anchor="start">Pass</text>
+    <text x="61" y="501" font-size="14" fill="#ffcd75" font-weight="400" text-anchor="start">Failed? Repair or keep the old build.</text>
+    <path d="M313 561h13q9 0 9-9V190q0-9-9-9H314" fill="none" stroke="#76e3ba" stroke-width="2.5" stroke-linejoin="round" marker-end="url(#arrow)"/>
+    <g transform="translate(330 310) rotate(-90)">
+    <text x="0" y="0" font-size="14" fill="#76e3ba" font-weight="700" text-anchor="middle">Next run</text>
+    </g>
+    <text x="16" y="643" font-size="19" fill="#fffdf6" font-weight="700" text-anchor="start">Happy with the game?</text>
+    <text x="16" y="669" font-size="16" fill="#d4ebe1" font-weight="400" text-anchor="start">Stop here or try another direction</text>
+    <text x="16" y="689" font-size="16" fill="#d4ebe1" font-weight="400" text-anchor="start">from a copy of this edition.</text>
+  </g>
+</svg>
