@@ -61,6 +61,7 @@ nav:
       - Basic Usage: examples/basic.md
       - Filtering and Token Budgets: examples/advanced.md
       - Bounded Automation: examples/automation.md
+      - Building a Strategy RPG: examples/saltmere.md
   - Development:
       - Testing Practices: development/testing.md
       - Contributing Guide: development/contributing.md

@@ -2,6 +2,8 @@
 
 Give each run a specific goal, a check and a stopping point. `transform` takes a snapshot and produces a candidate in memory. A failed check can guide another attempt. A passing check establishes only what that check measured.
 
+For a complete game project, [follow the Saltmere build loop](saltmere.md). It feeds simulation and browser results into the next proposal and keeps the last passing game available.
+
 ## Try two rounds without a key
 
 The recorded first reply changes the port to the wrong value. The verifier detects that mistake. The second patch starts from the first candidate and fixes it. No command is executed and no project files are written.

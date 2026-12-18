@@ -6,6 +6,8 @@ Turn an editing request into a unified diff or bring a patch of your own. Inspec
 [API reference](api.md){ .md-button }
 [CLI reference](cli.md){ .md-button }
 
+**[Build a strategy RPG with Patchling](examples/saltmere.md)** · [Play the game](https://255bits.github.io/patchling-saltmere/play/) or [apply its fireball patch](https://255bits.github.io/patchling-saltmere/#patch) without a key.
+
 ## Try a local edit
 
 Install the package with Python 3.10 or newer. See [installation](installation.md) for virtual environments and provider settings.

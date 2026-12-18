@@ -154,6 +154,7 @@ For the library, pass `model=`, `api_key=` or `base_url=` to override settings p
 ## Other runtimes and integrations
 
 - [JavaScript](https://github.com/255BITS/patchling) for browser and Node, and [Rust](https://github.com/255BITS/patchling/tree/main/rust) for the native in-memory subset, available from source.
+- [The Bells of Saltmere](https://gptdiff.255labs.xyz/examples/saltmere/) shows how a game studio uses the CLI, local patch recovery and browser playtests. [Play the game](https://255bits.github.io/patchling-saltmere/play/) or [replay the patch](https://255bits.github.io/patchling-saltmere/#patch) without a key.
 - [Browser demos](https://255bits.github.io/patchling-examples/gallery.html), [patchling.app](https://patchling.app) and [Nanoodle](https://nanoodle.com).
 - [Python notebook in Colab](https://colab.research.google.com/github/255BITS/patchling-examples/blob/master/notebooks/catalog.ipynb) for editing a three-file catalog and filtering a larger tree. It runs without a key after installation. Set `LIVE = True` to use NanoGPT.
 - [Framework examples](https://github.com/255BITS/patchling-py/blob/main/examples/integrations/README.md) for OpenAI Agents SDK, Claude Agent SDK and LangChain. [MCP server](https://github.com/255BITS/patchling-py/blob/main/mcp-server/README.md) for editor integrations.
