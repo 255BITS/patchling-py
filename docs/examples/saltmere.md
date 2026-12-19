@@ -1,3 +1,11 @@
+---
+title: Build a game that improves with each run
+description: Watch a battle change, compare two endings and use two short Patchling scripts to turn the last playtest into the next edition.
+guide_css: examples/saltmere-media/guide.css
+preview_image: https://255bits.github.io/patchling-saltmere/images/share.jpg
+preview_alt: The Bells of Saltmere and its four commanders at Bell Bridge
+---
+
 # Build a game that improves with each run
 
 Give the model two briefs. **The first defines the game. The second defines how to improve it.** Keep both and feed each playtest into the next run. You can grow one campaign, branch a favorite version or generate a new world from the same template.
@@ -53,6 +61,7 @@ Select a version to replay all nine matchups. Select a number to see how the fou
   </div>
 </div>
 <script type="module" src="../saltmere-media/editions.js"></script>
+<noscript><p>Use the short scripts below to run this comparison in your terminal. The two endings both score 3/3. The Outriders score 14 at Gull Abbey in one ending and 19 in the other.</p></noscript>
 
 ## Try three editions without a key
 
