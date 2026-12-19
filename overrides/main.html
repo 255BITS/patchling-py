@@ -1,5 +1,21 @@
 {% extends "base.html" %}
 
+{% block extrahead %}
+  {{ super() }}
+  {% if page and page.meta and page.meta.guide_css %}
+    <link rel="stylesheet" href="{{ page.meta.guide_css | url | e }}">
+  {% endif %}
+  {% if page and page.meta and page.meta.preview_image %}
+    <meta property="og:type" content="article">
+    <meta property="og:url" content="{{ page.canonical_url | e }}">
+    <meta property="og:title" content="{{ (page.meta.title or page.title) | e }}">
+    <meta property="og:description" content="{{ page.meta.description | e }}">
+    <meta property="og:image" content="{{ page.meta.preview_image | e }}">
+    <meta property="og:image:alt" content="{{ page.meta.preview_alt | e }}">
+    <meta name="twitter:card" content="summary_large_image">
+  {% endif %}
+{% endblock %}
+
 {% block content %}
   <nav class="guide-path" aria-label="Current guide">
     <a href="{{ nav.homepage.url | url }}">Python docs</a>
