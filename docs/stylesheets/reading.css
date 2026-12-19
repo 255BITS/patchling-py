@@ -183,3 +183,40 @@ body[data-md-color-scheme="slate"] {
 @media screen and (max-width: 25em) {
   .md-typeset a.md-button--primary { flex-basis: 100%; }
 }
+/* Score the local formation example in the Saltmere guide. */
+.md-typeset .edition-lab {
+  background: var(--guide-surface);
+  border: 1px solid var(--guide-edge);
+  border-radius: .78rem;
+  overflow: hidden;
+  margin-block: 1rem;
+  font-variant-numeric: tabular-nums;
+}
+.edition-picker { display: grid; grid-template-columns: repeat(4, 1fr); gap: .25rem; padding: .4rem; background: #0b312e; }
+.edition-lab button { min-height: 44px; border-radius: .44rem; font-weight: 650; cursor: pointer; }
+.edition-picker button { color: #fffdf6; font-size: .83rem; }
+.edition-picker button:hover { background: #174c45; }
+.edition-picker button[aria-pressed="true"] { background: #ffcd75; color: #0b312e; }
+.edition-lab .edition-picker button:focus-visible { outline: 2px solid #fff; outline-offset: 1px; }
+.edition-result { padding: .8rem 1rem; }
+.edition-score { display: flex; align-items: center; justify-content: space-between; color: var(--md-default-fg-color--light); font-size: .78rem; }
+.edition-score strong { padding-left: .2rem; color: var(--md-typeset-color); font-size: 1rem; }
+.edition-lab table.edition-grid { table-layout: fixed; width: 100%; border-spacing: .32rem; margin-block: .5rem; font-size: .78rem; }
+.edition-grid th { text-align: center; vertical-align: middle; line-height: 1.2; font-weight: 630; padding: .2rem 0; }
+.edition-grid th:first-child { width: 26%; text-align: left; }
+.edition-grid button { width: 100%; border: 1px solid var(--guide-edge); color: var(--md-default-fg-color--light); }
+.edition-grid button.victory { background: var(--guide-active); color: var(--md-primary-fg-color); }
+.edition-grid button:hover { border-color: var(--md-primary-fg-color); }
+.edition-grid button[aria-pressed="true"] { background: #ffda99; color: #0b312e; border-color: #a77226; box-shadow: inset 0 0 0 1px #a77226; }
+.edition-maths { border-block: 1px solid var(--guide-edge); padding-block: .62rem; display: flex; align-items: center; flex-wrap: wrap; gap: .15rem .65rem; font-size: .8rem; }
+.edition-maths span { font-family: var(--patch-mono); font-size: .72rem; }
+.edition-lab #edition-report { font-size: .8rem; margin: .68rem 0 .12rem; }
+.edition-lab #edition-diff { display: inline-block; font-size: .77rem; }
+@media (max-width: 640px) {
+  .edition-picker { grid-template-columns: 1.4fr repeat(3, 1fr); padding: .28rem; gap: .1rem; }
+  .edition-lab .edition-result { padding: .6rem; }
+  .edition-picker button, .edition-grid button { font-size: .74rem; }
+  .edition-lab table.edition-grid { font-size: .7rem; border-spacing: .18rem; }
+  .edition-grid th:first-child { width: 29%; }
+  .edition-maths span { font-family: var(--patch-sans); font-size: .76rem; }
+}

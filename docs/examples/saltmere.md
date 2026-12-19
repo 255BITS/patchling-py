@@ -11,9 +11,9 @@ Give the model two briefs. **The first defines the game. The second defines how 
   <figcaption id="fireball-note">Watch Odo’s hand in <em>The Bells of Saltmere</em>. The second shot adds a bright core and a trail you can follow to the target. Same battle, same timing. Only the projectile drawing changes.</figcaption>
 </figure>
 
-[Try the short scripts](#try-three-editions-without-a-key){ .md-button .md-button--primary }
+[Compare editions](#compare-two-endings-in-your-browser){ .md-button .md-button--primary }
 [Play Saltmere](https://255bits.github.io/patchling-saltmere/play/){ .md-button }
-[Apply the fireball patch](https://255bits.github.io/patchling-saltmere/#patch){ .md-button }
+[Try the scripts](#try-three-editions-without-a-key){ .md-button }
 
 ## How the loop works
 
@@ -26,9 +26,37 @@ Run `bootstrap.sh` once to turn your design rules into a first playable game. Ru
 
 Two kinds of learning happen here. **The author model** gets instructions, files and fresh observations on each call. The project carries the memory between calls. GPT’s weights stay fixed. **The game’s own networks** train on simulated battles. Saltmere uses ParticleGAN to fit 40 small networks for tactics, terrain, projectile flight, camera framing and forecasts. [Switch off one army’s learned tactics](https://255bits.github.io/patchling-saltmere/play/networks/#teams) and compare the same starts.
 
+## Compare two endings in your browser
+
+Can you make **every formation worth choosing**? In this [four-turn practice game](https://github.com/255BITS/patchling-saltmere/tree/main/mini), 12 points wins a route. A formation earns a point for the design score when it wins at least one route alone. An army that dominates every route can only earn one point.
+
+Select a version to replay all nine matchups. Select a number to see how the four turns add up. **Run 2** and **Sprint** start from the same save and try different goals. The scores come from the [four practice patches](https://github.com/255BITS/patchling-saltmere/tree/main/mini/examples). This preview computes them locally without contacting a model.
+
+<div class="edition-lab" id="edition-lab" hidden>
+  <div class="edition-picker" role="group" aria-label="Compare playtest results">
+    <button type="button" aria-pressed="true">First game</button>
+    <button type="button" aria-pressed="false">Run 1</button>
+    <button type="button" aria-pressed="false">Run 2</button>
+    <button type="button" aria-pressed="false">Sprint</button>
+  </div>
+  <div class="edition-result">
+    <div class="edition-score"><span>Design score <strong id="edition-score"></strong></span><span>✓ Victory at 12</span></div>
+    <table class="edition-grid" aria-label="Points per formation and route">
+      <thead><tr><th scope="col">Formation</th><th scope="col">Bell Bridge</th><th scope="col">Twin Mills</th><th scope="col">Gull Abbey</th></tr></thead>
+      <tbody></tbody>
+    </table>
+    <div aria-live="polite" aria-atomic="true">
+      <div class="edition-maths"><strong id="match-title"></strong><span id="match-total"></span></div>
+      <p id="edition-report"></p>
+    </div>
+    <a id="edition-diff" href="https://github.com/255BITS/patchling-saltmere/blob/main/mini/examples/start.patch">Read the patch</a>
+  </div>
+</div>
+<script type="module" src="../saltmere-media/editions.js"></script>
+
 ## Try three editions without a key
 
-The [miniature game](https://github.com/255BITS/patchling-saltmere/tree/main/mini) uses two short Bash scripts and a Python referee. It applies hand-written teaching patches with the real Patchling CLI. You can see exactly what changed before trying live generation. Use Bash, Git and Python 3.10 or later.
+To apply the changes yourself, use [two short Bash scripts](https://github.com/255BITS/patchling-saltmere/tree/main/mini) and a [Python referee](https://github.com/255BITS/patchling-saltmere/blob/main/mini/lab.py). The scripts apply hand-written teaching patches with the real Patchling CLI. You need Bash, Git and Python 3.10 or later.
 
 ```bash
 git clone --depth 1 https://github.com/255BITS/patchling-saltmere.git
@@ -49,14 +77,6 @@ python3 lab.py play
 ```
 
 Pick the same pair. Fire Arrows spent one point of guard on range. You now score `4 + 4 + 4 + 2 = 14`. That win comes at a price. The archers can no longer hold Bell Bridge.
-
-| Version | What the nine playtests tell us | Score |
-| --- | --- | --- |
-| [First build](https://github.com/255BITS/patchling-saltmere/blob/main/mini/examples/start.patch) | Everyone wins at the bridge. Nobody wins at the mills. | 1/3 |
-| [One run](https://github.com/255BITS/patchling-saltmere/blob/main/mini/examples/tune-1.patch) | Fire Arrows owns the mills. Two formations still win at the bridge. | 2/3 |
-| [Two runs](https://github.com/255BITS/patchling-saltmere/blob/main/mini/examples/tune-2.patch) | Each route now has a different sole winner. | 3/3 |
-
-The score counts formations that win at least one route alone. A single army that wins everywhere can only earn one point. That’s how you turn “make every formation worth choosing” into a check the script can run.
 
 ### Branch from the same save
 
@@ -139,20 +159,19 @@ The fireball at the top of this page took a second pass. Patchling placed 32 of 
 python tools/replay.py
 ```
 
-Both replays compare the resulting files byte for byte with the release. The video isolates the renderer in one file so you can see exactly what it changed. Learn how to [recover an interrupted proposal](../recovery.md) without generating it all over again.
+Both replays compare the resulting files byte for byte with the release. The [comparison footage](https://github.com/255BITS/patchling-saltmere/blob/main/NOTICE.md#recordings) isolates the renderer in one file so you can see exactly what it changed. Learn how to [recover an interrupted proposal](../recovery.md) without generating it all over again.
 
 ## Run your own campaign
 
-Start with `./run.sh --dry-run` at the **repository root** to inspect the prompts for free. The [full setup and billing notes](https://github.com/255BITS/patchling-saltmere#build-your-own-campaign) cover Linux tools, private keys and optional Nanoodle artwork. **Here, both scripts use paid generation by default.** Set a provider budget before running them. A single edition can make several calls.
+Start with `./run.sh --dry-run` at the **repository root** to inspect the prompts for free. The [full setup and billing notes](https://github.com/255BITS/patchling-saltmere#build-your-own-campaign) cover Linux tools, private keys and optional Nanoodle artwork. **Here, both scripts use paid generation by default.** Set a provider budget before running them. A single edition can make several calls. Run the batch only after bootstrap succeeds.
 
 ```bash
-# Paid. Start a campaign in a clean studio.
-./bootstrap.sh
-
-# Paid. Try at most three more editions, stopping on failure.
-for edition in 1 2 3; do
-  ./run.sh || break
-done
+# Paid. Create one campaign and try at most three improvements.
+if ./bootstrap.sh; then
+  for edition in 1 2 3; do
+    ./run.sh || break
+  done
+fi
 ```
 
 Play your favorite edition. Save a copy before trying a new direction. To roll a new cast and world from the same template, `./bootstrap.sh --fresh` archives the current campaign and starts a new paid one. The [walkthrough](https://github.com/255BITS/patchling-saltmere/blob/main/docs/loop.md) shows where to change the prompts, checks and pass order.
