@@ -1,23 +1,52 @@
 ---
 title: Build a game that improves with each run
 description: Watch a battle change, compare two endings and use two short Patchling scripts to turn the last playtest into the next edition.
-guide_css: examples/saltmere-media/guide.css
+guide_css: examples/saltmere-media/guide.css?v=2
 preview_image: https://255bits.github.io/patchling-saltmere/images/share.jpg
 preview_alt: The Bells of Saltmere and its four commanders at Bell Bridge
 ---
 
 # Build a game that improves with each run
 
-Give the model two briefs. **The first defines the game. The second defines how to improve it.** Keep both and feed each playtest into the next run. You can grow one campaign, branch a favorite version or generate a new world from the same template.
-
-<figure class="saltmere-reel">
-  <video controls playsinline muted preload="metadata" width="900" height="400" poster="../saltmere-media/fireball.webp" aria-label="Odo casts a fireball before and after the motion patch" aria-describedby="fireball-note">
-    <source src="../saltmere-media/fireball.mp4" type="video/mp4">
-    <source src="../saltmere-media/fireball.webm" type="video/webm">
-    <a href="../saltmere-media/fireball.mp4">Download the silent comparison</a>
-  </video>
-  <figcaption id="fireball-note">Watch Odo’s hand in <em>The Bells of Saltmere</em>. The second shot adds a bright core and a trail you can follow to the target. Same battle, same timing. Only the projectile drawing changes.</figcaption>
+<figure class="saltmere-reel" id="fireball">
+  <div class="sal-compare" data-compare data-beat="release" role="group" aria-label="Odo’s fireball before and after the patch">
+    <div class="sal-controls" hidden>
+      <div class="sal-beats" role="group" aria-label="Freeze on a moment">
+        <button type="button" aria-pressed="true" data-pose="release">Release</button>
+        <button type="button" aria-pressed="false" data-pose="flight">Flight</button>
+        <button type="button" aria-pressed="false" data-pose="impact">Impact</button>
+      </div>
+      <button type="button" class="sal-scale" title="Show the full battlefield">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5m6 0h5v5M4 15v5h5m6 0h5v-5"/></svg>
+        <span>Full view</span>
+      </button>
+    </div>
+    <div class="sal-panes">
+      <div class="sal-pane">
+        <div class="sal-heading"><b>Before</b><span>Beside Odo’s face</span></div>
+        <div class="sal-crop" role="img" aria-label="Before the patch, the fireball appears beside Odo’s face."><canvas width="512" height="288" aria-hidden="true"></canvas></div>
+      </div>
+      <div class="sal-pane">
+        <div class="sal-heading"><b>After</b><span>Above his staff</span></div>
+        <div class="sal-crop" role="img" aria-label="After the patch, the fireball appears above the tip of Odo’s staff."><canvas width="512" height="288" aria-hidden="true"></canvas></div>
+      </div>
+    </div>
+    <div class="sal-player" hidden>
+      <button id="motion" type="button">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path class="sal-play" d="M4 2 18 10 4 18Z"/><path class="sal-pause" d="M4 2H8V18H4ZM12 2H16V18H12Z"/></svg>
+        <span>Play both</span>
+      </button>
+      <input id="seek" type="range" aria-label="Compare the same frame" min="19" max="49" value="26" step="1">
+      <span class="sal-speed">¼ speed</span>
+    </div>
+    <div class="sal-readout" role="status"></div>
+    <video id="pair" preload="none" muted playsinline aria-hidden="true" data-src="../saltmere-media/paired.mp4" data-webm></video>
+  </div>
+  <figcaption id="fireball-note">One patch moves Odo’s fireball from beside his face to the tip of his staff. Both close-ups show the same instant in <em>The Bells of Saltmere</em> at 4.5× magnification. <a href="https://255bits.github.io/patchling-saltmere/#patch">Apply the edit</a>.</figcaption>
 </figure>
+<script type="module" src="../saltmere-media/compare.js"></script>
+
+Give the model two briefs. **The first defines the game. The second defines how to improve it.** Feed each playtest into the next run. You can grow one campaign, branch a favorite version or generate a new world from the same template.
 
 [Compare editions](#compare-two-endings-in-your-browser){ .md-button .md-button--primary }
 [Play Saltmere](https://255bits.github.io/patchling-saltmere/play/){ .md-button }
@@ -38,7 +67,9 @@ Two kinds of learning happen here. **The author model** gets instructions, files
 
 Can you make **every formation worth choosing**? In this [four-turn practice game](https://github.com/255BITS/patchling-saltmere/tree/main/mini), 12 points wins a route. A formation earns a point for the design score when it wins at least one route alone. An army that dominates every route can only earn one point.
 
-Select a version to replay all nine matchups. Select a number to see how the four turns add up. **Run 2** and **Sprint** start from the same save and try different goals. The scores come from the [four practice patches](https://github.com/255BITS/patchling-saltmere/tree/main/mini/examples). This preview computes them locally without contacting a model.
+Start with **Fire Arrows at Twin Mills**. A single point moved from guard to range turns an 11-point loss into a 14-point win. Select any cell to see that matchup across all four versions. Choose a version above the board to inspect its four turns.
+
+**Run 2** and **Sprint** branch from the same save. Select **Outriders at Gull Abbey**, then **Outriders at Bell Bridge**. What did those extra five points at the abbey cost at the bridge? The board uses the [four practice patches](https://github.com/255BITS/patchling-saltmere/tree/main/mini/examples) and calculates the scores in your browser.
 
 <div class="edition-lab" id="edition-lab" hidden>
   <div class="edition-picker" role="group" aria-label="Compare playtest results">
@@ -55,12 +86,13 @@ Select a version to replay all nine matchups. Select a number to see how the fou
     </table>
     <div aria-live="polite" aria-atomic="true">
       <div class="edition-maths"><strong id="match-title"></strong><span id="match-total"></span></div>
+      <div id="match-history" aria-labelledby="match-title" role="group"></div>
       <p id="edition-report"></p>
     </div>
     <a id="edition-diff" href="https://github.com/255BITS/patchling-saltmere/blob/main/mini/examples/start.patch">Read the patch</a>
   </div>
 </div>
-<script type="module" src="../saltmere-media/editions.js"></script>
+<script type="module" src="../saltmere-media/editions.js?v=2"></script>
 <noscript><p>Use the short scripts below to run this comparison in your terminal. The two endings both score 3/3. The Outriders score 14 at Gull Abbey in one ending and 19 in the other.</p></noscript>
 
 ## Try three editions without a key
@@ -160,7 +192,9 @@ For example, at Twin Mills the two roads produced [64 wins and 26 wins in 84 sta
 
 ### Replay an edit without a key
 
-The fireball at the top of this page took a second pass. Patchling placed 32 of 34 hunks in a nine-file proposal. Two sections had stale context or deletion lines. The driver kept the successful edits in a candidate and sent back the mismatches with the updated files. The [correction](https://github.com/255BITS/patchling-saltmere/blob/main/replay/motion.patch) matched all 14 hunks across two files.
+The [fireball edit](#fireball) took a second pass. Choose **Release**, **Flight** or **Impact** to freeze both versions on the same frame. **Play both** follows the shot at quarter speed. Use **Full view** to see it land on Kitt. You can also [watch the two full shots in sequence](saltmere-media/fireball.mp4).
+
+Patchling placed 32 of 34 hunks in a nine-file proposal. Two sections had stale context or deletion lines. The driver kept the successful edits in a candidate and sent back the mismatches with the updated files. The [correction](https://github.com/255BITS/patchling-saltmere/blob/main/replay/motion.patch) matched all 14 hunks across two files.
 
 [Apply it in your browser](https://255bits.github.io/patchling-saltmere/#patch) or run the [Python replay](https://github.com/255BITS/patchling-saltmere/blob/main/tools/replay.py) from the repository root with the virtual environment active.
 
