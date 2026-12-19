@@ -32,6 +32,10 @@ const cells = [];
 let version = 0;
 let selected;
 
+function matchPoints(stats, row, column) {
+  return routes[column].reduce((sum, trait) => sum + stats[row][trait], 0);
+}
+
 function showMatch() {
   // Start with the changed route. Keep a visitor's explicit selection across editions.
   const [row, column] = selected ?? (version < 2 ? [1, 1] : [2, 2]);
@@ -45,6 +49,19 @@ function showMatch() {
   lab.querySelector('#match-title').textContent = formations[row] + ' at ' + names[column];
   lab.querySelector('#match-total').textContent =
     `3 × ${traits[turns[0]]} (${points[0]}) + ${traits[turns[3]]} (${points[3]}) = ${total} · ${total >= 12 ? 'Win' : 'Loss'}`;
+  // Use the same formation, route and scale for all four editions, including both endings.
+  lab.querySelector('#match-history').replaceChildren(...editions.map(({stats}, i) => {
+    const result = matchPoints(stats, row, column);
+    const entry = document.createElement('div');
+    const title = document.createElement('span');
+    title.textContent = versions[i].textContent;
+    const value = document.createElement('strong');
+    value.textContent = result + (result >= 12 ? ' Win' : ' Loss');
+    entry.append(title, value);
+    entry.classList.toggle('victory', result >= 12);
+    entry.style.setProperty('--points', result);
+    return entry;
+  }));
 }
 
 function showEdition(index) {
@@ -53,7 +70,7 @@ function showEdition(index) {
   versions.forEach((button, i) => button.setAttribute('aria-pressed', String(i === index)));
   const winners = routes.map(() => []);
   for (const {button, row, column} of cells) {
-    const total = routes[column].reduce((sum, trait) => sum + stats[row][trait], 0);
+    const total = matchPoints(stats, row, column);
     const won = total >= 12;
     if (won) winners[column].push(row);
     button.classList.toggle('victory', won);

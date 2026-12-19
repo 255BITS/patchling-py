@@ -1,0 +1,134 @@
+/* One film contains both renderings. A matched still is visible even before playback. */
+.sal-compare {
+  --sal-base: #0c1a27;
+  --sal-panel: #15293a;
+  --sal-gold: #ffda90;
+  --sal-ink: #fff9eb;
+  --sal-subtle: #d2dfe7;
+  --sal-line: #3e5061;
+  --sal-y: 0%;
+  position: relative;
+  width: 100%;
+  color: var(--sal-ink);
+  font-size: 16px;
+  line-height: 1.3;
+  font-weight: 540;
+  text-align: left;
+  overflow: hidden;
+  border-radius: 13px;
+  background: var(--sal-base);
+  container-type: inline-size;
+}
+.sal-compare [hidden] { display: none !important; }
+/* WebKit can return empty pixels from a video with display:none. */
+.sal-compare video {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 2px;
+  height: 2px;
+  pointer-events: none;
+  clip-path: inset(50%);
+}
+.sal-compare [data-pose] { flex: 1; }
+.sal-compare .sal-controls, .sal-compare .sal-player {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 7px 13px;
+  gap: 14px;
+}
+.sal-compare .sal-beats { display: flex; gap: 5px; }
+.sal-compare button {
+  font: inherit;
+  font-size: 15px;
+  color: inherit;
+  font-weight: 670;
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border: none;
+  border-radius: 7px;
+  padding: 0 15px;
+  cursor: pointer;
+  background: transparent;
+}
+.sal-compare button:hover { background: #233b4e; }
+.sal-compare button[aria-pressed="true"] { background: var(--sal-gold); color: #241808; }
+.sal-compare button:focus-visible, .sal-compare input:focus-visible {
+  outline: 2px solid #fff; outline-offset: 2px;
+}
+.sal-compare svg { display: inline-block; width: 17px; height: 17px; flex: none; }
+.sal-compare .sal-scale { color: var(--sal-subtle); padding: 0 9px; }
+.sal-compare .sal-scale svg { fill: none; stroke: currentColor; stroke-width: 2; }
+.sal-compare .sal-panes {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2px;
+  background: var(--sal-base);
+}
+.sal-compare .sal-pane { background: var(--sal-panel); }
+.sal-compare .sal-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 12px;
+  padding: 10px 14px;
+  min-height: 42px;
+  color: var(--sal-ink);
+  font-size: 15px;
+}
+.sal-compare .sal-heading b {
+  color: var(--sal-subtle);
+  font-size: 12px;
+  font-weight: 760;
+  text-transform: uppercase;
+  letter-spacing: .09em;
+}
+.sal-compare .sal-pane + .sal-pane b { color: var(--sal-gold); }
+.sal-compare .sal-crop {
+  background: url(matched.webp) 0% var(--sal-y) / 200% 300% no-repeat;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+}
+.sal-compare[data-beat="flight"] { --sal-y: 50%; }
+.sal-compare[data-beat="impact"] { --sal-y: 100%; }
+.sal-compare .sal-pane + .sal-pane .sal-crop { background-position-x: 100%; }
+.sal-compare canvas { display: block; width: 100%; height: 100%; visibility: hidden; }
+.sal-compare[data-live] canvas { visibility: visible; }
+.sal-compare[data-wide] .sal-crop { background-color: #07121c; }
+.sal-compare[data-wide] canvas { object-fit: contain; background: #07121c; }
+.sal-compare #motion { padding: 0 10px; min-width: 109px; color: var(--sal-gold); }
+.sal-compare #motion svg { fill: currentColor; stroke: none; }
+.sal-compare .sal-pause, .sal-compare[data-playing] .sal-play { display: none; }
+.sal-compare[data-playing] .sal-pause { display: inline; }
+.sal-compare #seek {
+  margin: 0;
+  min-width: 0;
+  flex: 1;
+  height: 38px;
+  accent-color: var(--sal-gold);
+  cursor: pointer;
+}
+.sal-compare .sal-speed { font-size: 14px; font-variant-numeric: tabular-nums; color: var(--sal-subtle); white-space: nowrap; }
+.sal-compare .sal-readout:not(:empty) { padding: 0 18px 14px; color: var(--sal-gold); font-size: 14px; }
+@container (max-width: 565px) {
+  .sal-compare .sal-panes { grid-template-columns: 1fr; }
+  .sal-compare .sal-controls, .sal-compare .sal-player { padding: 5px 8px; gap: 8px; }
+  .sal-compare .sal-heading { padding: 8px 12px; min-height: 37px; }
+  .sal-compare .sal-beats { flex: 1; gap: 3px; }
+  .sal-compare button { padding: 0 6px; }
+  .sal-compare .sal-scale { padding: 0 4px; gap: 5px; }
+  .sal-compare .sal-scale svg { width: 16px; height: 16px; }
+  .sal-compare #motion { min-width: 100px; padding: 0 4px; }
+}
+@container (max-width: 375px) {
+  .sal-compare .sal-scale svg { display: none; }
+}
+@container (max-width: 355px) {
+  .sal-compare button { padding: 0 3px; font-size: 14px; }
+  .sal-compare .sal-heading { font-size: 14px; gap: 8px; }
+  .sal-compare .sal-speed { font-size: 13px; }
+}
