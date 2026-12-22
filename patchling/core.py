@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from functools import cache, partial
 import asyncio
 from contextlib import asynccontextmanager
@@ -40,13 +40,16 @@ from pathspec import GitIgnoreSpec
 from ai_agent_toolbox import Toolbox, XMLParser
 from ._diagnostics import cli_diagnostics, diagnostic_logger
 from . import _apply_options, _background, _completion
-from ._hunks import plan_section
+from ._errors import PatchError
+from ._hunks import check_groups, plan_section, reason_code
 from ._completion import IncompleteCompletionError
-from .editblocks import is_parsed_edit_block, read_edit_blocks
+from .editblocks import is_parsed_edit_block, read_edit_blocks, replay_edit_blocks
 from .applydiff import (
     apply_edit_files,
+    check_arguments,
+    check_contents,
+    check_memory_path,
     is_deletion_patch,
-    PatchError,
     _check_file_operation,
     _file_operation,
     _apply_unified,
@@ -54,12 +57,16 @@ from .applydiff import (
     extract_diff_blocks,
     parse_diff_per_file,
     _disk_targets,
+    _has_rows,
+    _parse_groups,
     _patch_groups,
+    _ProjectFiles,
     apply_patch_to_content,
     apply_adapted_identifiers,
     apply_changes_only,
     llm_output_respects_diff,
     output_collapsed,
+    write_files,
 )
 from .prompts import APPLY_REGION_PROMPT, APPLY_REMINDER, APPLY_SYSTEM_PROMPT, DIFF_TOOL_PROMPT, model_user_prompt
 from .repair_window import arepair_with_windows, repair_with_windows
@@ -894,15 +901,28 @@ class SmartApplyError(Exception):
     Provider failures (timeouts, HTTP 402, authentication) propagate as the
     original API exception. This error is for an LLM rewrite that would change
     lines other than the diff's additions and deletions.
+
+    A patch refused locally also has the `code` and `path` of a PatchError.
+    Both are None for a rejected model reply.
     """
+
+    def __init__(self, message="", code: str | None = None, path: str | None = None):
+        super().__init__(message)
+        self.code = code
+        self.path = path
 
 
 class _RejectedRepair(SmartApplyError):
     """A model reply failed validation before the file could be written."""
 
-    def __init__(self, message, code="intent_mismatch"):
+    def __init__(self, message, reason="intent_mismatch"):
         super().__init__(message)
-        self.code = code
+        self.reason = reason
+
+
+def _reply_problem(exc):
+    """The recorded reason for a reply that was rejected or cut short."""
+    return exc.reason if isinstance(exc, _RejectedRepair) else exc.code
 
 
 def sized_max_tokens(original_content, file_diff):
@@ -920,11 +940,15 @@ def sized_max_tokens(original_content, file_diff):
 
 @dataclass
 class SmartApplyFileResult:
-    """Outcome for one parsed path, with an error message on failure."""
+    """Outcome for one parsed path, with an error message on failure.
+
+    `code` is the PatchError code if the patch was refused without a model.
+    """
 
     path: str
     status: Literal["clean", "adapted", "llm", "deleted", "failed"]
     error: str | None = None
+    code: str | None = None
 
 
 @dataclass
@@ -937,7 +961,7 @@ class SmartApplyDetailedResult:
 
 def smartapply(
     diff_text: str,
-    files: dict[str, str],
+    files: Mapping[str, str],
     model: str | None = None,
     api_key: str | None = None,
     base_url: str | None = None,
@@ -1004,7 +1028,7 @@ def smartapply(
 
 def smartapply_detailed(
     diff_text: str,
-    files: dict[str, str],
+    files: Mapping[str, str],
     model: str | None = None,
     api_key: str | None = None,
     base_url: str | None = None,
@@ -1046,7 +1070,7 @@ class _RepairBatch:
 
 def _run_smartapply(
     diff_text: str,
-    files: dict[str, str],
+    files: Mapping[str, str],
     model: str | None = None,
     api_key: str | None = None,
     base_url: str | None = None,
@@ -1059,9 +1083,14 @@ def _run_smartapply(
     anchored_context: bool,
 ) -> SmartApplyDetailedResult:
     _validate_apply_concurrency(concurrency)
+    check_arguments("smartapply", diff_text, files)
     if model is None:
         model = resolve_model(None)
-    parsed_diffs = _smartapply_patches(diff_text, anchored_context)
+    parsed_diffs = _smartapply_patches(diff_text, files, anchored_context, check=raise_errors)
+    if raise_errors:
+        # Do not spend a model call on a proposal that cannot succeed.
+        for path, _ in parsed_diffs:
+            _check_smartapply_path(path, files)
 
     # Copy so a failure cannot hand back a half-mutated caller dict, and so
     # the input is left alone as the docstring promises.
@@ -1073,6 +1102,7 @@ def _run_smartapply(
     batch = _RepairBatch()
 
     def apply_file(path, original, patch):
+        _check_smartapply_path(path, files)
         local = _smart_match(path, original, patch, anchored_context)
         if local is not None:
             return local
@@ -1088,6 +1118,8 @@ def _run_smartapply(
         path, sections = file_patch
         try:
             status, content = "clean", originals[path]
+            if anchored_context and not raise_errors:
+                _check_anchored_groups([file_patch], files)
             for patch in sections:
                 step, content = apply_file(path, content, patch)
                 if step in ("llm", "deleted") or status in ("clean", "deleted"):
@@ -1100,7 +1132,8 @@ def _run_smartapply(
                 if raise_errors:
                     errors.append(exc)
                 else:
-                    outcomes[path] = SmartApplyFileResult(path, "failed", str(exc))
+                    code = exc.code if isinstance(exc, SmartApplyError) else None
+                    outcomes[path] = SmartApplyFileResult(path, "failed", str(exc), code)
                 batch.failed(exc, stop_on_error=raise_errors)
 
     with ThreadPoolExecutor(max_workers=concurrency) as pool:
@@ -1116,29 +1149,46 @@ def _validate_apply_concurrency(concurrency):
         raise ValueError("concurrency must be a positive integer")
 
 
-def _smartapply_patches(diff_text, anchored_context):
+def _check_anchored_groups(groups, files):
     try:
-        parsed_diffs = _patch_groups(diff_text, anchored=anchored_context)
+        check_groups(groups, files)
     except PatchError as exc:
-        raise SmartApplyError(str(exc)) from exc
+        raise SmartApplyError(str(exc), exc.code, exc.path) from exc
+
+
+def _smartapply_patches(diff_text, files, anchored_context, *, check=True):
+    try:
+        parsed_diffs = _parse_groups(diff_text, anchored_context, files)
+    except PatchError as exc:
+        raise SmartApplyError(str(exc), exc.code, exc.path) from exc
+    check_contents(parsed_diffs, files)
+    if anchored_context and check:
+        _check_anchored_groups(parsed_diffs, files)
     if not parsed_diffs and read_edit_blocks(diff_text) is not None:
-        raise SmartApplyError("incomplete or unlabelled edit block")
+        raise SmartApplyError("incomplete or unlabelled edit block", "invalid_patch")
     logger.debug("%s\nSMARTAPPLY\n%s\n%s", "-" * 40, diff_text, "-" * 40)
     return parsed_diffs
 
 
+def _check_smartapply_path(path, files):
+    try:
+        check_memory_path(path, files)
+    except PatchError as exc:
+        raise SmartApplyError(f"{path}: {exc}", exc.code, path) from exc
+
+
 def _try_local_apply(path, original, patch):
     try:
+        if is_parsed_edit_block(patch):
+            return "clean", replay_edit_blocks(original, read_edit_blocks(patch, single_file=True) or [])
         operation = _check_file_operation(original, patch)
     except PatchError as exc:
-        raise SmartApplyError(f"{path}: {exc}") from exc
+        raise SmartApplyError(f"{path}: {exc}", exc.code, path) from exc
     if operation is not None:
         return operation
     clean = apply_patch_to_content(original, patch)
     if clean is not None:
         return "clean", clean
-    if is_parsed_edit_block(patch):
-        raise SmartApplyError(f"SEARCH did not identify a unique target in {path}")
     adapted = apply_adapted_identifiers(original, patch)
     if adapted is None:
         adapted = apply_changes_only(original, patch)
@@ -1151,10 +1201,17 @@ def _smart_match(path, original, patch, anchored_context):
     if not anchored_context:
         return _try_local_apply(path, original, patch)
     plan = None
-    if original is not None and not _file_operation(patch) and not is_parsed_edit_block(patch):
-        plan = plan_section(original, patch, path)
-        if plan.unsafe:
-            raise SmartApplyError(f"{path}: unsafe or ambiguous hunk")
+    if not _file_operation(patch) and not is_parsed_edit_block(patch):
+        if original is None:
+            # Additions alone can still create the file.
+            if _has_rows(patch, (" ", "-")):
+                raise SmartApplyError(f"{path}: Missing file", "missing_file", path)
+        else:
+            plan = plan_section(original, patch, path)
+        if plan and plan.unsafe:
+            # Only an insertion without context is unsafe for lack of an anchor.
+            code = "invalid_patch" if plan.unsafe == "no_anchor" else reason_code(plan.unsafe)
+            raise SmartApplyError(f"{path}: unsafe or ambiguous hunk", code, path)
     match = _try_cli_match(path, original, patch, anchored_context=True, plan=plan, edge_context=False)
     # Keep the in-memory status vocabulary unchanged.
     return ("adapted", match[1]) if match and match[0] == "anchored" else match
@@ -1176,16 +1233,18 @@ def _try_cli_match(path, original, patch, *, anchored_context=False, plan=None, 
                 if matched is not None:
                     return "edge context", matched
             return None
+        if plan.complete:
+            # The nearest match can differ from the only site the plan allows.
+            text = plan.replay()
+            return "clean" if text == apply_patch_to_content(original, patch) else "anchored", text
         if postimage:
-            return ("anchored", plan.replay()) if plan.complete else None
+            return None
     operation = _try_local_apply(path, original, patch)
     if operation is None and original and edge_context:
         matched = _apply_unified(original, patch, exact_positions=False, edge_context=True,
                                  anchored_context=anchored_context)
         if matched is not None:
             return "edge context", matched
-    if operation is None and anchored_context and plan is not None and plan.complete:
-        return "anchored", plan.replay()
     return operation
 
 
@@ -1199,7 +1258,8 @@ def _record_applied_file(result, path, status, content):
 def _apply_locally(diff_text, files, anchored_context=False):
     result = dict(files)
     pending = []
-    for path, sections in _smartapply_patches(diff_text, anchored_context):
+    for path, sections in _smartapply_patches(diff_text, files, anchored_context):
+        _check_smartapply_path(path, files)
         original = result.get(path)
         for index, patch in enumerate(sections):
             local = _smart_match(path, original, patch, anchored_context)
@@ -1215,7 +1275,7 @@ def _apply_locally(diff_text, files, anchored_context=False):
 
 async def asmartapply(
     diff_text: str,
-    files: dict[str, str],
+    files: Mapping[str, str],
     model: str | None = None,
     api_key: str | None = None,
     base_url: str | None = None,
@@ -1228,6 +1288,7 @@ async def asmartapply(
 ) -> dict[str, str]:
     """Apply a diff in memory, awaiting model calls for unresolved files."""
     _validate_apply_concurrency(concurrency)
+    check_arguments("asmartapply", diff_text, files)
     if model is None:
         model = resolve_model(None)
     result, pending = await asyncio.to_thread(_apply_locally, diff_text, files, anchored_context)
@@ -1777,7 +1838,8 @@ def smart_apply_patch(project_dir, diff_text, user_prompt, args, original_files=
     """
     start_time = time.time()
     try:
-        parsed_diffs = _patch_groups(diff_text, anchored=getattr(args, "anchored_context", False))
+        parsed_diffs = _patch_groups(diff_text, anchored=getattr(args, "anchored_context", False),
+                                     files=_ProjectFiles(project_dir))
         if original_files is not None:
             original_files = {str(Path(path)): text for path, text in original_files.items()}
         targets = _disk_targets(project_dir, (path for path, _ in parsed_diffs), original_files=original_files)
@@ -1902,16 +1964,13 @@ def smart_apply_patch(project_dir, diff_text, user_prompt, args, original_files=
             if read_current() != original_content:
                 raise SmartApplyError("File changed while applying the patch")
             changed = updated_content != original_content
-            if changed and updated_content is None:
-                full_path.unlink(missing_ok=True)
-            elif changed:
-                full_path.parent.mkdir(parents=True, exist_ok=True)
-                full_path.write_text(updated_content, encoding="utf-8", newline='')
+            if changed:
+                write_files([(full_path, None if updated_content is None else updated_content.encode("utf-8"))])
             record(file_path, changed)
         except Exception as e:
             rejected = isinstance(e, _RejectedRepair) or (trace is not None and isinstance(e, IncompleteCompletionError))
             if repairing and plan:
-                plan.repaired("rejected" if rejected else "failed", e.code if rejected else "provider_error")
+                plan.repaired("rejected" if rejected else "failed", _reply_problem(e) if rejected else "provider_error")
             if traces is not None and plan is not None:
                 for i, patch in enumerate(sections[number:], number + 1):
                     traces[file_path].extend(plan_section("", patch, file_path, i, blocked=True).decisions)
@@ -1922,7 +1981,7 @@ def smart_apply_patch(project_dir, diff_text, user_prompt, args, original_files=
                     rejected_repairs.append(file_path)
             detail = str(e)
             if repairing and trace is not None:
-                detail = e.code if rejected else "provider_error"
+                detail = _reply_problem(e) if rejected else "provider_error"
             print(f"\033[1;31mFailed to process {file_path}: {detail}\033[0m")
 
     with ThreadPoolExecutor(max_workers=_DEFAULT_APPLY_CONCURRENCY) as pool:
@@ -1949,7 +2008,7 @@ def smart_apply_patch(project_dir, diff_text, user_prompt, args, original_files=
         rejected_repairs=tuple(sorted(rejected_repairs)),
     )
 
-def save_files(files_dict: dict[str, str], target_directory: str | Path) -> None:
+def save_files(files_dict: Mapping[str, str], target_directory: str | Path) -> None:
     """
     Save files from a dictionary mapping relative file paths to file contents
     into the specified target directory.
@@ -1959,21 +2018,20 @@ def save_files(files_dict: dict[str, str], target_directory: str | Path) -> None
                            and values are the corresponding file contents.
         target_directory (str or Path): The directory where files will be saved.
     """
+    if not isinstance(files_dict, Mapping) or not isinstance(target_directory, (str, os.PathLike)):
+        raise TypeError("save_files expects a mapping of paths to text followed by a directory")
+    if not all(isinstance(content, str) for content in files_dict.values()):
+        raise TypeError("save_files expects file contents as strings")
     targets = _disk_targets(target_directory, files_dict)
+    # Encode everything before touching the disk. Text mode's newline applies.
+    writes = [(targets[path], content.replace("\n", os.linesep).encode("utf-8"))
+              for path, content in files_dict.items()]
     target_directory = Path(target_directory)
     # Create the target directory if it doesn't exist.
     target_directory.mkdir(parents=True, exist_ok=True)
     
-    for file_path, content in files_dict.items():
-        # Create the full path for the file.
-        full_path = targets[file_path]
-        
-        # Ensure parent directories exist.
-        full_path.parent.mkdir(parents=True, exist_ok=True)
-        
-        # Write the file content.
-        with full_path.open('w', encoding='utf-8') as f:
-            f.write(content)
+    write_files(writes)
+    for full_path, _ in writes:
         logger.info("Saved: %s", full_path)
 
 def _fit_filter_inputs(result, files, sizes, keep, budget):

@@ -51,7 +51,7 @@ codex mcp add patchling -- uvx --from /abs/patchling-py/mcp-server patchling-mcp
 
 | Tool | Input | Result |
 | --- | --- | --- |
-| `apply_patch` | `diff` and exactly one of `paths` or `files` | With `paths`, edit the selected workspace files and return `changed`. With a `files` map, return `changed` and the updated map in memory. |
+| `apply_patch` | `diff`, exactly one of `paths` or `files`, and optional `local_only` | With `paths`, edit the selected workspace files and return `changed`. With a `files` map, return `changed` and the updated map in memory. With `local_only: true`, never use a model. |
 | `generate_and_apply` | `goal`, `paths` | Send selected text to the model, validate its diff against the same paths, apply it, and return `diff` and `changed`. |
 | `filter_relevant` | `goal`, `paths` | Ask the relevance model about the selected files and return matching `paths` in input order. |
 
@@ -70,13 +70,21 @@ For a workspace edit, put `old` followed by a newline in `note.txt` under the ch
 
 Select exact relative file names, including any intended new files. Their parent directories must exist. For an in-memory creation, declare the new name with a JSON `null` value. Deletions omit the key from the returned map. The server expects one unified section per selected target. A creation needs a missing file and a deletion needs an existing file. Other selected files may be left unchanged.
 
-Git applies standard hunks in a private scratch directory. On a context mismatch Patchling tries its deterministic appliers, then its model-assisted rewrite with output checks. For model use, provide `PATCHLING_LLM_API_KEY` in the server process environment through your client's local configuration. `PATCHLING_LLM_BASE_URL`, `PATCHLING_MODEL`, `PATCHLING_SMARTAPPLY_MODEL`, and `PATCHLING_FILTER_MODEL` configure the provider and models. A configured key allows an ambiguous `apply_patch` call to send the affected file and hunk to the provider. Review the selected paths before approving a tool call.
+Git applies standard numbered hunks in a private scratch directory. On a context mismatch Patchling tries its deterministic appliers, then its model-assisted rewrite with output checks. For model use, provide `PATCHLING_LLM_API_KEY` in the server process environment through your client's local configuration. `PATCHLING_LLM_BASE_URL`, `PATCHLING_MODEL`, `PATCHLING_SMARTAPPLY_MODEL`, and `PATCHLING_FILTER_MODEL` configure the provider and models. With a configured key, an `apply_patch` call that does not match locally sends the affected file and patch to the provider. Review the selected paths before approving a tool call.
+
+Pass `"local_only": true` to `apply_patch` to stop before any model request. The same local steps run. If a hunk still does not match, nothing changes and the result describes the first unresolved hunk:
+
+```json
+{"changed": [], "error": {"code": "no_match", "path": "note.txt", "reason": "deletion_mismatch", "source_line": 2}}
+```
+
+`code` is `no_match`, `ambiguous` or `invalid_patch`. `reason` and `source_line` can be `null`. An edit that is already in place is not an error and leaves `changed` empty. Unselected paths, malformed diffs and conflicting creations or deletions still fail the tool call.
 
 The server accepts unified text diffs with paired file headers, including creations and deletions. It refuses path escapes, symlinks, hard-linked files, Git metadata directories, renames, and mode-only changes. Each call accepts up to 128 paths and 16 MiB of selected UTF-8 text. Before writing, the server checks for intervening edits and stages replacements. Replacements are atomic per file. Use a workspace controlled by the operator.
 
 ## Recover from a failed request
 
-A blank key stops a model request locally. After a 401 or 403, check the server key and model access. A 402 calls for a balance check. Keep keys in the server environment. Restart the server after changing that environment. The 0.9.6 relevance filter reports a general classification error when a provider rejects a request. Patchling 0.9.7 reports the rejection status separately.
+Without a key, an unmatched patch fails with its code, path, reason and source line. The missing key is mentioned after that. A blank key stops a model request locally. After a 401 or 403, check the server key and model access. A 402 calls for a balance check. Keep keys in the server environment. Restart the server after changing that environment. The 0.9.6 relevance filter reports a general classification error when a provider rejects a request. Patchling 0.9.7 reports the rejection status separately.
 
 If the model returns no patch, check the goal and selected paths. For a truncated reply, reduce the edit size or check the model's output limit. These failures happen before the server writes files. Read the current files before retrying, especially if an editor was open during the call.
 

@@ -219,7 +219,7 @@ def pending_window(section, decision):
 def verify_pending(section, decision, win, response=None, *, reuse=False):
     """Validate an exact splice. Only the original proposal can supply new text."""
     from . import core
-    from .applydiff import _replay_hunks
+    from .applydiff import _Hunk, _replay_hunks
 
     raw = section.original.splitlines(keepends=True)
     region = "".join(raw[win.start:win.end])
@@ -232,7 +232,7 @@ def verify_pending(section, decision, win, response=None, *, reuse=False):
                 raise core._RejectedRepair("Changed deletion", "deletion_mismatch")
             text = source
         ops.append((kind, text, marker))
-    expected = _replay_hunks(region, [(0, ops, None)], False, exact_positions=True)
+    expected = _replay_hunks(region, [_Hunk(0, ops)], False, exact_positions=True)
     if not reuse:
         if not isinstance(response, str):
             raise core._RejectedRepair("No usable reply", "empty_reply")

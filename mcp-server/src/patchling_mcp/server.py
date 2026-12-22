@@ -15,7 +15,7 @@ from mcp.types import ToolAnnotations
 
 import patchling
 
-from .patches import call_provider, check_provider_access, model_options, plan
+from .patches import LocalMismatch, call_provider, check_provider_access, model_options, plan
 from .workspace import MAX_BYTES, check_scope, commit, open_root, snapshot
 
 
@@ -32,7 +32,7 @@ def create_server(root_fd):
 
         return await anyio.to_thread.run_sync(call)
 
-    def edit(diff, paths, files, goal=None):
+    def edit(diff, paths, files, goal=None, local_only=False):
         if (paths is None) == (files is None):
             raise ValueError("Supply exactly one of paths or files")
         if paths is not None:
@@ -58,7 +58,10 @@ def create_server(root_fd):
             )
             if not diff.strip():
                 raise ValueError("The model returned no file patch. Check the goal and selected paths.")
-        changes = plan(diff, files)
+        try:
+            changes = plan(diff, files, local_only)
+        except LocalMismatch as exc:
+            return {"changed": [], "error": exc.details}
         result = {"changed": list(changes)}
         if paths is None:
             result["files"] = {p: t for p, t in (files | changes).items() if t is not None}
@@ -72,12 +75,17 @@ def create_server(root_fd):
         annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=True)
     )
     async def apply_patch(
-        diff: str, paths: list[str] | None = None, files: dict[str, str | None] | None = None
+        diff: str,
+        paths: list[str] | None = None,
+        files: dict[str, str | None] | None = None,
+        local_only: bool = False,
     ) -> dict[str, Any]:
         """Apply a unified diff to selected workspace paths OR return updated in-memory files.
-        Use null for a new in-memory file. Ambiguous edits can send selected text to the configured model.
+        Use null for a new in-memory file. If a hunk does not match locally, the server sends the affected
+        file and patch to its configured model. Set local_only to true to forbid that. A mismatch then
+        changes nothing and returns an error with its code, path, reason and source_line.
         """
-        return await run(edit, diff, paths, files)
+        return await run(edit, diff, paths, files, None, local_only)
 
     @server.tool(
         annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=True)

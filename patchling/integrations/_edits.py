@@ -65,7 +65,7 @@ class FileEdits:
         updated = smartapply(diff, self._files)
         changes = {
             path: updated.get(path)
-            for path, _ in patches
+            for path in self._files | updated
             if self._files.get(path) != updated.get(path)
         }
         return json.dumps({"diff": diff, "changes": changes}, ensure_ascii=False)

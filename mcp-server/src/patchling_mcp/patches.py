@@ -9,7 +9,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from patchling import DEFAULT_MODEL, IncompleteCompletionError, SmartApplyError, core
+from patchling import DEFAULT_MODEL, IncompleteCompletionError, SmartApplyError, core, plan_anchored
 from patchling.applydiff import (
     apply_changes_only,
     apply_patch_to_content,
@@ -32,6 +32,16 @@ class Patch:
     create: bool
     delete: bool
     body: str
+
+
+class LocalMismatch(ValueError):
+    """No local matcher could place an edit. The details never include file text."""
+
+    def __init__(self, path, code, reason=None, source_line=None):
+        detail = f": {reason}" if reason else ""
+        line = f" at source line {source_line}" if source_line else ""
+        super().__init__(f"The patch does not match {path!r} ({code}{detail}{line})")
+        self.details = {"code": code, "path": path, "reason": reason, "source_line": source_line}
 
 
 def parse(diff, scope):
@@ -136,8 +146,24 @@ def call_provider(function, *args, **kwargs):
         raise ValueError("Patchling provider request failed. Check the server endpoint and model.") from None
 
 
+def suits_git(body, original):
+    """Git drops a hunk without line numbers after a numbered one, and moves an insertion past the end."""
+    rows = body.split("\n")
+    starts = [i for i, row in enumerate(rows) if row.startswith("@@")]
+    count = (original or "").count("\n") + 1  # An insertion can name the line after the last.
+    for start, end in zip(starts, [*starts[1:], len(rows)], strict=True):
+        header = _HUNK.fullmatch(rows[start])
+        if not header or header[1] is None:
+            return False
+        if int(header[1]) > count and not any(row.startswith((" ", "-")) for row in rows[start + 1:end]):
+            return False
+    return True
+
+
 def standard(patch, original):
     """Git only sees a synthetic basename in a private scratch directory."""
+    if not suits_git(patch.body, original):
+        return False, None
     with tempfile.TemporaryDirectory(prefix="patchling-mcp-") as tmp:
         target = Path(tmp, "file")
         if original is not None:
@@ -173,7 +199,20 @@ def standard(patch, original):
         return True, target.read_bytes().decode("utf-8") if target.exists() else None
 
 
-def apply_one(patch, original):
+def anchored(patch, text):
+    """Return the text if every hunk matches or is already applied, or the first unresolved hunk."""
+    try:
+        plan = plan_anchored(f"--- a/file\n+++ b/file\n{patch.body}", {"file": text})
+    except ValueError as exc:
+        return None, LocalMismatch(patch.path, getattr(exc, "code", "invalid_patch"))
+    row = next((hunk for hunk in plan.hunks if hunk["reason"]), None)
+    if row is None:
+        return plan.files["file"], None
+    code = "ambiguous" if row["reason"] == "ambiguous_match" else "no_match"
+    return None, LocalMismatch(patch.path, code, row["reason"], row.get("source_line"))
+
+
+def apply_one(patch, original, local_only=False):
     if patch.create != (original is None):
         raise ValueError(f"File existence does not match patch header: {patch.path!r}")
     if original is not None and "\x00" in original:
@@ -190,7 +229,14 @@ def apply_one(patch, original):
         if updated is None:
             updated = apply_changes_only(text, patch.body)
         if updated is None:
-            options = model_options()
+            updated, mismatch = anchored(patch, text)
+        if updated is None:
+            if local_only:
+                raise mismatch
+            try:
+                options = model_options()
+            except ValueError as exc:
+                raise ValueError(f"{mismatch}. Correct the patch or allow a model repair. {exc}") from None
             model = (
                 os.getenv("PATCHLING_SMARTAPPLY_MODEL")
                 or os.getenv("PATCHLING_MODEL")
@@ -218,11 +264,11 @@ def apply_one(patch, original):
     return updated
 
 
-def plan(diff, files):
+def plan(diff, files, local_only=False):
     patches = parse(diff, files)
     changes = {}
     for path, patch in patches.items():
-        updated = apply_one(patch, files[path])
+        updated = apply_one(patch, files[path], local_only)
         if updated != files[path]:
             changes[path] = updated
     return changes
