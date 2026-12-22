@@ -46,6 +46,7 @@ You should see `TIMEOUT = 30`. The original dictionary still holds `TIMEOUT = 10
 | Edit, create or delete files in memory | [Basic examples](examples/basic.md) |
 | Handle partial failures and asynchronous requests | [Python API](api.md) |
 | Work on a project directory | [CLI reference](cli.md) and [applying a diff](patchling-apply.md) |
+| Let a coding agent apply patches | [Use with coding agents](agents.md) |
 | Limit context and inspect costs | [Filtering and token budgets](examples/advanced.md) |
 | Check results before another attempt | [Bounded automation](examples/automation.md) |
 

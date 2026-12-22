@@ -24,4 +24,4 @@ Use `mkdocs serve` for a local preview. The [testing guide](testing.md) lists fo
 4. Update the [API reference](../api.md), [CLI reference](../cli.md) and examples where relevant.
 5. Describe the user-visible effect, tests run and any limits in the pull request.
 
-See the [implementation map](../concepts/architecture.md) for the modules responsible for generation, matching and verification.
+Coding agents should start with [`AGENTS.md`](https://github.com/255BITS/patchling-py/blob/main/AGENTS.md). See the [implementation map](../concepts/architecture.md) for the modules responsible for generation, matching and verification.

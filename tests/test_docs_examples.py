@@ -28,7 +28,7 @@ def offline(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize("page", [
-    "README.md", "docs/index.md", "docs/quickstart.md", "docs/api.md",
+    "README.md", "docs/index.md", "docs/quickstart.md", "docs/api.md", "docs/agents.md",
     "docs/examples/basic.md", "docs/examples/advanced.md", "docs/examples/automation.md",
 ])
 def test_python_snippets(page, monkeypatch):
