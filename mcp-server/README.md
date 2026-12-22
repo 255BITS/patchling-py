@@ -82,6 +82,8 @@ Pass `"local_only": true` to `apply_patch` to stop before any model request. The
 
 The server accepts unified text diffs with paired file headers, including creations and deletions. It refuses path escapes, symlinks, hard-linked files, Git metadata directories, renames, and mode-only changes. Each call accepts up to 128 paths and 16 MiB of selected UTF-8 text. Before writing, the server checks for intervening edits and stages replacements. Replacements are atomic per file. Use a workspace controlled by the operator.
 
+The result does not say whether Patchling tolerated different context to make a hunk fit. Review the changed files after each call. A `files` call returns the updated text without writing, so it can serve as a preview.
+
 ## Recover from a failed request
 
 Without a key, an unmatched patch fails with its code, path, reason and source line. The missing key is mentioned after that. A blank key stops a model request locally. After a 401 or 403, check the server key and model access. A 402 calls for a balance check. Keep keys in the server environment. Restart the server after changing that environment. The 0.9.6 relevance filter reports a general classification error when a provider rejects a request. Patchling 0.9.7 reports the rejection status separately.
@@ -89,6 +91,36 @@ Without a key, an unmatched patch fails with its code, path, reason and source l
 If the model returns no patch, check the goal and selected paths. For a truncated reply, reduce the edit size or check the model's output limit. These failures happen before the server writes files. Read the current files before retrying, especially if an editor was open during the call.
 
 ## Inspect locally
+
+After `python -m pip install ./mcp-server` in a checkout, start the server without `uvx` or `npx` as `patchling-mcp --root /abs/project`. This script uses the installed server to make one offline call. It runs in memory.
+
+```python
+import asyncio
+
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
+
+SERVER = StdioServerParameters(command="patchling-mcp", args=["--root", "/abs/project"])
+CALL = {
+    "diff": "--- a/note.txt\n+++ b/note.txt\n@@ -1 +1 @@\n-old\n+new\n",
+    "files": {"note.txt": "old\n"},
+    "local_only": True,
+}
+
+
+async def main():
+    async with stdio_client(SERVER) as streams, ClientSession(*streams) as session:
+        await session.initialize()
+        result = await session.call_tool("apply_patch", CALL)
+        print(result.structuredContent)
+
+
+asyncio.run(main())
+```
+
+It prints `{'changed': ['note.txt'], 'files': {'note.txt': 'new\n'}}`.
+
+To list the tools with MCP Inspector, which `npx` may download:
 
 ```sh
 npx @modelcontextprotocol/inspector --cli uvx --from /abs/patchling-py/mcp-server patchling-mcp --root /abs/project --method tools/list

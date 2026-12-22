@@ -1,21 +1,7 @@
-#!/bin/bash
-
-rm -rf dist
-set -e
-
-# Check arguments
-if [ $# -ne 1 ]; then
-  echo "Usage: ./release.sh <version-part>"
-  echo "Example: ./release.sh minor"
-  exit 1
-fi
-
-# Bump version (patch, minor, major)
-bump2version $1
-
-# Push changes and tags to GitHub
-git push origin main --tags
-
-# Build and upload to PyPI
-python -m build
-twine upload dist/*
+#!/bin/sh
+# Nothing is published from a local machine.
+cat >&2 <<'EOF'
+Releases go through .github/workflows/publish.yml, pinned by .github/pypi-release.txt.
+Follow "Publishing to PyPI" in README.md.
+EOF
+exit 1

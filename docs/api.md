@@ -68,6 +68,20 @@ print(diff)
 - `on_usage` receives a dictionary with `prompt_tokens`, `completion_tokens` and `total_tokens` after generation. Missing counts can be zero.
 - `call_llm` injects a transport. It receives keyword arguments for `api_key`, `base_url`, `model`, `messages`, `max_tokens`, `temperature` and `budget_tokens`, plus `reasoning_effort`, `timeout` and `on_token` when supplied. Return a chat completion object or dictionary with `choices[0].message.content` and optional `usage`. See the [offline example](https://github.com/255BITS/patchling-py/blob/main/examples/usage_example.py).
 
+## Swap runtimes
+
+Use the first row if you may switch languages. It gives the same files or the
+same error code in all three. The [executor contract](https://github.com/255BITS/patchling/blob/main/docs/executor-contract.md) has the exact rules.
+
+| | JavaScript | Python | Rust |
+| --- | --- | --- | --- |
+| **Portable.** Offline, all or error | `applyAnchored(diff, files)` | `apply_anchored(diff, files)` | `apply_anchored(diff, &files)` |
+| **Preview.** Same rules, per-hunk reasons | `planAnchored(diff, files)` | `plan_anchored(diff, files)` | `plan_anchored(diff, &files)` |
+| **Strict.** Offline, differs by language | `applyDiff(files, diff)` returns `{ changed, files }` | `apply_diff(directory, diff)` **writes to disk**, returns `bool` | `apply_diff(diff, &files)` returns `Result` |
+| **Smart.** Looser local repairs | `smartapply(diff, files)` calls a **paid model** if no local match | `smartapply(diff, files)` calls a **paid model** if no local match | `smartapply(diff, &files)` never calls a model |
+
+Errors carry the shared `code` in versions after Python 0.9.9 and JavaScript 0.3.6.
+
 ## apply_anchored
 
 `apply_anchored(diff_text, files) -> dict[str, str]` replays unified hunks
@@ -100,12 +114,8 @@ For an unresolved hunk, `reason`, `section` and `hunk` identify it.
 | `no_match` | The expected text is absent |
 | `ambiguous` | Several places or files fit |
 
-A bare `@@` must identify one place. With several copies, a
-`*** End of File` line selects the copy at the end of the file. Otherwise a label such as
-`@@ class B:` that equals exactly one source line selects the only copy in
-the more deeply indented block below that line, or else the only copy anywhere
-below it. Several remaining copies are ambiguous. An edit that fits only above
-that line is refused.
+The [contract](https://github.com/255BITS/patchling/blob/main/docs/executor-contract.md#matching) explains how a label or `*** End of File`
+selects one of several copies.
 
 See [matching limits](recovery.md#what-can-match) for the exact deletion,
 comment and postimage rules. The [CLI](recovery.md) handles checkpoints,
@@ -137,6 +147,30 @@ assert plan.pending == ["labels"] and plan.files == source
 assert plan.hunks[1]["reason"] == "deletion_mismatch"
 assert plan.hunks[1]["source_line"] == 4
 assert plan.staged["labels"] == "start\nLoad\nSave\nmenu\nLeave\nend\n"
+```
+
+To apply a patch or list the hunks that do not fit:
+
+```python
+from patchling import PatchError, apply_anchored, plan_anchored
+
+def apply_or_explain(diff, files):
+    try:
+        return apply_anchored(diff, files), None, []
+    except PatchError as exc:
+        hunks = []
+        if exc.code in ("no_match", "ambiguous"):
+            try:
+                hunks = [hunk for hunk in plan_anchored(diff, files).hunks if hunk["reason"]]
+            except PatchError:
+                pass  # A SEARCH block, or a problem in a later file, refuses the plan too.
+        return None, exc, hunks
+
+files = {"app.ini": "host = a\nport = 80\n"}
+diff = "--- a/app.ini\n+++ b/app.ini\n@@ -1,2 +1,2 @@\n host = a\n-port = 90\n+port = 8080\n"
+updated, error, hunks = apply_or_explain(diff, files)
+assert updated is None and error.code == "no_match"
+assert (hunks[0]["reason"], hunks[0]["source_line"]) == ("deletion_mismatch", 2)
 ```
 
 After reviewing the conflict, resolve it against the original input map

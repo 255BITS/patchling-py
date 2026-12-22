@@ -11,6 +11,7 @@
 - Invented index hashes, `new file mode` above ordinary `--- a/x` headers and notes above the first hunk no longer stop an otherwise valid patch.
 - `apply_diff` and `save_files` check that every target is writable first and restore completed files if a later write fails. An error names any file that could not be restored. `patchling-apply` no longer truncates a file when a write fails.
 - The MCP server's `apply_patch` accepts `local_only` and explains a mismatch before asking for a key. It no longer lets Git drop an unnumbered hunk or move an insertion past the end of a file.
+- Added a [guide for coding agents](docs/agents.md), an [`apply-patch` skill](skills/apply-patch/SKILL.md), `AGENTS.md` and `llms.txt`. `release.sh` no longer pushes or uploads anything.
 
 ## 0.9.9 — 2026-12-16
 

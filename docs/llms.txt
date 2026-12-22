@@ -1,0 +1,25 @@
+# Patchling for Python
+
+> A Python library and CLI that apply unified diffs and SEARCH/REPLACE edits, offline when the text matches locally, and that can generate or repair patches with a model.
+
+To apply a patch without a model, use `patchling-apply --check` and then `patchling-apply --local-only`, or `apply_anchored(diff, files)` in Python. Plain `patchling-apply` can call a paid model. `apply_diff(project_dir, diff)` writes to disk.
+
+## Start here
+
+- [Use with coding agents](https://gptdiff.255labs.xyz/agents/): offline steps for the command line, MCP server, skill and library
+- [apply-patch skill](https://github.com/255BITS/patchling-py/blob/main/skills/apply-patch/SKILL.md): steps for an agent that has a patch to apply
+- [README](https://github.com/255BITS/patchling-py/blob/main/README.md): installation, first patch and configuration
+
+## Reference
+
+- [Python API](https://gptdiff.255labs.xyz/api/): every public function, the error codes and the equivalents in JavaScript and Rust
+- [patchling-apply](https://gptdiff.255labs.xyz/patchling-apply/): each way to apply a saved patch, and which ones can call a model
+- [Recover a proposal](https://gptdiff.255labs.xyz/recovery/): the JSON receipt, failure reasons, checkpoints and resume
+- [patchling CLI](https://gptdiff.255labs.xyz/cli/): generate a patch from a goal
+- [MCP server](https://github.com/255BITS/patchling-py/blob/main/mcp-server/README.md): connect an editor and call the tools
+
+## Other runtimes
+
+- [Executor contract](https://github.com/255BITS/patchling/blob/main/docs/executor-contract.md): what is the same in JavaScript, Python and Rust
+- [JavaScript](https://github.com/255BITS/patchling/blob/main/README.md): the npm package for browsers and Node
+- [Rust](https://github.com/255BITS/patchling/blob/main/rust/README.md): the crate, available from source
