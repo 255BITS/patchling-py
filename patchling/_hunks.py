@@ -12,6 +12,7 @@ from bisect import bisect_left
 from collections import Counter, defaultdict
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from functools import cached_property
 from typing import Any, TypedDict
 
 from ._errors import PatchError, UnsafePathError
@@ -27,6 +28,7 @@ from .applydiff import (
     _content_lines,
     _file_operation,
     _indexed,
+    _Labels,
     _literal_cr,
     _parse_groups,
     _parse_hunks_detailed,
@@ -36,6 +38,7 @@ from .applydiff import (
     check_header_target,
     is_git_directory,
     narrow_sites,
+    rarest_row,
 )
 from .editblocks import BLANK, header_pair, is_parsed_edit_block, read_edit_blocks, replay_edit_blocks
 
@@ -278,14 +281,18 @@ class Section:
         return self.bom + result
 
 
-class _Source:
+class _Source(_Labels):
     def __init__(self, source, literal, exact=False):
-        self.lines = _content_lines(source, literal)
+        super().__init__(_content_lines(source, literal))
         self.unterminated = bool(source) and not source.endswith("\n" if literal else ("\n", "\r"))
         self.positions = defaultdict(list)
         for i, text in enumerate(self.lines):
             self.positions[text].append(i)
-        self.comments = not (literal or exact) and _plain_source(source)
+        self.source = None if literal or exact else source
+
+    @cached_property
+    def comments(self):
+        return self.source is not None and _plain_source(self.source)
 
     def spans(self, ops, *, gaps=False, limit=2):
         """Find witnesses, two unless told otherwise. Never use a line number to break a tie."""
@@ -293,10 +300,15 @@ class _Source:
         if not old:
             return []
         hits = []
-        allow_gap = (gaps and self.comments and len(old) >= 4
+        allow_gap = (gaps and len(old) >= 4
                      and ops[0][0] == ops[-1][0] == "context"
                      and any(k == "del" for k, _, _ in ops))
-        for start in self.positions.get(old[0][1], ()):
+        # A gap starts at the third row or later, so either row above it fixes the start.
+        offset, seeds = rarest_row(self.positions, [text for _, text, _ in (old[:2] if allow_gap else old)])
+        for seed in seeds:
+            start = seed - offset
+            if start < 0:
+                continue
             if start + len(old) > len(self.lines):
                 break
             pos = start
@@ -305,7 +317,8 @@ class _Source:
                 if kind == "add":
                     continue
                 if (allow_gap and not gap and i and ops[i - 1][0] == "context"
-                        and pos >= start + 2 and start + len(old) - pos >= 2):
+                        and pos >= start + 2 and start + len(old) - pos >= 2
+                        and pos < len(self.lines) and self.lines[pos] != text and self.comments):
                     while (pos < len(self.lines) and self.lines[pos] != text
                            and len(gap) < 3 and _comment(self.lines[pos])):
                         gap.append(("context", self.lines[pos], False))
@@ -336,7 +349,7 @@ class _Source:
         ends = [i + len(_side(ops, "add")) for i, ops in hits] + [i + new_count for i, _ in post]
         sites = [(i, end) for (i, _), end in zip(hits + post, ends, strict=True)]
         ahead = [site for site in sites if site[0] >= cursor] or sites
-        kept = set(narrow_sites(self.lines, ahead, d.label, d.at_end))
+        kept = set(narrow_sites(self, ahead, d.label, d.at_end))
         return ([hit for hit, site in zip(hits, sites) if site in kept][:2],
                 [hit for hit, site in zip(post, sites[len(hits):]) if site in kept][:2])
 

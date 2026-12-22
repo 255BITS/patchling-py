@@ -4,6 +4,7 @@ import asyncio
 import re
 from collections import defaultdict
 from dataclasses import dataclass
+from itertools import islice
 
 from .applydiff import _AMBIGUOUS, _parse_hunks, apply_patch_to_content
 
@@ -25,19 +26,19 @@ def _anchor_key(line):
     return line.strip().replace("'", '"')
 
 
-def _locate(ops, positions, lines):
+def _locate(ops, positions, keys, lines):
     """All recognizable old-side anchors must agree on one offset."""
     old = [(kind, text) for kind, text in ops if kind != "add"]
-    candidates = None
-    for offset, (_, text) in enumerate(old):
-        key = _anchor_key(text)
-        if not re.search(r"\w", key) or key not in positions:
-            continue
-        starts = {i - offset for i in positions[key] if 0 <= i - offset <= len(lines) - len(old)}
-        candidates = starts if candidates is None else candidates & starts
-        if not candidates:
-            return None
-    if not candidates or len(candidates) != 1:
+    anchors = [(offset, key) for offset, (_, text) in enumerate(old)
+               if re.search(r"\w", key := _anchor_key(text)) and key in positions]
+    if not anchors:
+        return None
+    # Start from the rarest anchor. A second candidate settles it, however many there are.
+    rare, key = min(anchors, key=lambda anchor: len(positions[anchor[1]]))
+    candidates = list(islice(
+        (i - rare for i in positions[key] if 0 <= i - rare <= len(lines) - len(old)
+         and all(keys[i - rare + offset] == anchor for offset, anchor in anchors)), 2))
+    if len(candidates) != 1:
         return None
     start, = candidates
     # A unique context anchor can survive while its edit target moves away.
@@ -55,9 +56,10 @@ def _plan(raw, patch):
     if re.search(r'^[ \t]+@@', patch, re.MULTILINE):
         return None
     lines = [line.rstrip('\r\n') for line in raw]
+    keys = [_anchor_key(line) for line in raw]
     positions = defaultdict(list)
-    for i, line in enumerate(raw):
-        positions[_anchor_key(line)].append(i)
+    for i, key in enumerate(keys):
+        positions[key].append(i)
     windows = []
     cursor = 0
     for hunk in re.split(r"(?=^@@)", patch, flags=re.MULTILINE):
@@ -71,7 +73,7 @@ def _plan(raw, patch):
         _, ops = parsed[0]
         if any(kind == "context" and text.strip() in {"..", "...", "....", "…"} for kind, text in ops):
             return None
-        span = _locate(ops, positions, lines)
+        span = _locate(ops, positions, keys, lines)
         if span is None or span[0] < cursor:
             return None
         start, end = span

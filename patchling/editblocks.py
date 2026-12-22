@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass
+from itertools import pairwise
 import re
 
 from ._errors import PatchError
@@ -206,10 +208,28 @@ def read_edit_blocks(text: str, single_file=False, *, patches=None) -> list[Edit
     return edits if edits or anchored and not patches else None
 
 
+def _copies(lines, search):
+    """Yield each start of a nonempty block, in order."""
+    offset = 0
+    if len(set(search)) < len(search) and lines.count(search[0]) * len(search) > 8 * len(lines):
+        # A common first row starts many long comparisons. Look for the rarest row.
+        counts = Counter(lines)
+        offset = min(range(len(search)), key=lambda i: counts[search[i]])
+    i = offset
+    last = len(lines) - len(search) + offset
+    while i <= last:
+        try:
+            i = lines.index(search[offset], i, last + 1)
+        except ValueError:
+            return
+        if lines[i - offset:i - offset + len(search)] == search:
+            yield i - offset
+        i += 1
+
+
 def _locate(lines, search, replacement):
     """Prefer exact lines, then a uniform indent change at a unique site."""
-    positions = range(len(lines) - len(search) + 1)
-    exact = (i for i in positions if lines[i:i + len(search)] == search)
+    exact = _copies(lines, search)
     start = next(exact, None)
     if start is not None:
         if next(exact, None) is not None:
@@ -226,7 +246,7 @@ def _locate(lines, search, replacement):
             base = base[:-1]
     relative = [s[len(base):].rstrip(" \t") for s in search]
     found = None
-    for i in positions:
+    for i in _copies([s.strip(" \t") for s in lines], [s.strip(" \t") for s in search]):
         target = lines[i + anchor].rstrip(" \t")
         if not target.endswith(relative[anchor]):
             continue
@@ -256,24 +276,36 @@ def replay_edit_blocks(original: str | None, edits: list[EditBlock]) -> str:
     """Apply all blocks for a single file in order. Raise PatchError on the first refusal."""
     if not edits or any(e.path != edits[0].path for e in edits):
         raise PatchError("Expected edit blocks for a single file")
-    content = original
+    # Keep the split rows between blocks. Splitting a large file for each one is slow.
+    source = _LINES.findall(original or "")
+    lines = [s.rstrip("\r\n") for s in source]
+    missing = original is None
     for edit in edits:
         if not edit.search:
             # Empty SEARCH creates a file; it cannot clobber a populated target.
-            if edit.search is not None and content:
+            if edit.search is not None and source:
                 raise PatchError(_NOT_UNIQUE, "already_exists")
-            content = edit.replacement
+            source = _LINES.findall(edit.replacement)
+            lines = [s.rstrip("\r\n") for s in source]
+            missing = False
             continue
-        if content is None:
+        if missing:
             raise PatchError(_NOT_UNIQUE, "missing_file")
-        source = _LINES.findall(content)
         replacement = [s.rstrip("\r\n") for s in _LINES.findall(edit.replacement)]
-        start, replacement = _locate([s.rstrip("\r\n") for s in source], edit.search, replacement)
+        start, replacement = _locate(lines, edit.search, replacement)
         end = start + len(edit.search)
-        ending = _EOL.search(source[start]) or re.search(r"\r\n|[\r\n]", content)
+        ending = _EOL.search(source[start]) or _EOL.search(source[0])
         ending = ending[0] if ending else "\n"
-        terminated = _EOL.search(source[end - 1])
-        body = "".join(s + (ending if j < len(replacement) - 1 or terminated else "")
-                       for j, s in enumerate(replacement))
-        content = "".join(source[:start]) + body + "".join(source[end:])
-    return content
+        body = [s + ending for s in replacement]
+        if body and not _EOL.search(source[end - 1]):
+            body[-1] = replacement[-1]
+            if not body[-1]:  # An empty last row without a terminator is no row.
+                body.pop()
+                replacement = replacement[:-1]
+        source[start:end] = body
+        lines[start:end] = replacement
+        if any(a.endswith("\r") and b == "\n" for a, b in pairwise(source[max(0, start - 1):start + len(body) + 1])):
+            # Two rows now meet in one CRLF.
+            source = _LINES.findall("".join(source))
+            lines = [s.rstrip("\r\n") for s in source]
+    return "".join(source)

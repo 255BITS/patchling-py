@@ -4,6 +4,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from ._lazy import bind_exports
 from .core import SmartApplyError, build_environment, generate_diff, smartapply
 
 
@@ -73,3 +74,6 @@ def _verification_error(verify, files):
     if verdict is False or isinstance(verdict, str):
         return verdict or "Verification failed"
     raise TypeError("verify must return True, False, a diagnostic string, or None")
+
+
+bind_exports(__name__)
