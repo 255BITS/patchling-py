@@ -2,7 +2,7 @@
 
 Generate a unified diff from a goal, review it, and apply it to a dictionary of text files. If you already have a patch, start with `smartapply`. It tries local matching first and can ask a model to resolve a difficult hunk.
 
-[Quickstart](https://github.com/255BITS/patchling-py/blob/main/docs/quickstart.md) · [Python API](https://github.com/255BITS/patchling-py/blob/main/docs/api.md) · [CLI](https://github.com/255BITS/patchling-py/blob/main/docs/cli.md) · [Examples](https://github.com/255BITS/patchling-py/tree/main/examples/) · [Documentation site](https://gptdiff.255labs.xyz/)
+[Quickstart](https://github.com/255BITS/patchling-py/blob/main/docs/quickstart.md) · [Python API](https://github.com/255BITS/patchling-py/blob/main/docs/api.md) · [CLI](https://github.com/255BITS/patchling-py/blob/main/docs/cli.md) · [Coding agents](https://gptdiff.255labs.xyz/agents/) · [Examples](https://github.com/255BITS/patchling-py/tree/main/examples/) · [Documentation site](https://gptdiff.255labs.xyz/)
 
 ## Try a patch without a key
 
@@ -61,9 +61,23 @@ A repair can send a file or excerpt and the patch to the provider. Review the **
 | Apply to disk without a model | `apply_diff(project_dir, diff)` validates local matches before writing |
 | Read or write a snapshot | `load_project_files(project_dir, cwd)` returns a list of path/text pairs. `save_files(files, directory)` writes supplied relative paths and leaves omitted files alone |
 
-Each section for a path sees the preceding result. Explicit creation cannot replace a populated file with different text. A deletion hunk must match the entire original. File renames, copies and binary Git patches are unsupported. For exact SEARCH/REPLACE edits, see [basic examples](https://github.com/255BITS/patchling-py/blob/main/docs/examples/basic.md). For provider failures and refusals, see the [API reference](https://github.com/255BITS/patchling-py/blob/main/docs/api.md).
+Each section for a path sees the preceding result. Explicit creation cannot replace a populated file with different text. A deletion hunk must match the entire original. See [what is refused](https://github.com/255BITS/patchling/blob/main/docs/executor-contract.md#accepted-formats), such as renames and binary patches. For exact SEARCH/REPLACE edits, see [basic examples](https://github.com/255BITS/patchling-py/blob/main/docs/examples/basic.md). For provider failures and refusals, see the [API reference](https://github.com/255BITS/patchling-py/blob/main/docs/api.md).
 
 The relevance filter sends each eligible file or preview to the provider. A failed check keeps that file in the selection. Filtering may cost more tokens overall. On [one Flask task](https://github.com/255BITS/patchling-py/tree/main/bench/relevance/#flask-routes-fixture), prompt version 3 kept all 3 edit targets in 19 of 224 files, using 1.031× the tokens of the full-tree prompt. Apply to the **full** original map to keep omitted paths. Read the [cache protocol](https://github.com/255BITS/patchling-py/blob/main/CACHE_PROTOCOL.md) before sharing a cache with older Python or Node clients.
+
+## Swap runtimes
+
+Use the first row if you may switch languages. It gives the same files or the
+same error code in all three. The [executor contract](https://github.com/255BITS/patchling/blob/main/docs/executor-contract.md) has the exact rules.
+
+| | JavaScript | Python | Rust |
+| --- | --- | --- | --- |
+| **Portable.** Offline, all or error | `applyAnchored(diff, files)` | `apply_anchored(diff, files)` | `apply_anchored(diff, &files)` |
+| **Preview.** Same rules, per-hunk reasons | `planAnchored(diff, files)` | `plan_anchored(diff, files)` | `plan_anchored(diff, &files)` |
+| **Strict.** Offline, differs by language | `applyDiff(files, diff)` returns `{ changed, files }` | `apply_diff(directory, diff)` **writes to disk**, returns `bool` | `apply_diff(diff, &files)` returns `Result` |
+| **Smart.** Looser local repairs | `smartapply(diff, files)` calls a **paid model** if no local match | `smartapply(diff, files)` calls a **paid model** if no local match | `smartapply(diff, &files)` never calls a model |
+
+Errors carry the shared `code` in versions after Python 0.9.9 and JavaScript 0.3.6.
 
 ## Review changes from the terminal
 

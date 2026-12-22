@@ -19,6 +19,15 @@ does not move the file. Create a new cache when switching projects. If
 multiple processes share a cache, give them the same absolute path and
 reserve the adjacent `.lock` directory for their claims.
 
+## OpenAI Decisions predicates
+
+The opt-in predicate request uses prompt version `openai-decisions-v1`,
+model `gpt-6-luna`, zero output budget and an empty reasoning effort.
+Valid records include a numeric `probability` from 0 through 1. Both runtimes
+derive the decision from that probability and the current threshold on every
+read. Invalid or missing probabilities are cache misses. Changing only the
+threshold does not require calling the provider again.
+
 ## Reasoning effort
 
 Both filters and their cache key helpers choose `none` for
@@ -81,15 +90,14 @@ Temporary files left by a killed process do not block later claims.
 ## Compatibility limits
 
 Coordination requires every writer to use the new protocol. Published npm
-`patchling 0.3.1` and Python `patchling <=0.9.4` ignore these claims and can
+`patchling <=0.3.1` and Python `patchling <=0.9.4` ignore these claims and can
 overwrite newer entries. While any older writer remains active, give upgraded
-Python a separate file, such as `.patchling-cache-python.json`, or disable disk
-caching. Stop all processes using the old file before copying it to the new path.
-Merging the JS fix does not upgrade installed npm clients.
+clients separate cache files, such as `.patchling-cache-node.json` and
+`.patchling-cache-python.json`, or disable disk caching. Stop all processes using
+the old file before copying it to a new path. Upgrading one client does not
+upgrade the others.
 
-This coordination protocol requires all concurrent writers to be upgraded.
-Older clients can still read the version-1 file, but an older writer ignores the
-claims and can still overwrite newer entries. Network/distributed filesystems,
+Older clients can still read the version-1 file. Network/distributed filesystems,
 cache-path aliases, and external deletion or modification of active claims are
 outside this local-filesystem coordination contract. A loaded instance is an
 in-memory snapshot; reopen it (or successfully flush local changes) to see other
