@@ -2,10 +2,15 @@
 
 import re
 import time
-
-import httpx
+from typing import TYPE_CHECKING
 
 from ._completion import IncompleteCompletionError, completion
+from ._lazy import lazy_names
+
+if TYPE_CHECKING:
+    import httpx
+
+__getattr__ = _lazy = lazy_names(globals(), {"httpx": "httpx"})
 
 # Seconds to allow for the provider's target, in addition to the ordinary
 # client timeout. An explicit --generation-timeout always replaces the total.
@@ -114,7 +119,7 @@ def _wait(client, data, deadline, *, queue_interval=10.0):
         delay = min(queue_interval if data["status"] == "queued" else 10.0, delay * 1.5)
         try:
             reply = client.get("responses/" + key, timeout=min(60, remaining))
-        except httpx.TransportError:
+        except _lazy("httpx").TransportError:
             continue
         if reply.status_code in (408, 429) or 500 <= reply.status_code < 600:
             retry = reply.headers.get("retry-after", "")
@@ -147,13 +152,13 @@ def generate(*, api_key, base_url, model, messages, max_tokens, reasoning_effort
         body["background_options"] = {"completion_window": completion_window}
         body["service_tier"] = "default"
     seconds = timeout if timeout is not None else 1800 + WINDOW_SECONDS[completion_window]
-    with httpx.Client(base_url=base_url + "/", headers={"Authorization": "Bearer " + api_key},
-                      follow_redirects=False) as client:
+    with _lazy("httpx").Client(base_url=base_url + "/", headers={"Authorization": "Bearer " + api_key},
+                               follow_redirects=False) as client:
         deadline = time.monotonic() + seconds
         try:
             data = _submitted(client.post("responses", json=body, timeout=min(60, seconds)))
-        except httpx.TimeoutException:
+        except _lazy("httpx").TimeoutException:
             raise
-        except httpx.RequestError:
+        except _lazy("httpx").RequestError:
             raise ValueError("Could not confirm submission to OpenAI Responses.") from None
         return _wait(client, data, deadline, queue_interval=60.0 if completion_window != "soonest" else 10.0)

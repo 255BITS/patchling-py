@@ -3,13 +3,19 @@
 from collections.abc import Callable
 from contextlib import aclosing, closing
 from types import SimpleNamespace
+from typing import TYPE_CHECKING
 import asyncio
-import httpx
 import math
 import time
 
-import openai
-import requests
+from ._lazy import lazy_names
+
+if TYPE_CHECKING:
+    import httpx
+    import openai
+    import requests
+
+__getattr__ = _lazy = lazy_names(globals(), {"httpx": "httpx", "openai": "openai", "requests": "requests"})
 
 
 class IncompleteCompletionError(RuntimeError):
@@ -169,7 +175,7 @@ def request_with_backoff(send, max_retries):
     while True:
         try:
             return send()
-        except (openai.APIStatusError, requests.HTTPError) as exc:
+        except (_lazy("openai").APIStatusError, _lazy("requests").HTTPError) as exc:
             delay = _retry_delay(exc, attempt, max_retries)
             if delay is None:
                 raise
@@ -182,7 +188,7 @@ async def arequest_with_backoff(send, max_retries):
     while True:
         try:
             return await send()
-        except (openai.APIStatusError, httpx.HTTPStatusError) as exc:
+        except (_lazy("openai").APIStatusError, _lazy("httpx").HTTPStatusError) as exc:
             delay = _retry_delay(exc, attempt, max_retries)
             if delay is None:
                 raise

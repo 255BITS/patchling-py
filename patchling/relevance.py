@@ -47,6 +47,7 @@ from typing import Awaitable, Callable, Iterable, Optional
 
 from . import _decisions
 from ._completion import IncompleteCompletionError, check_finish_reason, token_counts
+from ._lazy import bind_exports
 from .env import DEFAULT_MODEL
 from .prompts import model_user_prompt
 
@@ -1735,3 +1736,6 @@ def dump_decisions(result: FilterRelevantResult, path: os.PathLike | str) -> Non
     with open(destination, "w", encoding="utf-8") as handle:
         json.dump(result.to_dict(), handle, indent=2)
         handle.write("\n")
+
+
+bind_exports(__name__)

@@ -9,7 +9,7 @@ from http.client import HTTPException
 from pathlib import Path
 from types import SimpleNamespace
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlparse
 import subprocess
 import hashlib
@@ -33,15 +33,11 @@ import mimetypes
 import weakref
 import warnings
 
-import httpx
-from openai import APITimeoutError, AsyncOpenAI, OpenAI
-import requests
-from pathspec import GitIgnoreSpec
-from ai_agent_toolbox import Toolbox, XMLParser
 from ._diagnostics import cli_diagnostics, diagnostic_logger
 from . import _apply_options, _background, _completion
 from ._errors import PatchError
 from ._hunks import check_groups, plan_section, reason_code
+from ._lazy import bind_exports, lazy_names
 from ._completion import IncompleteCompletionError
 from .editblocks import is_parsed_edit_block, read_edit_blocks, replay_edit_blocks
 from .applydiff import (
@@ -73,6 +69,24 @@ from .repair_window import arepair_with_windows, repair_with_windows
 from .env import DEFAULT_BASE_URL, DEFAULT_MODEL, get_env
 from .relevance import DEFAULT_FILTER_MODEL, RelevanceCache, _http_status, count_tokens
 
+if TYPE_CHECKING:
+    import httpx
+    import requests
+    from ai_agent_toolbox import Toolbox, XMLParser
+    from openai import APITimeoutError, AsyncOpenAI, OpenAI
+    from pathspec import GitIgnoreSpec
+
+__getattr__ = _lazy = lazy_names(globals(), {
+    "APITimeoutError": "openai:APITimeoutError",
+    "AsyncOpenAI": "openai:AsyncOpenAI",
+    "GitIgnoreSpec": "pathspec:GitIgnoreSpec",
+    "OpenAI": "openai:OpenAI",
+    "Toolbox": "ai_agent_toolbox:Toolbox",
+    "XMLParser": "ai_agent_toolbox:XMLParser",
+    "httpx": "httpx",
+    "requests": "requests",
+})
+
 logger = logging.getLogger(__name__)
 VERBOSE = False
 _DEFAULT_APPLY_CONCURRENCY = 8
@@ -80,7 +94,7 @@ _DIFF_INSTRUCTION = 'Output a full unified git diff into a "```diff" block.'
 diff_context = contextvars.ContextVar('diffcontent', default=[])
 
 def create_diff_toolbox():
-    toolbox = Toolbox()
+    toolbox = _lazy("Toolbox")()
     diff_context.set([])
     
     def diff(content: str):
@@ -101,7 +115,7 @@ def create_diff_toolbox():
     return toolbox
 
 def create_think_toolbox():
-    toolbox = Toolbox()
+    toolbox = _lazy("Toolbox")()
     
     def think(content: str):
         log = diagnostic_logger(logger)
@@ -181,7 +195,7 @@ def load_project_files(project_dir: str | Path, cwd: str | Path, *, exclude_path
         source = base / name
         if source.is_file():
             patterns.extend(source.read_text(encoding="utf-8").splitlines())
-    rules = GitIgnoreSpec.from_lines(patterns)
+    rules = _lazy("GitIgnoreSpec").from_lines(patterns)
     if not root.is_relative_to(base):
         base = root
 
@@ -444,14 +458,14 @@ def call_llm(
         request = _anthropic_request(api_key, model, messages, max_tokens, temperature, budget_tokens, timeout)
 
         def send():
-            response = requests.post("https://api.anthropic.com/v1/messages", **request)
+            response = _lazy("requests").post("https://api.anthropic.com/v1/messages", **request)
             response.raise_for_status()
             return response
 
         response = _completion.request_with_backoff(send, max_retries)
         return _anthropic_response(response.json())
 
-    client = OpenAI(api_key=api_key, base_url=base_url, max_retries=0)
+    client = _lazy("OpenAI")(api_key=api_key, base_url=base_url, max_retries=0)
     request = _chat_request(model, messages, max_tokens, temperature, reasoning_effort, on_token, timeout, base_url=base_url)
 
     def send():
@@ -475,6 +489,7 @@ async def _async_completion(api_key, base_url, max_retries=0):
     """Open one transport for a generation or relevance-filter operation."""
     api_key = _provider_key(api_key)
     if _uses_anthropic_messages(base_url):
+        httpx = await asyncio.to_thread(_lazy, "httpx")
         async with httpx.AsyncClient(timeout=None) as client:
             async def complete(model, messages, max_tokens, temperature, budget_tokens=None,
                                reasoning_effort=None, on_token=None, timeout=None):
@@ -489,7 +504,8 @@ async def _async_completion(api_key, base_url, max_retries=0):
 
             yield complete
     else:
-        async with AsyncOpenAI(api_key=api_key, base_url=base_url, max_retries=0) as client:
+        client_class = await asyncio.to_thread(_lazy, "AsyncOpenAI")
+        async with client_class(api_key=api_key, base_url=base_url, max_retries=0) as client:
             async def complete(model, messages, max_tokens, temperature, budget_tokens=None,
                                reasoning_effort=None, on_token=None, timeout=None):
                 request = _chat_request(model, messages, max_tokens, temperature, reasoning_effort, on_token, timeout, base_url=base_url)
@@ -1296,7 +1312,9 @@ async def asmartapply(
         return result
 
     base_url = resolve_base_url(base_url)
-    async with AsyncOpenAI(
+    # The first import takes too long for the event loop.
+    client_class = await asyncio.to_thread(_lazy, "AsyncOpenAI")
+    async with client_class(
         api_key=_provider_key(resolve_api_key(api_key), repair=True), base_url=base_url, max_retries=0,
     ) as client:
         async def rewrite(item):
@@ -1632,7 +1650,7 @@ def call_llm_for_apply_with_think_tool_available(
 
 
 def _strip_apply_reasoning(full_response, preserve_whitespace):
-    parser = XMLParser("think")
+    parser = _lazy("XMLParser")("think")
     toolbox = create_think_toolbox()
     raw = full_response
     full_response, reasoning = swallow_reasoning(full_response, preserve_whitespace=preserve_whitespace)
@@ -1654,11 +1672,14 @@ def _strip_apply_reasoning(full_response, preserve_whitespace):
     if preserve_whitespace:
         # A provider can prepend several wrappers. The parsers leave the
         # whitespace between them. Remove it and just one final separator.
-        wrapper = re.compile(r"(\s*)(?:<think>.*?</think>|>\s*Reasoning.*?Reasoned.*?seconds)", re.S)
+        wrapper = re.compile(r"(\s*)(?:(<think>)|" + _REASONING.pattern + ")")
         pos = 0
         while match := wrapper.match(raw, pos):
+            end = _after(raw, match.end(), *(["</think>"] if match[2] else _REASONING_END))
+            if end < 0:
+                break
             notool_response = notool_response.removeprefix(match[1])
-            pos = match.end()
+            pos = end
         if pos:
             return re.sub(r"^(?:\r\n|[\r\n])", "", notool_response)
     elif full_response.lstrip().startswith("<think>") and notool_response.startswith("\n"):
@@ -1714,7 +1735,7 @@ def call_llm_for_apply(
     base_url = resolve_base_url(base_url)
     request = _apply_request(file_path, original_content, file_diff, model, extra_prompt, max_tokens, timeout,
                              windowed, base_url, reasoning_effort=reasoning_effort)
-    client = OpenAI(api_key=_provider_key(resolve_api_key(api_key), repair=True),
+    client = _lazy("OpenAI")(api_key=_provider_key(resolve_api_key(api_key), repair=True),
                     base_url=base_url, max_retries=0)
     start_time = time.time()
     if _meter is not None:
@@ -2496,7 +2517,8 @@ def _run_cli(args, report=None):
             print("OpenAI accepted the background request. The result is still unknown. "
                   "No proposal saved or applied. A new generation can incur another charge.")
             return 1
-        except (APITimeoutError, httpx.TimeoutException, requests.exceptions.Timeout):
+        except (_lazy("APITimeoutError"), _lazy("httpx").TimeoutException,
+                _lazy("requests").exceptions.Timeout):
             # Callers can distinguish a lost reply from a rejected request
             # without parsing diagnostics or exposing a provider exception.
             if report is not None:
@@ -2588,6 +2610,38 @@ def _run_cli(args, report=None):
 
         return exit_status
 
+_REASONING = re.compile(r">\s*Reasoning")
+_REASONING_END = ("Reasoned", "seconds")
+
+
+def _after(text, start, *closers):
+    """Where the closers end if each follows the one before it, or -1.
+
+    A lazy regular expression retries every pair of them. That can take
+    minutes on a reply that repeats itself.
+    """
+    for closer in closers:
+        found = text.find(closer, start)
+        if found < 0:
+            return -1
+        start = found + len(closer)
+    return start
+
+
+def _cut_spans(text, opener, *closers):
+    """Remove each span from an opener through its closers. Return the rest and the spans."""
+    kept, spans = [], []
+    start = 0
+    while match := opener.search(text, start):
+        end = _after(text, match.end(), *closers)
+        if end < 0:
+            break  # The closers cannot follow a later opener either.
+        kept.append(text[start:match.start()])
+        spans.append(text[match.start():end])
+        start = end
+    return "".join(kept) + text[start:], spans
+
+
 def swallow_reasoning(full_response: str, preserve_whitespace: bool = False) -> tuple[str, str]:
     """
     Extracts and swallows the chain-of-thought reasoning section from the full LLM response.
@@ -2599,20 +2653,10 @@ def swallow_reasoning(full_response: str, preserve_whitespace: bool = False) -> 
          - final_content: The response with the reasoning block removed.
          - reasoning: The extracted reasoning block, or an empty string if not found.
     """
-    pattern = re.compile(
-        r"(?P<reasoning>>\s*Reasoning.*?Reasoned.*?seconds)",
-        re.DOTALL
+    final_content, blocks = _cut_spans(full_response, _REASONING, *_REASONING_END)
+    reasoning = "\n".join(
+        "\n".join(line.lstrip('+').strip() for line in block.splitlines()).strip() for block in blocks
     )
-    reasoning_list = []
-    def replacer(match):
-        raw_reasoning = match.group("reasoning")
-        reasoning_lines = [line.lstrip('+').strip() for line in raw_reasoning.splitlines()]
-        reasoning = "\n".join(reasoning_lines).strip()
-        reasoning_list.append(reasoning)
-        return ""
-    
-    final_content = re.sub(pattern, replacer, full_response)
-    reasoning = "\n".join(reasoning_list)
     return (final_content if preserve_whitespace else final_content.strip()), reasoning
 
 def strip_think_tags(response: str) -> str:
@@ -2625,9 +2669,8 @@ def strip_think_tags(response: str) -> str:
     if not response:
         return ""
     without_reasoning, _reasoning = swallow_reasoning(response)
-    without_think = re.sub(r"<think>[\s\S]*?</think>", "", without_reasoning)
-    without_think = re.sub(r"<think>[\s\S]*$", "", without_think)
-    return without_think.strip()
+    without_think, _spans = _cut_spans(without_reasoning, re.compile("<think>"), "</think>")
+    return without_think.partition("<think>")[0].strip()
 
 
 def strip_bad_output(updated: str, original: str) -> str:
@@ -2687,6 +2730,9 @@ def strip_bad_output(updated: str, original: str) -> str:
                 inner = "".join(inner_lines[1:])
 
     return inner
+
+
+bind_exports(__name__)
 
 if __name__ == "__main__":
     sys.exit(main())

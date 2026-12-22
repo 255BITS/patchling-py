@@ -1,8 +1,15 @@
 """Typed relevance predicates for the direct OpenAI Decisions endpoint."""
 
+import asyncio
 from contextlib import asynccontextmanager, contextmanager
+from typing import TYPE_CHECKING
 
-import httpx
+from ._lazy import lazy_names
+
+if TYPE_CHECKING:
+    import httpx
+
+__getattr__ = _lazy = lazy_names(globals(), {"httpx": "httpx"})
 
 PROMPT_VERSION = "openai-decisions-v1"
 DEFAULT_THRESHOLD = 0.1
@@ -63,7 +70,7 @@ def _decode(response):
 
 @contextmanager
 def transport(key):
-    with httpx.Client() as client:
+    with _lazy("httpx").Client() as client:
         def complete(*, timeout=None, **body):
             response = client.post("https://api.openai.com/v1/decisions", json=body, **_options(key, timeout))
             return _decode(response)
@@ -72,6 +79,7 @@ def transport(key):
 
 @asynccontextmanager
 async def async_transport(key):
+    httpx = await asyncio.to_thread(_lazy, "httpx")
     async with httpx.AsyncClient() as client:
         async def complete(*, timeout=None, **body):
             response = await client.post("https://api.openai.com/v1/decisions", json=body, **_options(key, timeout))
