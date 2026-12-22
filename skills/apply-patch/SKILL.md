@@ -25,7 +25,7 @@ Read these fields:
 
 If `hunks` is not empty and every entry is `satisfied`, the patch is already applied. Stop.
 
-`satisfied` is only found when the hunk has unchanged lines above and below the edit. **If a hunk only adds lines and has context on one side only, search the file for those lines first.** If they are already there, do not apply the hunk, even if it is `matched` with method `exact`. It would add them a second time.
+`satisfied` is only found when the hunk has unchanged lines that are not blank above and below the edit. A hunk that only adds lines and has context on one side is `pending` with `ambiguous_match` if the lines are already there. **Version 0.9.9 reports it as `matched` instead and adds the lines a second time.** With that version, search the file for the lines first.
 
 Do not use `apply.changed` to judge a check. It is always empty with `--check`, and matching files appear under `apply.unchanged`.
 
@@ -44,10 +44,10 @@ No file was written. For each `pending` or `blocked` hunk, read `path`, `reason`
 | `reason` | What to do |
 | --- | --- |
 | `deletion_mismatch`, `context_mismatch` | Copy the current lines into the `-` and context rows. First check that the edit still makes sense. |
-| `ambiguous_match` | Add context lines until only one place fits. |
+| `ambiguous_match` | If the hunk only adds lines, check whether they are already in the file. If so, the edit is applied, so leave it out. Otherwise add context lines, on both sides if you can, until only one place fits. |
 | `no_anchor` | Search the file for the `+` lines. If they are there and the `-` lines are gone, the edit is already applied, so stop. Otherwise check that the file exists and that this is the right path. Then rebuild the hunk from the current file. |
 | `unverified_gap` | The file has extra lines between the old rows. Add those lines as context. |
-| `label_mismatch` | Every match is above the line named after `@@`. Correct or remove that label. |
+| `label_mismatch` | No match belongs to the line named after `@@`. First check whether the edit is already in the block below that line. If so, stop. Otherwise correct the label, or split a hunk that also changes lines outside the block. Do not just remove the label, since the hunk could then change another block. |
 | `overlapping_hunk` | Put the hunks in file order, without overlap. |
 | `newline_mismatch` | Correct the `\ No newline at end of file` marker. |
 | `search_mismatch` | Copy the SEARCH text exactly from the current file. |
@@ -72,7 +72,7 @@ If the `patchling` MCP server is connected, call `apply_patch` with `local_only`
 
 It writes to the listed files at once. To preview, send `"files": {"note.txt": "<current text>"}` in place of `paths`. That returns the updated text and writes nothing.
 
-The result does not say whether a match was `adapted`. Search for one-sided insertions first, as in step 1, and review `git diff` after each call. On a mismatch nothing changes, and `error` has `code`, `path`, `reason` and `source_line`. If the tool has no `local_only` input, use the commands above.
+`methods` names the match for each file. For `adapted`, some context differed, so compare the edit with the file. An older server has no `methods`. **The server does not notice a repeated insertion with context on one side only.** Search the file for the added lines first. Review `git diff` after each call. On a mismatch nothing changes, and `error` has `code`, `path`, `reason` and `source_line`. If the tool has no `local_only` input, use the commands above.
 
 ## Paid paths need permission
 

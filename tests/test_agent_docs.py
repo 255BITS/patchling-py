@@ -137,13 +137,22 @@ def test_skill_describes_the_rarer_reasons(run, source, hunk, expected):
     assert f"| `{expected[1]}` |" in SKILL.read_text(encoding="utf-8")
 
 
-def test_one_sided_insertion_warning_is_still_needed(run):
-    # If this starts to report `satisfied`, remove the warning from the skill, guide and contract.
+def test_one_sided_insertion_is_never_applied_twice(run):
     patch = "--- a/f.txt\n+++ b/f.txt\n@@ -1 +1,2 @@\n import os\n+import sys\n"
     check, write = apply_commands(SKILL)
-    status, receipt, _ = run(check, patch, "import os\nimport sys\n")
-    assert (status, receipt["hunks"][0]["status"], receipt["hunks"][0]["method"]) == (0, "matched", "exact")
-    assert run(write, patch)[2] == "import os\nimport sys\nimport sys\n"
+    assert run(write, patch, "import os\n")[::2] == (0, "import os\nimport sys\n")
+    for command in (check, write):
+        status, receipt, text = run(command, patch)
+        assert (status, receipt["ok"], text) == (1, False, "import os\nimport sys\n")
+        assert (receipt["hunks"][0]["status"], receipt["hunks"][0]["reason"]) == ("pending", "ambiguous_match")
+
+
+def test_mcp_can_still_repeat_a_one_sided_insertion():
+    # If this changes, remove the warning from the skill, the guide and the MCP README.
+    patches = pytest.importorskip("patchling_mcp.patches")
+    diff = "--- a/f.txt\n+++ b/f.txt\n@@ -1 +1,2 @@\n import os\n+import sys\n"
+    changes, _ = patches.plan(diff, {"f.txt": "import os\nimport sys\n"}, local_only=True)
+    assert changes == {"f.txt": "import os\nimport sys\nimport sys\n"}
 
 
 def test_skill_frontmatter():
@@ -167,7 +176,7 @@ def test_documented_mcp_call(page, tmp_path):
     try:
         mcp = server.create_server(root)
         _, result = asyncio.run(mcp.call_tool("apply_patch", call))
-        assert (result, note.read_bytes()) == ({"changed": ["note.txt"]}, b"new\n")
+        assert (result, note.read_bytes()) == ({"changed": ["note.txt"], "methods": {"note.txt": "exact"}}, b"new\n")
         note.write_bytes(b"other\n")
         _, result = asyncio.run(mcp.call_tool("apply_patch", call))
         assert result["changed"] == [] and note.read_bytes() == b"other\n"

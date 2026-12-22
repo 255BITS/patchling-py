@@ -38,10 +38,12 @@ def test_disk_and_memory_are_distinct(work):
     note.chmod(0o750)
     assert call("apply_patch", diff=DIFF, files={"note.txt": "old\n"}) == {
         "changed": ["note.txt"],
+        "methods": {"note.txt": "exact"},
         "files": {"note.txt": "new\n"},
     }
     assert note.read_text() == "old\n"
-    assert call("apply_patch", diff=DIFF, paths=["note.txt"]) == {"changed": ["note.txt"]}
+    assert call("apply_patch", diff=DIFF, paths=["note.txt"]) == {
+        "changed": ["note.txt"], "methods": {"note.txt": "exact"}}
     assert note.read_bytes() == b"new\n"
     assert note.stat().st_mode & 0o777 == 0o750
 
@@ -402,7 +404,20 @@ def test_repeated_patch_changes_nothing(work):
     _, call = work
     diff = DIFF.replace("@@ -1 +1 @@\n-old\n+new\n", "@@ -1,3 +1,3 @@\n a\n-old\n+new\n c\n")
     files = {"note.txt": "a\nnew\nc\n"}
-    assert call("apply_patch", diff=diff, files=files, local_only=True) == {"changed": [], "files": files}
+    assert call("apply_patch", diff=diff, files=files, local_only=True) == {
+        "changed": [], "methods": {"note.txt": "satisfied"}, "files": files}
+
+
+@pytest.mark.parametrize("hunk, text, method, expected", [
+    ("@@ -9,3 +9,3 @@\n a\n-old\n+new\n c\n", "a\nold\nc\n", "exact", "a\nnew\nc\n"),
+    ("@@ -1,3 +1,3 @@\n x\n-old\n+new\n y\n", "a\nold\nc\n", "adapted", "a\nnew\nc\n"),
+    ("@@ -1,3 +1,3 @@\n a\n-old\n+new\n c\n@@ -4 +4 @@\n-d\n+D\n", "a\nnew\nc\nd\n", "anchored", "a\nnew\nc\nD\n"),
+])
+def test_result_names_the_match_method(work, hunk, text, method, expected):
+    _, call = work
+    diff = DIFF[:DIFF.index("@@")] + hunk
+    assert call("apply_patch", diff=diff, files={"note.txt": text}, local_only=True) == {
+        "changed": ["note.txt"], "methods": {"note.txt": method}, "files": {"note.txt": expected}}
 
 
 @pytest.mark.parametrize("text, diff, expected", [

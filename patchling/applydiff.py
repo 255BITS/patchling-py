@@ -43,6 +43,7 @@ _CREATE_HEADER = re.compile(r"-{2,3}[ \t\v\f]+/dev/null(?:\t.*|[ \r\v\f]*)|new f
 _SPECIAL_MODE = re.compile(r"(?:(?:old|new|new file|deleted file) mode|index [^ ]+) 1[26]0000[ \t]*")
 # Models often invent the hashes. Only _GIT_INDEX makes a section literal.
 _GIT_METADATA = re.compile(r"(?:old|new|new file|deleted file) mode [0-7]+|(?:(?:dis)?similarity )?index .*")
+_METADATA_NAME = re.compile(r"(?:(?:old|new|new file|deleted file) mode|(?:(?:dis)?similarity )?index) ")
 _MODE_OPERATION = re.compile(r"(new|deleted) file mode [0-7]+\Z")
 _UNSUPPORTED = ("rename from ", "rename to ", "copy from ", "copy to ", "GIT binary patch", "Binary files ")
 _TIMESTAMP = re.compile(r"\t([0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.0+)? ([+-][0-9]{4})[ \t]*$")
@@ -314,9 +315,10 @@ def _is_signature(lines, i):
             and _VERSION.match(lines[i + 1]) is not None)
 
 
-def _check_hunkless(patch, operation):
+def _check_hunkless(patch, operation, anchored=False):
     """Refuse changed rows that no @@ line places. They would be silently lost."""
-    if operation == "delete":
+    git = anchored and patch.startswith("diff --git ")
+    if operation == "delete" and not git:
         return  # The deletion check wants to account for the whole file.
     lines = _content_lines(patch, _literal_cr(patch))
     hunk = next((i for i, line in enumerate(lines) if re.match(r"[ \t]*@@", line)), None)
@@ -326,6 +328,14 @@ def _check_hunkless(patch, operation):
         del lines[pair:pair + 2]
     rows = [line for line in lines if not re.match(r"diff --git |a/.* b/", line) and not _GIT_METADATA.fullmatch(line)]
     end = next((i for i in range(len(rows)) if _is_signature(rows, i)), len(rows))
+    # Without a hunk Git writes only metadata. Any other line can be a lost edit.
+    # The parser adds the missing header of a deletion by mode alone.
+    if git and hunk is None and any(
+            row.strip(BLANK) and not _METADATA_NAME.match(row)
+            and (pair is not None or not _DELETE_HEADER.fullmatch(row)) for row in rows[:end]):
+        raise PatchError("Unknown lines in a Git section without hunks")
+    if operation == "delete":
+        return
     # Above a hunk, a misspelled header such as "++++ b/x" is no lost row.
     lost = r"[-+\\]" if hunk is None else r"\+(?!\+)|-(?!-)|\\"
     if any(row.strip(BLANK) if operation == "create" and hunk is None else re.match(lost, row) for row in rows[:end]):
@@ -348,9 +358,10 @@ def _deletion_matches(original, patch, exact_positions, anchored):
     lines = _content_lines(patch, literal)
     start = next((i for i, line in enumerate(lines) if line.startswith("@@")), None)
     if start is None:
-        # Metadata-only Git deletes describe an empty file. Standalone
+        # Git deletes without hunks describe an empty file. Standalone
         # /dev/null headers (including Delete File directives) are explicit.
-        if any(line.startswith("deleted file mode ") for line in lines):
+        if (patch.startswith("diff --git ")
+                or any(re.fullmatch("deleted file mode [0-7]+", line) for line in lines)):
             return original == ""
         header = next((i for i, line in enumerate(lines)
                        if _DELETE_HEADER.fullmatch(line.removesuffix("\r"))), None)
@@ -965,7 +976,7 @@ def _parse_sections(diff_text, framing, anchored, files):
     # The closing fence of a sample in another language is not mere trailing
     # text. Keep it in the section, so that a strict caller refuses the sample.
     opening = next((line for line in lines if line.startswith(("```", "diff --git ", "--- "))), "")
-    sample = opening[:3] == "```" and opening[3:].strip(BLANK) not in ("", "diff", "patch")
+    sample = not anchored and opening[:3] == "```" and opening[3:].strip(BLANK) not in ("", "diff", "patch")
 
     @cache
     def source_rows(name):
@@ -1040,7 +1051,7 @@ def _parse_sections(diff_text, framing, anchored, files):
                     raise PatchError("Indented hunk header", path=path)
                 if line.startswith(_UNSUPPORTED):
                     raise PatchError("File rename, copy and binary patches are unsupported", path=path)
-                indexed = indexed or _GIT_INDEX.fullmatch(line) is not None
+                indexed = indexed or _GIT_INDEX.fullmatch(line.removesuffix("\r")) is not None
                 named = _MODE_OPERATION.match(line)
                 if anchored and named and operation and named[1] != operation:
                     raise PatchError("Conflicting Git modes", path=path)
@@ -1528,11 +1539,33 @@ def _join_output(rows, unterminated, literal_cr):
     return "".join(rows)
 
 
-def narrow_sites(index, sites, label, at_end):
+def changed_rows(ops, start, end, finished=False):
+    """The changed part of a span, without the context rows around it.
+
+    In a span of the finished edit, the last added rows count as the point they
+    were added at.
+    """
+    kinds = [op[0] for op in ops]
+    first, last = 0, len(kinds)
+    while first < last and kinds[first] == "context":
+        first += 1
+    while last > first and kinds[last - 1] == "context":
+        last -= 1
+    stop = end - (len(kinds) - last)
+    while finished and last > first and kinds[last - 1] != "context":
+        last -= 1
+        stop -= kinds[last] == "add"
+    return start + first, stop
+
+
+def narrow_sites(index, sites, label, at_end, changed=lambda site: site[:2]):
     """Keep the (start, end) spans which the author's own evidence selects, or all of them.
 
     A label found on exactly one line of the file rules out every span above it.
-    It selects the only span in the more deeply indented block below it.
+    It keeps the spans whose `changed` part is in the more deeply indented block
+    below it, or those which hold the label line itself. A lone span below that
+    block is refused. Several stay, so that the hunk is ambiguous. Without such a
+    block every span below the label remains.
     """
     lines = index.lines
     last = [site for site in sites if at_end and site[1] == len(lines)]
@@ -1542,16 +1575,24 @@ def narrow_sites(index, sites, label, at_end):
     if row is None:
         return sites
     below = [site for site in sites if site[1] > row]
-    if len(below) < 2:
+    if not below:
         return below
 
     def indent(line):
         return len(line) - len(line.lstrip(BLANK))
 
-    end = next((i for i in range(row + 1, len(lines))
-                if lines[i].strip(BLANK) and indent(lines[i]) <= indent(lines[row])), len(lines))
-    inside = [site for site in below if site[0] > row and site[1] <= end]
-    return inside if len(inside) == 1 else below
+    end, block = len(lines), False
+    for i in range(row + 1, len(lines)):
+        if lines[i].strip(BLANK):
+            if indent(lines[i]) <= indent(lines[row]):
+                end = i
+                break
+            block = True
+    if not block:
+        return below
+    inside = [site for site in below
+              if site[0] <= row or changed(site)[0] > row and changed(site)[1] <= end]
+    return inside or (below if len(below) > 1 else [])
 
 
 def _find_block(index, hunk, cursor):
@@ -1579,7 +1620,8 @@ def _find_block(index, hunk, cursor):
     if not starts:
         return None
     if hunk.label is not None:
-        sites = narrow_sites(index, [(i, i + len(block)) for i in starts], hunk.label, hunk.at_end)
+        sites = narrow_sites(index, [(i, i + len(block)) for i in starts], hunk.label, hunk.at_end,
+                             lambda site: changed_rows(hunk.ops, *site))
         return sites[0][0] if len(sites) == 1 else None
     return starts[0]
 
@@ -1913,7 +1955,8 @@ def _replay_hunks(original_content, parsed, literal_cr, *, exact_positions, edge
                 pos = _anchored_context_position(index, ops, cursor)
             if pos is not None and hunk.label:
                 old = sum(kind != "add" for kind, _, _ in ops)
-                pos = pos if narrow_sites(index, [(pos, pos + old)], hunk.label, hunk.at_end) else None
+                span = changed_rows(ops, pos, pos + old)
+                pos = pos if narrow_sites(index, [(pos, pos + old)], hunk.label, hunk.at_end, lambda _: span) else None
         else:
             pos = _find_block(index, hunk, cursor)
         if pos is None:
@@ -1982,7 +2025,7 @@ def _align_rename_hunk(raw, ops, cursor, delta, hint):
     """Find the best starts at this indent, requiring every deletion to fit.
 
     A line number, if any, breaks ties. Return the score and a list of
-    (start, end, replacement).
+    (start, end, replacement, changed rows).
 
     Work backwards. scores[i] is the most context the remaining operations
     can keep starting at file line i, or -1 if a deletion cannot match.
@@ -2028,8 +2071,11 @@ def _align_rename_hunk(raw, ops, cursor, delta, hint):
     sites = []
     for start in best:
         end = start
+        changed = []
         replacement = []
         for index, (kind, text) in enumerate(shifted):
+            if kind != "context":
+                changed.append(end)
             if kind == "add":
                 replacement.append((kind, text, max(start, end - 1)))
             elif kind == "del":
@@ -2037,7 +2083,9 @@ def _align_rename_hunk(raw, ops, cursor, delta, hint):
             elif end in keep[index]:
                 replacement.append((kind, text, end))
                 end += 1
-        sites.append((start, end, replacement))
+            if kind == "del":
+                changed.append(end)
+        sites.append((start, end, replacement, (changed[0], changed[-1])))
     return matched, sites
 
 
@@ -2069,10 +2117,10 @@ def _locate_rename_hunk(index, indents, ops, cursor, hunk):
         if delta == 0:
             break  # A literal alignment outranks any shifted alignment.
     if hint is None:
-        best = narrow_sites(index, best, hunk.label, hunk.at_end)
+        best = narrow_sites(index, best, hunk.label, hunk.at_end, lambda site: site[3])
     if len(best) != 1 or (not has_del and best_rank[0] == 0):
         return None
-    return best[0]
+    return best[0][:3]
 
 
 def apply_adapted_identifiers(original_content: str | None, patch: str) -> str | None:

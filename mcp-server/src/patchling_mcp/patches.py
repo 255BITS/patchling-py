@@ -213,12 +213,14 @@ def anchored(patch, text):
 
 
 def apply_one(patch, original, local_only=False):
+    """Return the new text, or None for a deletion, and how the patch matched."""
     if patch.create != (original is None):
         raise ValueError(f"File existence does not match patch header: {patch.path!r}")
     if original is not None and "\x00" in original:
         raise ValueError("Binary files are unsupported")
     crlf = original and "\r" not in patch.body and "\r\n" in original and "\n" not in original.replace("\r\n", "")
     text = original.replace("\r\n", "\n") if crlf else original
+    method = "exact"
     ok, updated = standard(patch, text)
     if not ok:
         if text is not None and "\r" in text:
@@ -227,12 +229,15 @@ def apply_one(patch, original, local_only=False):
             raise ValueError(f"Creation or deletion hunk does not match: {patch.path!r}")
         updated = apply_patch_to_content(text, patch.body)
         if updated is None:
+            method = "adapted"
             updated = apply_changes_only(text, patch.body)
         if updated is None:
             updated, mismatch = anchored(patch, text)
+            method = "satisfied" if updated == text else "anchored"
         if updated is None:
             if local_only:
                 raise mismatch
+            method = "model"
             try:
                 options = model_options()
             except ValueError as exc:
@@ -261,14 +266,15 @@ def apply_one(patch, original, local_only=False):
                 raise SmartApplyError(f"Model output did not preserve the diff for {patch.path!r}")
     if crlf and updated is not None:
         updated = updated.replace("\n", "\r\n")
-    return updated
+    return updated, method
 
 
 def plan(diff, files, local_only=False):
     patches = parse(diff, files)
     changes = {}
+    methods = {}
     for path, patch in patches.items():
-        updated = apply_one(patch, files[path], local_only)
+        updated, methods[path] = apply_one(patch, files[path], local_only)
         if updated != files[path]:
             changes[path] = updated
-    return changes
+    return changes, methods

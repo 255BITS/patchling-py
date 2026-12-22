@@ -85,7 +85,9 @@ If you see `Patch matches locally. No files written.`, the patch matches the cur
 patchling-apply --local-only diff.patch --project-dir ./checkout
 ```
 
-Look for `Patch applied locally.` before testing the result. If either command reports `Local check failed.`, compare the named file with the patch. A previous run may already have applied the edit. Check for that change before retrying.
+Look for `Patch applied locally.` before testing the result. If either command reports `Local check failed.`, compare the named file with the patch. If `--check` also says `The patch is already applied.`, every edit is in place and there is nothing to do. It exits `1`, because `--local-only` would refuse the patch too. With `--smart-match --anchored-context` both commands succeed and `--check` prints `Patch is already applied. No changes needed.`
+
+**Do not run an insertion twice.** If a hunk only adds lines and has context on one side, the commands above add the lines again, and `--check` reports a match. Add `--smart-match --anchored-context` to refuse it.
 
 | Option | Behavior |
 | --- | --- |

@@ -4,7 +4,7 @@ These examples run locally without a provider key.
 
 ## Search and replace
 
-Put a relative path on a line by itself. Wrap paths containing spaces in backticks. Each block updates the result of the preceding block on that path.
+Put a relative path on a line by itself. Wrap paths containing spaces in backticks. `app/[id]/page.tsx` needs none. Each block updates the result of the preceding block on that path.
 
 ```python
 from patchling import smartapply

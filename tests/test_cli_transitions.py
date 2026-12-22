@@ -601,3 +601,31 @@ def test_chat_budget_reserves_uncertain_answers_then_uses_input_order(monkeypatc
     assert cli(monkeypatch, "edit", *files, "--call", "--filter-relevant", "--filter-concurrency", "1",
                "--filter-budget-bytes", str(len(target.encode("utf-8")))) == 0
     assert generate.call_args.args[2] == target
+
+
+@pytest.mark.parametrize("flags, code, message", [
+    ([], 1, "does not match the current file. The patch is already applied. No files written."),
+    (["--smart-match"], 1, "no local smart match. The patch is already applied. No files written."),
+    (["--smart-match", "--anchored-context"], 0, "Patch is already applied. No changes needed."),
+    (["--smart-match", "--anchored-context", "--diagnostics"], 0, "Patch is already applied. No changes needed."),
+])
+def test_check_says_that_a_patch_is_already_applied(monkeypatch, capsys, flags, code, message):
+    diff = "--- a/note.txt\n+++ b/note.txt\n@@ -1,3 +1,3 @@\n a\n-old\n+new\n c\n"
+    Path("note.txt").write_text("a\nnew\nc\nd\n")
+    assert cli(monkeypatch, "--check", *flags, "--diff", diff, apply=True) == code
+    printed = "".join(capsys.readouterr())
+    assert message in printed
+    # One hunk is still missing.
+    cli(monkeypatch, "--check", *flags, "--diff", diff + "@@ -4 +4 @@\n-d\n+D\n", apply=True)
+    assert "already applied" not in "".join(capsys.readouterr())
+    assert Path("note.txt").read_text() == "a\nnew\nc\nd\n"
+    core.smart_apply_patch.assert_not_called()
+
+
+@pytest.mark.parametrize("flags", [["--check"], ["--local-only"], ["--check", "--diagnostics"]])
+def test_a_repeated_insertion_names_the_cause(monkeypatch, capsys, flags):
+    Path("note.txt").write_text("a\nnew\n")
+    diff = "--- a/note.txt\n+++ b/note.txt\n@@ -1 +1,2 @@\n a\n+new\n"
+    assert cli(monkeypatch, *flags, "--smart-match", "--anchored-context", "--diff", diff, apply=True) == 1
+    assert "Several places fit a hunk, or its added lines are already there." in "".join(capsys.readouterr())
+    assert Path("note.txt").read_text() == "a\nnew\n"

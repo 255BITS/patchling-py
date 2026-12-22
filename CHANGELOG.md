@@ -3,12 +3,20 @@
 ## Unreleased
 
 - Local refusals carry a stable `code` and `path`. `apply_anchored` and `plan_anchored` raise the exported `PatchError`. `SmartApplyError` and detailed file results report the same code. The JavaScript and Rust packages share these codes and a common test fixture.
-- Unnumbered hunks no longer pick the first of several copies. A `*** End of File` line or a `@@` label can select one. A label must single out one copy, in the indented block below it or anywhere below it. Otherwise the edit is ambiguous. A label that contradicts the only match is refused.
+- Unnumbered hunks no longer pick the first of several copies. A `*** End of File` line or a `@@` label can select one. A label must single out one copy in the indented block below it. Only the changed lines have to be in that block, not the context around them. If no indented block follows, as in an INI file, it must single out one copy anywhere below it. Otherwise the edit is refused. Applying the same labelled patch twice therefore no longer edits the next class.
 - Every applier refuses a new file whose hunk has text but no `+` rows. `smartapply` used to create an empty file.
 - Mail signatures, `diff -ru` separators and commit text around a patch are no longer read as edits. A patch that touches a file with a Markdown diff fence is applied in full. GNU epoch timestamps mark created and deleted files.
 - Symbolic link and submodule patches are refused. So are paths into a `.git` directory, including through a directory link, and unsafe new paths in `smartapply`.
 - `smartapply(..., anchored_context=True)` refuses a reply without a readable edit instead of returning the files unchanged. All appliers refuse an edit left outside the diff fences, a raw patch mixed with SEARCH/REPLACE blocks and a hunk cut off before its changes.
 - Invented index hashes, `new file mode` above ordinary `--- a/x` headers and notes above the first hunk no longer stop an otherwise valid patch.
+- Paths such as `app/[id]/page.tsx` work above code fences and SEARCH blocks without backticks. If the line above an unused fence looks like a path that cannot be read, such as `app/my page.tsx`, a reply with other edits is refused. That file used to be skipped without an error. A whole file next to a patch is refused too.
+- Anchored matching refuses an insertion with context on one side, or with blank lines at its ends, if the lines are already there. It used to add them again. The same goes for a replacement that keeps its old lines. With `--anchored-context`, `patchling-apply` names this cause.
+- Anchored matching accepts a Git diff that adds text to an existing empty file.
+- A code fence without a path below a whole-file or SEARCH/REPLACE block is refused by every function. A Markdown file used to be cut off at the end of its first inner fence.
+- A deletion without hunks below a `diff --git` line removes only an empty file.
+- When several files are refused, `smartapply` always reports the first one in the patch.
+- Anchored matching refuses a `diff --git` section that holds neither a hunk nor Git metadata, only other text.
+- `patchling-apply --check` says when a patch is already applied. The MCP server's `apply_patch` and `generate_and_apply` report in `methods` how each file matched, so that an adapted match is visible.
 - `apply_diff` and `save_files` check that every target is writable first and restore completed files if a later write fails. An error names any file that could not be restored. `patchling-apply` no longer truncates a file when a write fails.
 - The MCP server's `apply_patch` accepts `local_only` and explains a mismatch before asking for a key. It no longer lets Git drop an unnumbered hunk or move an insertion past the end of a file.
 - `import patchling` and the offline functions no longer load the provider clients. Import takes about a tenth of the CPU time. The clients load on the first model request.

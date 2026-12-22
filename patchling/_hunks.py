@@ -32,7 +32,9 @@ from .applydiff import (
     _literal_cr,
     _parse_groups,
     _parse_hunks_detailed,
+    _ProjectFiles,
     _replay_hunks,
+    changed_rows,
     check_arguments,
     check_contents,
     check_header_target,
@@ -179,6 +181,13 @@ class Decision:
         # Keep references separate from the safe record. Redact the complete
         # row before cropping so neither edge can reveal a partial credential.
         self.mismatch_rows = {"expected_excerpt": expected, "actual_excerpt": actual}
+
+
+def _unanchored(d, empty):
+    """Without old rows only an empty file or its end can locate an insertion."""
+    ranges = d.record["ranges"]
+    return (not _side(d.ops, "add") and not (d.label is not None and d.at_end)
+            and not (empty and (d.label is not None or ranges and not ranges[0][0])))
 
 
 def _read(patch, path, section):
@@ -346,12 +355,41 @@ class _Source(_Labels):
 
     def narrow(self, d, hits, post, new_count, cursor):
         """Without a line number, only sites after the cursor compete. A label can choose one."""
-        ends = [i + len(_side(ops, "add")) for i, ops in hits] + [i + new_count for i, _ in post]
-        sites = [(i, end) for (i, _), end in zip(hits + post, ends, strict=True)]
+        spans = [(i, i + len(_side(ops, "add")), ops, False) for i, ops in hits]
+        spans += [(i, i + new_count, d.ops, True) for i, _ in post]
+        sites = [(i, end, *changed_rows(ops, i, end, finished)) for i, end, ops, finished in spans]
         ahead = [site for site in sites if site[0] >= cursor] or sites
-        kept = set(narrow_sites(self, ahead, d.label, d.at_end))
+        kept = set(narrow_sites(self, ahead, d.label, d.at_end, lambda site: site[2:]))
         return ([hit for hit, site in zip(hits, sites) if site in kept][:2],
                 [hit for hit, site in zip(post, sites[len(hits):]) if site in kept][:2])
+
+    def repeated(self, ops, start):
+        """The whole result of a hunk can already be there and still hold its old rows.
+
+        So can added rows without context above or below them. Then the match
+        does not tell whether the file wants the added rows once more.
+        """
+        old = [i for i, op in enumerate(ops) if op[0] != "add"]
+        end = start + len(old)
+        new = [text for kind, text, _ in ops if kind != "del"]
+        if any(kind == "add" and text.strip(BLANK) for kind, text, _ in ops):
+            offset, seeds = rarest_row(self.positions, new)
+            for seed in seeds[bisect_left(seeds, max(0, start - len(new) + 1) + offset):]:
+                at = seed - offset
+                if at >= end:
+                    break
+                # Inside the old rows it says nothing about the file.
+                if (at < start or at + len(new) > end) and self.lines[at:at + len(new)] == new:
+                    return [[at + 1, len(new)]]
+        if any(op[0] == "del" for op in ops):
+            return []
+        above, below = ([text for _, text, _ in rows] for rows in (ops[:old[0]], ops[old[-1] + 1:]))
+        first = start - len(above)
+        if first < 0 or self.lines[first:start] != above:
+            first = start
+        if self.lines[end:end + len(below)] == below:
+            end += len(below)
+        return [[first + 1, end - first]] if end - first > len(old) else []
 
     def has_gap(self, old):
         """Refuse a loose subsequence before a changed-lines-only fallback.
@@ -397,7 +435,7 @@ class _Source(_Labels):
         old, new = _side(d.ops, "add"), _side(d.ops, "del")
         bare = d.label is not None
         if not old:
-            if bare and (d.at_end or not self.lines):
+            if not _unanchored(d, not self.lines):
                 d.accept("exact", len(self.lines), d.ops)
                 d.record["candidates"] = [d.record["source"]]
             else:
@@ -421,7 +459,9 @@ class _Source(_Labels):
                 return
         d.record["candidates"] = [[i + 1, len(_side(ops, "add"))] for i, ops in hits]
         d.record["candidates"].extend([i + 1, len(new)] for i, _ in post)
-        if len(hits) + len(post) > 1:
+        if len(hits) == 1 and not post:
+            d.record["candidates"].extend(self.repeated(d.ops, hits[0][0]))
+        if len(d.record["candidates"]) > 1:
             d.refuse("ambiguous_match")
         elif post:
             d.accept("postimage", post[0][0], d.ops)
@@ -498,7 +538,7 @@ def check_sections(groups, *, updates=False):
             operation = _file_operation(patch)
             if not _has_hunk(patch):
                 try:
-                    _check_hunkless(patch, operation)
+                    _check_hunkless(patch, operation, anchored=True)
                 except PatchError as exc:
                     raise PatchError(str(exc), exc.code, path) from None
                 continue
@@ -637,8 +677,7 @@ def _plan_file(preview, path, sections):
         if original is None:
             raise PatchError("Missing file", "missing_file")
         section = plan_section(original, patch, path, i, blocked=blocked)
-        if any(not _side(d.ops, "add") and (d.label is None or section.original and not d.at_end)
-               for d in section.decisions):
+        if any(_unanchored(d, not section.original) for d in section.decisions):
             raise PatchError("An insertion needs context")
         ended = False
         for d in section.decisions:
@@ -650,6 +689,28 @@ def _plan_file(preview, path, sections):
             result[path] = section.replay()
             blocked = not section.complete
     return blocked
+
+
+def _project_plan(project_dir, diff_text):
+    """The files a patch names and their plan, or an empty plan for a refused patch."""
+    try:
+        project = _ProjectFiles(project_dir)
+        files = {path: project.get(path) for path, _ in _parse_groups(diff_text, True, project)}
+        files = {path: text for path, text in files.items() if text is not None}
+        return files, _plan(diff_text, files)
+    except ValueError:
+        return {}, AnchoredPlan({}, {}, [])
+
+
+def already_applied(project_dir, diff_text):
+    """Whether every hunk's result is already in the project, so that nothing is left to change."""
+    files, plan = _project_plan(project_dir, diff_text)
+    return plan.files == files and bool(plan.hunks) and all(d["status"] == "satisfied" for d in plan.hunks)
+
+
+def is_ambiguous(project_dir, diff_text):
+    """Whether a hunk fits several places, or its result may already be there."""
+    return any(d["reason"] == "ambiguous_match" for d in _project_plan(project_dir, diff_text)[1].hunks)
 
 
 def apply_anchored(diff_text: str, files: Mapping[str, str]) -> dict[str, str]:

@@ -51,8 +51,8 @@ codex mcp add patchling -- uvx --from /abs/patchling-py/mcp-server patchling-mcp
 
 | Tool | Input | Result |
 | --- | --- | --- |
-| `apply_patch` | `diff`, exactly one of `paths` or `files`, and optional `local_only` | With `paths`, edit the selected workspace files and return `changed`. With a `files` map, return `changed` and the updated map in memory. With `local_only: true`, never use a model. |
-| `generate_and_apply` | `goal`, `paths` | Send selected text to the model, validate its diff against the same paths, apply it, and return `diff` and `changed`. |
+| `apply_patch` | `diff`, exactly one of `paths` or `files`, and optional `local_only` | With `paths`, edit the selected workspace files and return `changed` and `methods`. With a `files` map, also return the updated map in memory. With `local_only: true`, never use a model. |
+| `generate_and_apply` | `goal`, `paths` | Send selected text to the model, validate its diff against the same paths, apply it, and return `diff`, `changed` and `methods`. |
 | `filter_relevant` | `goal`, `paths` | Ask the relevance model about the selected files and return matching `paths` in input order. |
 
 Try this `apply_patch` call in MCP Inspector. It runs in memory and needs no model key:
@@ -64,7 +64,7 @@ Try this `apply_patch` call in MCP Inspector. It runs in memory and needs no mod
 }
 ```
 
-The result includes `"changed": ["note.txt"]` and the in-memory text `"new\n"`. The workspace stays untouched.
+The result includes `"changed": ["note.txt"]`, `"methods": {"note.txt": "exact"}` and the in-memory text `"new\n"`. The workspace stays untouched.
 
 For a workspace edit, put `old` followed by a newline in `note.txt` under the chosen root. Replace the entire `"files"` entry with `"paths": ["note.txt"]`. **This writes to the workspace.** The server reads the current text on each call. After a successful edit, read the new version before sending another patch.
 
@@ -82,7 +82,19 @@ Pass `"local_only": true` to `apply_patch` to stop before any model request. The
 
 The server accepts unified text diffs with paired file headers, including creations and deletions. It refuses path escapes, symlinks, hard-linked files, Git metadata directories, renames, and mode-only changes. Each call accepts up to 128 paths and 16 MiB of selected UTF-8 text. Before writing, the server checks for intervening edits and stages replacements. Replacements are atomic per file. Use a workspace controlled by the operator.
 
-The result does not say whether Patchling tolerated different context to make a hunk fit. Review the changed files after each call. A `files` call returns the updated text without writing, so it can serve as a preview.
+`methods` tells how each file in the patch matched:
+
+| Method | Meaning |
+| --- | --- |
+| `exact` | All context and removed lines matched, possibly at another line number. The file may hold the same lines elsewhere too |
+| `adapted` | Only the changed lines matched, for example around a comment the patch lacks. Compare the edit with the file |
+| `anchored` | Some hunks were already applied |
+| `satisfied` | The whole patch is already applied |
+| `model` | A model rewrote the file |
+
+**A repeated insertion is not always noticed.** If the patch has context on one side only, or a blank line as its first or last row, the server adds the lines again. Search the file for them first.
+
+Review the changed files after each call. A `files` call returns the updated text without writing, so it can serve as a preview.
 
 ## Recover from a failed request
 
@@ -118,7 +130,7 @@ async def main():
 asyncio.run(main())
 ```
 
-It prints `{'changed': ['note.txt'], 'files': {'note.txt': 'new\n'}}`.
+It prints `{'changed': ['note.txt'], 'methods': {'note.txt': 'exact'}, 'files': {'note.txt': 'new\n'}}`.
 
 To list the tools with MCP Inspector, which `npx` may download:
 

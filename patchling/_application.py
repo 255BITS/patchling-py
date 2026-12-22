@@ -5,7 +5,7 @@ from functools import partial
 from pathlib import Path
 
 from . import _recovery, core
-from ._hunks import digest, match_edit_block, plan_section
+from ._hunks import already_applied, digest, is_ambiguous, match_edit_block, plan_section
 from ._journal import Journal, Refusal
 from ._validation import validate
 from .applydiff import (
@@ -45,6 +45,18 @@ def generation_checkpoint(args, root, report):
                 report["recovery"] = journal.usage()
                 if journal.data["rounds"]:
                     report["proposal_sha256"] = journal.data["rounds"][0]["proposal_sha256"]
+
+
+NO_CHANGES = "Patch is already applied. No changes needed."
+
+
+def check_failure(root, diff, args, exc):
+    hint = ""
+    if args.check and already_applied(root, diff):
+        hint = " The patch is already applied."
+    elif args.anchored_context and is_ambiguous(root, diff):
+        hint = " Several places fit a hunk, or its added lines are already there."
+    return f"Local check failed. {exc}{hint} No files written."
 
 
 def _offline(root, diff, args, trace):
@@ -99,10 +111,12 @@ def _offline(root, diff, args, trace):
         changed = _apply_local(root, diff, check=args.check, matcher=match, collect_misses=True,
                                anchored=args.anchored_context)
     except (ValueError, core.SmartApplyError) as exc:
-        print(f"Local check failed. {exc} No files written.")
+        print(check_failure(root, diff, args, exc))
         return core.SmartApplyResult(failures=failures, error="local_mismatch" if isinstance(exc, LocalMatchError)
                                      else "preflight_failed")
-    print("Patch matches locally. No files written." if args.check else
+    unchanged = all(old == new for old, new in paths.values())
+    print(NO_CHANGES if args.check and unchanged and already_applied(root, diff) else
+          "Patch matches locally. No files written." if args.check else
           "Patch applied locally." if changed else "Patch matched. No changes needed.")
     written = tuple(p for p, (old, new) in paths.items() if not args.check and new != old)
     return core.SmartApplyResult(written, tuple(p for p in paths if p not in written))

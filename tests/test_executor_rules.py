@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import time
 from pathlib import Path
 
 import pytest
@@ -188,6 +189,17 @@ def test_label_below_the_only_site_is_never_ignored():
     assert plan_anchored(diff, files).hunks[0]["reason"] == "label_mismatch"
     for apply in (apply_changes_only, apply_adapted_identifiers, apply_patch_to_content):
         assert apply(files["f"], "@@ @@ class B:\n-    x = 1\n+    x = 2\n") is None
+
+
+def test_repeated_labelled_patch_never_edits_the_next_block():
+    hunk = "@@ {}class A:\n-  x = 1\n+  x = 2\n"
+    diff = envelope(hunk.format(""))
+    once = apply_anchored(diff, {"f": "class A:\n  x = 1\nclass B:\n  x = 1\n"})
+    assert once == {"f": "class A:\n  x = 2\nclass B:\n  x = 1\n"}
+    assert refusal(diff, once, anchored_context=True) == ("no_match", "f")
+    assert plan_anchored(diff, once).hunks[0]["reason"] == "label_mismatch"
+    for apply in (apply_changes_only, apply_adapted_identifiers, apply_patch_to_content):
+        assert apply(once["f"], hunk.format("@@ ")) is None
 
 
 def test_label_places_drifted_context_and_never_guesses():
@@ -394,3 +406,56 @@ def test_error_types_are_public():
     assert {"PatchError", "HunkDecision", "AnchoredPlan"} <= set(patchling.__all__)
     assert {"path", "status", "reason"} <= patchling.HunkDecision.__required_keys__
     assert "source_line" in patchling.HunkDecision.__optional_keys__
+
+
+# Whole files beside a patch (G2) and repeated insertions (G3)
+
+def whole(path):
+    return f"{path}\n```\nnew\n```\n\n"
+
+
+@pytest.mark.parametrize("diff", [
+    f"```diff\n{edit('x')}```\n\n" + whole("y"),
+    whole("y") + f"```diff\n{edit('x')}```\n",
+    whole("app/my y.js") + whole("y"),
+    edit("x") + whole("app/my y.js"),
+])
+def test_smartapply_never_drops_a_whole_file(diff):
+    assert refusal(diff, {"x": "a\n"}) == ("invalid_patch", None)
+
+
+def test_smartapply_ignores_an_example_beside_a_patch():
+    diff = f"```diff\n{edit('x')}```\n\nThen run:\n```sh\nmake\n```\n"
+    assert smartapply(diff, {"x": "a\n"}) == {"x": "b\n"}
+
+
+def test_anchored_smartapply_never_repeats_an_insertion():
+    diff, files = edit("x", "@@ -1 +1,2 @@\n a\n+b\n"), {"x": "a\nb\n"}
+    assert refusal(diff, files, anchored_context=True) == ("ambiguous", "x")
+    assert plan_anchored(diff, files).hunks[0]["candidates"] == [[1, 1], [1, 2]]
+
+
+def test_smartapply_never_cuts_a_markdown_file_off_at_a_fence_of_its_own(tmp_path):
+    diff = "README.md\n```\n# Demo\n\n```js\nrun();\n```\n\nThat is all.\n```\n"
+    target = tmp_path / "README.md"
+    target.write_text("# Old\n")
+    assert refusal(diff, {"README.md": "# Old\n"}) == ("invalid_patch", None)
+    assert not apply_diff(tmp_path, diff)
+    assert target.read_text() == "# Old\n"
+
+
+@pytest.mark.parametrize("body, path", [
+    ("@@ -1 +1,2 @@\n a\n+b\n", "x"),
+    ("@@ -1 +1 @@\n-gone\n+b\n", "y"),  # Needs a model, which the other refusal rules out.
+])
+def test_smartapply_reports_the_first_refusal_of_the_patch(monkeypatch, body, path):
+    match = core._smart_match
+
+    def slow_first(name, *args):
+        if name == "x":
+            time.sleep(.05)
+        return match(name, *args)
+
+    monkeypatch.setattr(core, "_smart_match", slow_first)
+    diff = edit("x", body) + edit("y", "@@ -1 +1,2 @@\n a\n+b\n")
+    assert refusal(diff, {"x": "a\nb\n", "y": "a\nb\n"}, anchored_context=True) == ("ambiguous", path)

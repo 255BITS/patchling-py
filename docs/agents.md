@@ -19,9 +19,9 @@ patchling-apply --check --smart-match --anchored-context --diagnostics ../change
 patchling-apply --local-only --smart-match --anchored-context --diagnostics ../change.patch
 ```
 
-Run the second command only if the first one prints `"ok": true`. For a failure, read `status`, `reason` and `source_line` of each entry in `hunks`. With `--check`, `apply.changed` is always empty, so do not use it to judge the result. If `hunks` is not empty and every entry is `satisfied`, the patch is already applied. The [recovery guide](recovery.md#read-the-receipt) explains the other fields.
+Run the second command only if the first one prints `"ok": true`. For a failure, read `status`, `reason` and `source_line` of each entry in `hunks`. With `--check`, `apply.changed` is always empty, so do not use it to judge the result. If `hunks` is not empty and every entry is `satisfied`, the patch is already applied. The message on standard error then says so. The [recovery guide](recovery.md#read-the-receipt) explains the other fields.
 
-**An insertion can be applied twice.** A repeat is only noticed when the hunk has unchanged lines on both sides of the edit. For a hunk that only adds lines and has context on one side, search the file for those lines first. This is also true for the MCP server and `apply_anchored`.
+**A repeated insertion is refused, not skipped.** If a hunk only adds lines, has context on one side, and the lines are already there, the reason is `ambiguous_match`. Look at the file. If the edit is there, stop. If the file needs the lines twice, add context on both sides. The MCP server, Patchling 0.9.9 and `patchling-apply` without `--anchored-context` do not notice this and add the lines again, so search the file first when you use them.
 
 **Keep `--check` or `--local-only` on every call.** Without them, `patchling-apply` can send files to a paid model. See [the application methods](patchling-apply.md#pick-the-application-method).
 
@@ -48,7 +48,7 @@ For an agent without skills, link the file from your project's `AGENTS.md`.
 }
 ```
 
-The call writes to the selected files at once. If a hunk does not match, nothing changes and the result has an `error`. The result does not report a match that tolerated different context, so review `git diff` afterwards. To preview, send the current text as `files` in place of `paths`. That writes nothing. Without `local_only`, a mismatch can go to a model.
+The call writes to the selected files at once. If a hunk does not match, nothing changes and the result has an `error`. `methods` tells how each file matched. Review `git diff` afterwards, especially for a file marked `adapted`. To preview, send the current text as `files` in place of `paths`. That writes nothing. Without `local_only`, a mismatch can go to a model.
 
 ## Library
 

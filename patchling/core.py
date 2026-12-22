@@ -1066,6 +1066,10 @@ def smartapply_detailed(
     )
 
 
+class _RepairSkipped(SmartApplyError):
+    """No repair was tried, because another one failed."""
+
+
 @dataclass
 class _RepairBatch:
     """Stop new provider calls across files, repeated sections and excerpts."""
@@ -1081,7 +1085,7 @@ class _RepairBatch:
 
     def check(self):
         if self.reason:
-            raise SmartApplyError(self.reason)
+            raise _RepairSkipped(self.reason)
 
 
 def _run_smartapply(
@@ -1128,9 +1132,7 @@ def _run_smartapply(
         )
         return "llm", updated
 
-    def process_file(file_patch):
-        if raise_errors and batch.reason:
-            return
+    def process_file(index, file_patch):
         path, sections = file_patch
         try:
             status, content = "clean", originals[path]
@@ -1146,17 +1148,18 @@ def _run_smartapply(
         except Exception as exc:
             with lock:
                 if raise_errors:
-                    errors.append(exc)
+                    errors.append((index, exc))
                 else:
                     code = exc.code if isinstance(exc, SmartApplyError) else None
                     outcomes[path] = SmartApplyFileResult(path, "failed", str(exc), code)
                 batch.failed(exc, stop_on_error=raise_errors)
 
     with ThreadPoolExecutor(max_workers=concurrency) as pool:
-        list(pool.map(process_file, parsed_diffs))
+        list(pool.map(process_file, range(len(parsed_diffs)), parsed_diffs))
 
     if errors:
-        raise errors[0]
+        # Report the first file of the patch, whichever thread was faster.
+        raise min(errors, key=lambda error: (isinstance(error[1], _RepairSkipped), error[0]))[1]
     return SmartApplyDetailedResult(result, [outcomes[path] for path, _ in parsed_diffs])
 
 

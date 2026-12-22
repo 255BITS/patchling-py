@@ -128,6 +128,7 @@ def _run_cli(args, report=None):
         return apply_proposal(project_dir, diff_text, args, report)
 
     if args.check or args.local_only or args.dumb:
+        from ._application import NO_CHANGES, already_applied, check_failure
         try:
             with cli_diagnostics(args.verbose):
                 matcher = partial(_try_cli_match, anchored_context=args.anchored_context)
@@ -135,7 +136,7 @@ def _run_cli(args, report=None):
                                        matcher=matcher if args.smart_match else None, anchored=args.anchored_context)
         except LocalMatchError as exc:
             if not args.dumb:
-                print(f"Local check failed. {exc} No files written.")
+                print(check_failure(project_dir, diff_text, args, exc))
                 return 1
             print(f"{exc} Trying smart apply, which may call a model.")
         except (ValueError, SmartApplyError) as exc:
@@ -148,7 +149,8 @@ def _run_cli(args, report=None):
             return 1
         else:
             if not changed:
-                print("Patch matched. No changes needed.")
+                applied = args.check and already_applied(project_dir, diff_text)
+                print(NO_CHANGES if applied else "Patch matched. No changes needed.")
             elif args.check:
                 print("Patch matches locally. No files written.")
             else:

@@ -21,6 +21,11 @@ _EOL = re.compile(r"(?:\r\n|\r|\n)\Z")
 _LINES = re.compile(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+")
 _LEGACY = re.compile(r"^(?:diff --git |a/\S+\s+b/|---?\s|@@|\*\*\* Begin Patch$)")
 _FENCE = re.compile(r"(`{3,}|~{3,})([^`~]*)")
+_PLAIN = re.compile(r"[\w./@+\-]+")
+_ROUTE = re.compile(r"[\w./@+\-\[\]()$~#=,&]+")
+_EXTENSION = re.compile(r"\.[0-9]*[A-Za-z][A-Za-z0-9]*\Z")
+# A heading, a home directory, an alias or variable, or an attribute is not a relative path.
+_NO_ROUTE = re.compile(r"#|[~$][^/]*/|(?:file|filename|name|path|src|title)=", re.I | re.A)
 # Models also write -- and ++, or drop the old marker above a complete new one.
 _OLD_HEADER = re.compile(r"-{2,3}[ \t\v\f]+([^\t]+)(\t?)")
 _NEW_HEADER = re.compile(r"\+{2,3}[ \t\v\f]+([^\t]+)(\t?)")
@@ -66,17 +71,71 @@ def starts_patch(lines, i):
     return lines[i].rstrip(BLANK) == "*** Begin Patch" or starts_file(lines, i)
 
 
+def _holds_sample(lines):
+    """Whether the patch in a fence is a sample inside another fence, as in ```python."""
+    first = next((i for i in range(len(lines)) if starts_patch(lines, i)), 0)
+    fence = next(filter(None, map(_FENCE.fullmatch, reversed(lines[:first]))), None)
+    return fence is not None and fence[2].strip(BLANK) not in ("", "diff", "patch")
+
+
 def _followed_by_edit(lines, start):
-    """Would a raw patch hide a later fenced patch or SEARCH block?"""
+    """Would a raw patch hide a later fenced patch, SEARCH block or whole file?"""
     fence = next((i for i in range(start, len(lines)) if _FENCE.fullmatch(lines[i])), len(lines))
-    return SEARCH in lines[start:] or any(starts_patch(lines, i) for i in range(fence + 1, len(lines)))
+    return (SEARCH in lines[start:] or any(starts_patch(lines, i) for i in range(fence + 1, len(lines)))
+            or _followed_by_file(lines, start))
+
+
+def _followed_by_file(lines, start):
+    """Would a raw patch hide a later whole file? Hunk rows above a stray fence do not name one."""
+    i, previous = start, ""
+    while i < len(lines):
+        fence = _FENCE.fullmatch(lines[i])
+        if not fence:
+            if lines[i].strip(BLANK):
+                previous = "" if lines[i][0] in "-+ \\@" else lines[i]
+            i += 1
+            continue
+        if (previous and previous == lines[i - 1] and _filename(previous) or _names_file(previous)
+                or _names_file(_info_target(fence[2].strip(BLANK)))):
+            return True
+        i = _fence_end(lines, i, fence[1]) + 1
+        previous = ""
+    return False
+
+
+def _fence_end(lines, i, close):
+    return next((j for j in range(i + 1, len(lines)) if lines[j].rstrip(BLANK) == close), len(lines))
 
 
 def _filename(label):
     quoted = re.fullmatch(r"`([^`\x00-\x1f]+)`", label)
     if quoted:
         return quoted[1]
-    return label if re.fullmatch(r"[\w./@+\-]+", label) else None
+    # A route such as app/[id]/page.tsx needs an extension.
+    if _PLAIN.fullmatch(label) or (
+            _ROUTE.fullmatch(label) and _EXTENSION.search(label) and not _NO_ROUTE.match(label)):
+        return label
+    return None
+
+
+def _names_file(line):
+    """Whether a line looks like a file name, although _filename may not accept it.
+
+    Prose ends in a colon, or has no path with an extension.
+    """
+    text = re.sub(r"[`*]{1,3}\Z", "", line.strip(BLANK))
+    if text.endswith(":") or text.startswith("<") or "://" in text:
+        return False
+    extension = _EXTENSION.search(text) is not None
+    if " " in text or "\t" in text:
+        return "/" in text and extension
+    return "/" in text or extension
+
+
+def _info_target(info):
+    """The path in an info string, after the language or alone."""
+    parts = re.split(r"[ \t\v\f]+", info, maxsplit=1)
+    return parts[1] if len(parts) == 2 else info if re.search(r"[./]", info) else ""
 
 
 def read_edit_blocks(text: str, single_file=False, *, patches=None) -> list[EditBlock] | None:
@@ -112,20 +171,24 @@ def read_edit_blocks(text: str, single_file=False, *, patches=None) -> list[Edit
 
     i = blanks = 0
     unlabelled = False
+    misnamed = False  # An ignored fence may have a target.
+    fenced = False  # A diff fence for the legacy parser.
     while i < len(lines):
         line = lines[i]
         # Unified hunks can contain Markdown or edit instructions as file content.
         if anchored and (starts_patch(lines, i) or line.startswith("@@")):
-            if edits or patches or _followed_by_edit(lines, i + 1):
+            if edits or patches or misnamed or _followed_by_edit(lines, i + 1):
                 return []
             patches.append(("".join(source[i:]), framing(text)))
             return None
         if not anchored and _LEGACY.match(line):
-            return [] if edits else None
-        label = _filename(lines[i - 1]) if i else None
+            return [] if edits or misnamed or not single_file and _followed_by_file(lines, i + 1) else None
+        above = lines[i - 1] if i else ""
+        label = _filename(above)
         inherited = edits[-1].path if edits and lines[i - blanks - 1] == REPLACE else None
+        previous = lines[i - blanks - 1] if i > blanks else ""
         blanks = 0 if line.strip(BLANK) else blanks + 1
-        if line == SEARCH:
+        if line == SEARCH and not fenced:
             label = inherited or label
             if patches or not label and not single_file:
                 return []
@@ -133,44 +196,41 @@ def read_edit_blocks(text: str, single_file=False, *, patches=None) -> list[Edit
             if i < 0:
                 return []
             continue
-        if line in MARKERS:
+        if line in MARKERS and not fenced:
             return []
         fence = _FENCE.fullmatch(line)
         if not fence:
             i += 1
             continue
         close, info = fence[1], fence[2].strip(BLANK)
-        end = i + 1
-        while end < len(lines) and lines[end].rstrip(BLANK) != close:
-            end += 1
+        end = _fence_end(lines, i, close)
         body = i + 1
         while body < end and not lines[body].strip(BLANK):
             body += 1
-        if anchored:
-            quoted = label and lines[i - 1].startswith("`")
-            named = info in ("diff", "patch") and not quoted
-            inner = lines[i + 1:end]
-            if (named or not info and not label) and any(
-                    starts_patch(inner, j) or named and row.startswith("@@") for j, row in enumerate(inner)):
-                if edits:
-                    return []
-                patch = "".join(source[i + 1:end])
-                patches.append((patch, framing(patch)))
-                i = end + 1
-                continue
-            if patches or named and label:
-                return []
+        quoted = label and above.startswith("`")
+        named = info in ("diff", "patch") and not quoted
+        inner = lines[i + 1:end]
         # A one-word introduction (e.g. "Patch") can look like a path.
         # An explicit diff fence with patch headers takes priority unless
         # the caller deliberately quoted a whole-file destination.
-        if (not anchored and close == "```" and info == "diff" and body < end and _LEGACY.match(lines[body])
-                and not (i and lines[i - 1].startswith("`"))):
-            return [] if edits else None
+        holds_patch = (named or not info and not quoted and not _PLAIN.fullmatch(above)) and any(
+            starts_patch(inner, j) or named and row.startswith("@@") for j, row in enumerate(inner))
+        if holds_patch or (not anchored and close == "```" and info == "diff" and body < end
+                           and _LEGACY.match(lines[body]) and not above.startswith("`")):
+            if edits or anchored and _holds_sample(inner):
+                return []
+            if anchored:
+                patch = "".join(source[i + 1:end])
+                patches.append((patch, framing(patch)))
+            fenced = not anchored
+            i = end + 1
+            continue
+        if anchored and (patches or named and label):
+            return []
         path = label
-        info_parts = re.split(r"[ \t\v\f]+", info, maxsplit=1)
-        info_path = info_parts[1] if len(info_parts) == 2 else info if re.search(r"[./]", info) else ""
+        info_path = _info_target(info)
         if info_path:
-            in_header = _filename(info_path)
+            in_header = None if "=" in info_path else _filename(info_path)
             if (in_header or anchored) and path and path != in_header:
                 return []
             path = in_header
@@ -182,8 +242,6 @@ def read_edit_blocks(text: str, single_file=False, *, patches=None) -> list[Edit
         # turn a following code sample into the whole file.
         if not path and lines[body:body + 1] == [SEARCH]:
             path = inherited
-        if not path and edits and anchored:
-            return []
         if path or lines[body:body + 1] == [SEARCH]:
             if end == len(lines) or (not path and not single_file):
                 return []
@@ -200,11 +258,16 @@ def read_edit_blocks(text: str, single_file=False, *, patches=None) -> list[Edit
             else:
                 edits.append(EditBlock(path, None, "".join(source[i + 1:end]),
                                        f"`{path}`\n" + "".join(source[i:end + 1])))
-        elif SEARCH in lines[body:end]:
-            unlabelled = True  # Only an example without an edit is harmless.
+        elif edits:
+            return []  # Often the rest of a file that holds a fence itself.
+        else:  # Only an example without an edit is harmless.
+            unlabelled = unlabelled or SEARCH in lines[body:end]
+            misnamed = misnamed or bool(label) or _names_file(previous) or _names_file(info_path)
         i = end + 1
-    if unlabelled:
+    if unlabelled or misnamed and (edits or fenced or patches):
         return []
+    if fenced:
+        return [] if edits else None
     return edits if edits or anchored and not patches else None
 
 
