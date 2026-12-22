@@ -514,15 +514,16 @@ def test_write_error_fails_the_aggregate(tmp_path, monkeypatch):
     target = tmp_path / "file.txt"
     target.write_text("old\n")
     monkeypatch.setattr(core, "call_llm_for_apply_with_think_tool_available", lambda *_a, **_k: "updated")
-    original_write = Path.write_text
+    original_write = Path.write_bytes
 
-    def write(path, *args, **kwargs):
-        if path == target:
+    def write(path, data):
+        if path == target and data != b"old\n":
+            original_write(path, b"")
             raise OSError("disk full")
-        return original_write(path, *args, **kwargs)
+        return original_write(path, data)
 
     with monkeypatch.context() as patch:
-        patch.setattr(Path, "write_text", write)
+        patch.setattr(Path, "write_bytes", write)
         result = core.smart_apply_patch(tmp_path, change("file.txt"), "", options())
     assert not result.ok
     assert result.failures == {"file.txt": "disk full"}

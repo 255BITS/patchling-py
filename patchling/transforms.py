@@ -1,6 +1,6 @@
 """Bounded generate, apply, and verify loop over an in-memory file map."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -22,7 +22,7 @@ class TransformResult:
 
 
 def transform(
-    files: dict[str, str],
+    files: Mapping[str, str],
     goal: str,
     *,
     verify: Callable[[dict[str, str]], bool | str | None],
@@ -43,7 +43,7 @@ def transform(
     if type(max_rounds) is not int or max_rounds < 1:
         raise ValueError("max_rounds must be a positive integer")
 
-    current = files.copy()
+    current = dict(files)
     prompt = goal
     log = []
     for round_number in range(1, max_rounds + 1):

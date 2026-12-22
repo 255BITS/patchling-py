@@ -19,6 +19,7 @@ from .applydiff import (
     _disk_targets,
     _file_operation,
     _patch_groups,
+    _ProjectFiles,
 )
 from .editblocks import is_parsed_edit_block
 from .repair_window import pending_window, verify_pending
@@ -213,7 +214,7 @@ class _Work:
                 except core._RejectedRepair as exc:
                     for d in section.decisions:
                         if d.record["method"] == "repair":
-                            d.record["repair"] = dict(status="rejected", reason=exc.code)
+                            d.record["repair"] = dict(status="rejected", reason=exc.reason)
                             d.refuse("assembly_mismatch")
                     assembled = section.replay()
             content = assembled
@@ -267,7 +268,7 @@ def _repair_pending(journal, args, meter, batch, section):
             verify_pending(section, d, win, response)
             request.update(status="accepted")
         except (core._RejectedRepair, core.IncompleteCompletionError) as exc:
-            request.update(status="rejected", reason=exc.code)
+            request.update(status="rejected", reason=core._reply_problem(exc))
         except Exception as exc:
             batch.failed(exc)
             request.update(status="unknown", reason="provider_error")
@@ -290,7 +291,7 @@ class _ReplyMeter:
 
 
 def _prepare(journal, state, diff, original_files, *, fresh):
-    groups = _patch_groups(diff, anchored=True)
+    groups = _patch_groups(diff, anchored=True, files=_ProjectFiles(journal.root))
     if not groups:
         raise Refusal("empty_patch")
     paths = [path for path, _ in groups]

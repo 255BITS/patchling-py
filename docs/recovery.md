@@ -116,6 +116,7 @@ section, hunk and input. Mismatch hashes cover the expected and actual rows.
 | `context_mismatch` | Inspect the indicated context row. Preserve current values when resolving the edit. |
 | `deletion_mismatch` | The text to remove differs. Review the exact data before changing it. |
 | `ambiguous_match`, `overlapping_hunk` or `no_anchor` | Supply more unique context or correct the hunk order. |
+| `label_mismatch` | Every match is above the line named by the `@@` label. Correct the label or remove it. |
 | `unverified_gap` | Matching the old rows would skip unproven source text. Include the exact intervening lines as context. |
 | `blocked` with `prior_section` | Finish the earlier section of this path first. |
 | `repair.status` of `rejected` | Inspect the separate repair reason, such as `neighborhood_mismatch` or `intent_mismatch`. The local mismatch is still recorded. |

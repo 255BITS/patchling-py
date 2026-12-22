@@ -15,6 +15,7 @@ from .applydiff import (
     _apply_unified,
     _check_file_operation,
     _patch_groups,
+    _ProjectFiles,
     is_parsed_edit_block,
 )
 
@@ -110,7 +111,7 @@ def _offline(root, diff, args, trace):
 def _correction_inputs(root, proposal, journal):
     """The validator may have changed a file. Never forward new bytes implicitly."""
     files = {}
-    for path, _ in _patch_groups(proposal):
+    for path, _ in _patch_groups(proposal, files=_ProjectFiles(root)):
         text = _recovery.read_target(root, path)
         if journal and digest(text) != journal.data["rounds"][-1]["files"][path]["applied_sha256"]:
             raise Refusal("stale_write")
@@ -151,7 +152,7 @@ def _correct(args, current, previous, diagnostic, system, prompt, images, transp
     if not proposal.strip() or proposal.strip() == previous.strip():
         raise Refusal("repeated_or_empty_correction")
     try:
-        corrections = _patch_groups(proposal, anchored=True)
+        corrections = _patch_groups(proposal, anchored=True, files=current)
     except ValueError as exc:
         raise Refusal("invalid_correction") from exc
     if not corrections or any(path not in current for path, _ in corrections):
@@ -184,7 +185,8 @@ def apply_proposal(project_dir, diff, args, report, *, original_files=None, prom
             if args.diagnostic_excerpts:
                 destination = Path(args.diagnostic_excerpts).resolve()
                 try:
-                    targets = [(root / path).resolve() for path, _ in _patch_groups(proposal)]
+                    targets = [(root / path).resolve() for path, _ in
+                               _patch_groups(proposal, files=_ProjectFiles(root))]
                 except (ValueError, RuntimeError) as exc:
                     raise Refusal("invalid_patch") from exc
                 if any(destination == path or destination in path.parents for path in targets):

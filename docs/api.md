@@ -72,7 +72,7 @@ print(diff)
 
 `apply_anchored(diff_text, files) -> dict[str, str]` replays unified hunks
 entirely in memory, without a provider. It returns a fresh map or raises
-`ValueError`. Repeated sections see the preceding result. A wrong line
+`PatchError`, a `ValueError`. `files` can be any mapping. Repeated sections see the preceding result. A wrong line
 number or count is recoverable when the body identifies a unique ordered
 span. An edit already present between exact anchors is a no-op.
 
@@ -85,6 +85,27 @@ updated = apply_anchored(change, snapshot)
 assert updated["steps"] == "start\nready\n// Keep this note.\nnew\nfinish\n"
 assert "old" in snapshot["steps"]
 ```
+
+A `PatchError` has a stable `code`, shared with the JavaScript and Rust
+packages. The message can change. `path` is the affected file or `None`.
+For an unresolved hunk, `reason`, `section` and `hunk` identify it.
+
+| Code | Meaning |
+| --- | --- |
+| `invalid_patch` | The proposal is malformed, unsupported or contains no edit |
+| `unsafe_path` | The path is absolute, leaves the project or enters a `.git` directory |
+| `missing_file` | The edited file is not in the map |
+| `already_exists` | A creation meets different existing text |
+| `incomplete_deletion` | A deletion does not account for the whole file |
+| `no_match` | The expected text is absent |
+| `ambiguous` | Several places or files fit |
+
+A bare `@@` must identify one place. With several copies, a
+`*** End of File` line selects the copy at the end of the file. Otherwise a label such as
+`@@ class B:` that equals exactly one source line selects the only copy in
+the more deeply indented block below that line, or else the only copy anywhere
+below it. Several remaining copies are ambiguous. An edit that fits only above
+that line is refused.
 
 See [matching limits](recovery.md#what-can-match) for the exact deletion,
 comment and postimage rules. The [CLI](recovery.md) handles checkpoints,
@@ -101,8 +122,9 @@ Both maps contain source text. Keep them private.
 `plan.hunks` lists update decisions without the text. Read `section`,
 `hunk`, `ranges`, `candidates`, `method`, `reason` and the source and
 staged coordinates as in the [CLI receipt](recovery.md#read-the-receipt).
+Each entry is a `HunkDecision`. Coordinates that do not apply are absent.
 An unresolved hunk blocks later sections for that file. A malformed
-proposal or conflicting file operation can raise `ValueError`.
+proposal or conflicting file operation raises `PatchError`.
 
 ```python
 from patchling import plan_anchored
@@ -182,6 +204,8 @@ assert "old.py" in files
 
 `SmartApplyError` indicates an edit refusal, including an unsafe model rewrite. For a parseable hunk, the checks reject omitted edits and changes to unrelated lines. An empty or drastically shortened rewrite of a nonblank file can also fail. Provider exceptions such as authentication failures or timeouts propagate. The caller's original dictionary stays unchanged.
 
+A patch refused locally also sets `exc.code` and `exc.path` to the [`PatchError` values](#apply_anchored). Both are `None` for a rejected model reply. `smartapply` refuses unsafe paths unless the path is already a key of `files`. It never edits inside a `.git` directory.
+
 The first failed file stops new repairs in `smartapply`. Already running requests can finish before the exception reaches you. Set `concurrency=1` to limit this to one request at a time.
 
 `IncompleteCompletionError` covers provider truncation, filtering, explicit errors, cancellations, tool requests, unfinished streams or text arriving after the terminal choice. It also covers Anthropic stop reasons `max_tokens`, `model_context_window_exceeded`, `pause_turn`, `tool_use` and `refusal`. Discard any partial text.
@@ -192,7 +216,7 @@ An empty or unrecognized diff can produce a fresh copy with no edits. Check `par
 
 ## smartapply_detailed
 
-Accepts the same arguments as `smartapply`. Its `SmartApplyDetailedResult` contains `files` and a `results` list of `SmartApplyFileResult` records, one per path in first-appearance order. Each record has `path`, `status` and `error`. The error is `None` on success. Parsing or argument errors may still raise before file processing.
+Accepts the same arguments as `smartapply`. Its `SmartApplyDetailedResult` contains `files` and a `results` list of `SmartApplyFileResult` records, one per path in first-appearance order. Each record has `path`, `status`, `error` and `code`. The error is `None` on success. `code` is set when the patch was refused locally. Parsing or argument errors may still raise before file processing.
 
 An ordinary per-file failure leaves other repairs eligible. HTTP 401, 402 or 403 stops new repair requests for this batch. Local edits still run. Check the `error` of each failed path to see which requests were skipped.
 
@@ -313,7 +337,7 @@ Each valid score is cached separately from chat. A new threshold in [0, 1] reuse
 | `save_files(files_dict, target_directory)` | Writes each supplied relative path as UTF-8 and creates directories as needed. Existing targets are overwritten. Omitted paths remain on disk. Patchling checks for a blank directory, path conflicts, symbolic links as file targets and multiple hard links before writing |
 | `apply_diff(project_dir, diff_text)` | Tries a local patch directly on disk with no model. Returns `True` when at least one path changed or `False` on no change or a rejected patch. I/O errors can raise |
 
-The disk applier checks hunk positions and validates edits before starting writes. A filesystem failure during writes can still leave partial changes. Use [a disposable directory](examples/basic.md#write-a-reviewed-snapshot) for review. The CLI has [different repair behavior](patchling-apply.md).
+The disk applier checks hunk positions and validates edits before starting writes. It then checks that every target is writable. If a later write still fails, Patchling restores the files it already changed and raises the error. The message names any file it could not restore. `save_files` does the same. A crash during writes can still leave partial changes. Use [a disposable directory](examples/basic.md#write-a-reviewed-snapshot) for review. The CLI has [different repair behavior](patchling-apply.md).
 
 ## Building blocks
 

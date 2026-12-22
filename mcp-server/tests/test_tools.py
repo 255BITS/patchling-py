@@ -348,3 +348,68 @@ def test_model_preserves_leading_spaces_and_final_newline(work, monkeypatch):
     monkeypatch.setattr(patches, "standard", lambda *a: (False, None))
     result = call("apply_patch", diff=diff, files={"note.txt": "    old\n"})
     assert result["files"] == {"note.txt": "    new\n"}
+
+
+MISMATCH = "--- a/note.txt\n+++ b/note.txt\n@@ -1,2 +1,2 @@\n one\n-zzz\n+TWO\n"
+
+
+def test_missing_key_reports_the_mismatch_first(work):
+    _, call = work
+    with pytest.raises(ToolError) as refused:
+        call("apply_patch", diff=MISMATCH, files={"note.txt": "one\ntwo\nthree\n"})
+    message = str(refused.value)
+    assert "'note.txt' (no_match: deletion_mismatch at source line 2)" in message
+    assert message.index("deletion_mismatch") < message.index("PATCHLING_LLM_API_KEY")
+
+
+@pytest.mark.parametrize("text, diff, error", [
+    ("one\ntwo\nthree\n", MISMATCH,
+     {"code": "no_match", "path": "note.txt", "reason": "deletion_mismatch", "source_line": 2}),
+    ("old\nold\n", DIFF.replace("@@ -1 +1 @@", "@@"),
+     {"code": "ambiguous", "path": "note.txt", "reason": "ambiguous_match", "source_line": None}),
+])
+def test_local_only_never_reaches_the_provider(work, monkeypatch, text, diff, error):
+    root, call = work
+    (root / "note.txt").write_text(text)
+    monkeypatch.setenv("PATCHLING_LLM_API_KEY", "fixture")
+
+    def unexpected_request(*args, **kwargs):
+        raise AssertionError("requested a model")
+
+    monkeypatch.setattr(patches.core, "call_llm_for_apply_with_think_tool_available", unexpected_request)
+    for scope in ({"files": {"note.txt": text}}, {"paths": ["note.txt"]}):
+        assert call("apply_patch", diff=diff, local_only=True, **scope) == {"changed": [], "error": error}
+    assert (root / "note.txt").read_text() == text
+
+
+@pytest.mark.parametrize("diff, expected", [
+    (DIFF + "@@\n-c\n+C\n", "new\nb\nC\n"),
+    (DIFF + "@@\n-missing\n+C\n", {"code": "no_match", "path": "note.txt", "reason": "no_anchor", "source_line": None}),
+    (DIFF.replace("@@ -1 +1 @@\n-old", "@@ -99,0 +99 @@"),
+     {"code": "invalid_patch", "path": "note.txt", "reason": None, "source_line": None}),
+])
+def test_git_never_drops_or_moves_a_hunk(work, diff, expected):
+    _, call = work
+    files = {"note.txt": "old\nb\nc\n"}
+    result = call("apply_patch", diff=diff, files=files, local_only=True)
+    if isinstance(expected, dict):
+        assert result == {"changed": [], "error": expected}
+    else:
+        assert result["files"] == {"note.txt": expected}
+
+
+def test_repeated_patch_changes_nothing(work):
+    _, call = work
+    diff = DIFF.replace("@@ -1 +1 @@\n-old\n+new\n", "@@ -1,3 +1,3 @@\n a\n-old\n+new\n c\n")
+    files = {"note.txt": "a\nnew\nc\n"}
+    assert call("apply_patch", diff=diff, files=files, local_only=True) == {"changed": [], "files": files}
+
+
+@pytest.mark.parametrize("text, diff, expected", [
+    ("a\nold\nz\n", DIFF, "a\nnew\nz\n"),
+    ("old\nq\nold\n", DIFF.replace("-1 +1", "-3 +3"), "old\nq\nnew\n"),
+    ("real context\nold\n", DIFF.replace("@@ -1 +1 @@", "@@ -1,2 +1,2 @@\n stale context"), "real context\nnew\n"),
+])
+def test_local_only_keeps_every_local_matcher(work, text, diff, expected):
+    _, call = work
+    assert call("apply_patch", diff=diff, files={"note.txt": text}, local_only=True)["files"] == {"note.txt": expected}

@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- Local refusals carry a stable `code` and `path`. `apply_anchored` and `plan_anchored` raise the exported `PatchError`. `SmartApplyError` and detailed file results report the same code. The JavaScript and Rust packages share these codes and a common test fixture.
+- Unnumbered hunks no longer pick the first of several copies. A `*** End of File` line or a `@@` label can select one. A label must single out one copy, in the indented block below it or anywhere below it. Otherwise the edit is ambiguous. A label that contradicts the only match is refused.
+- Every applier refuses a new file whose hunk has text but no `+` rows. `smartapply` used to create an empty file.
+- Mail signatures, `diff -ru` separators and commit text around a patch are no longer read as edits. A patch that touches a file with a Markdown diff fence is applied in full. GNU epoch timestamps mark created and deleted files.
+- Symbolic link and submodule patches are refused. So are paths into a `.git` directory, including through a directory link, and unsafe new paths in `smartapply`.
+- `smartapply(..., anchored_context=True)` refuses a reply without a readable edit instead of returning the files unchanged. All appliers refuse an edit left outside the diff fences, a raw patch mixed with SEARCH/REPLACE blocks and a hunk cut off before its changes.
+- Invented index hashes, `new file mode` above ordinary `--- a/x` headers and notes above the first hunk no longer stop an otherwise valid patch.
+- `apply_diff` and `save_files` check that every target is writable first and restore completed files if a later write fails. An error names any file that could not be restored. `patchling-apply` no longer truncates a file when a write fails.
+- The MCP server's `apply_patch` accepts `local_only` and explains a mismatch before asking for a key. It no longer lets Git drop an unnumbered hunk or move an insertion past the end of a file.
+
 ## 0.9.9 — 2026-12-16
 
 - Added `apply_anchored`, `plan_anchored` and opt-in anchored smart application. Inspect pending hunks in memory, recognize unique complete postimages and retain omitted standalone comments.
