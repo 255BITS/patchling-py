@@ -10,7 +10,7 @@ readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
 classifiers = ["Operating System :: POSIX"]
-dependencies = ["patchling>=0.9.9,<1", "mcp>=1.28,<2", "anyio>=4,<5"]
+dependencies = ["patchling>=0.9.9,<1", "mcp>=2.2,<3", "anyio>=4,<5"]
 
 [project.scripts]
 patchling-mcp = "patchling_mcp.server:main"
