@@ -249,7 +249,7 @@ def _repair_pending(journal, args, meter, batch, section):
         if not args.repair_pending or batch.reason:
             continue
         key, url = core._cli_provider(args, repair=True)
-        if not (key or "").strip():
+        if not (key or "").strip() or args.anthropic and not core._claude.installed():
             d.record["repair"] = dict(status="skipped", reason="missing_provider_key")
             continue
         model = args.applymodel or core.get_env("PATCHLING_SMARTAPPLY_MODEL") or core.DEFAULT_MODEL
@@ -325,20 +325,25 @@ def _repair_settings(journal, args, *, generating):
     """Pin the selected provider without persisting its URL or credentials."""
     settings = journal.data.get("repair_settings")
     if settings and args.repair_pending:
-        if args.openai and not settings["openai"]:
+        # Checkpoints from before --anthropic do not record it.
+        saved = dict(openai=settings["openai"], anthropic=settings.get("anthropic", False))
+        if any(getattr(args, name) and not used for name, used in saved.items()):
             raise Refusal("repair_provider_changed")
-        args.openai = settings["openai"]
+        args.openai, args.anthropic = saved["openai"], saved["anthropic"]
         if digest(core._cli_provider(args, repair=True)[1]) != settings["url_sha256"]:
             raise Refusal("repair_provider_changed")
         args.applymodel = args.applymodel or settings["model"]
         args.apply_reasoning_effort = args.apply_reasoning_effort or settings["effort"]
         args.max_tokens = args.max_tokens or settings["max_tokens"]
-    if not settings and (generating or args.repair_pending or args.openai or args.applymodel):
-        if args.openai and not args.applymodel:
-            args.applymodel = core._OPENAI_MODEL
+    if not settings and (generating or args.repair_pending or args.openai or args.anthropic
+                         or args.applymodel):
+        if not args.applymodel:
+            args.applymodel = (core._OPENAI_MODEL if args.openai else
+                               core._claude.MODEL if args.anthropic else None)
         model = args.applymodel or core.get_env("PATCHLING_SMARTAPPLY_MODEL") or core.DEFAULT_MODEL
         journal.data["repair_settings"] = dict(
-            openai=args.openai, model=model, effort=args.apply_reasoning_effort, max_tokens=args.max_tokens,
+            openai=args.openai, anthropic=args.anthropic, model=model,
+            effort=args.apply_reasoning_effort, max_tokens=args.max_tokens,
             url_sha256=digest(core._cli_provider(args, repair=True)[1]),
         )
 

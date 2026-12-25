@@ -145,13 +145,13 @@ def _correct(args, current, previous, diagnostic, system, prompt, images, transp
     # Do not spend the explicit one-request budget on automatic transport retries.
     opts.setdefault("call_llm", partial(core.call_llm, max_retries=0, _single_request=True))
     cache = {}
-    if args.openai:
+    if args.openai or args.anthropic:
         opts["_cli_cache"] = cache
     try:
         _, proposal, prompt_tokens, completion, total = core.call_llm_for_diff(
             system, task, files, args.model, api_key=key, base_url=url, temperature=args.temperature,
             reasoning_effort=args.reasoning_effort, timeout=args.generation_timeout,
-            max_tokens=args.max_tokens or 30000, budget_tokens=args.anthropic_budget_tokens,
+            max_tokens=core._generation_limit(args), budget_tokens=args.anthropic_budget_tokens,
             images=images, **opts,
         )
     except Exception as exc:

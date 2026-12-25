@@ -34,7 +34,7 @@ import weakref
 import warnings
 
 from ._diagnostics import cli_diagnostics, diagnostic_logger
-from . import _apply_options, _background, _completion
+from . import _apply_options, _background, _claude, _completion
 from ._errors import PatchError
 from ._hunks import check_groups, plan_section, reason_code
 from ._lazy import bind_exports, lazy_names
@@ -954,6 +954,12 @@ def sized_max_tokens(original_content, file_diff):
     return max(256, file_tokens + diff_tokens + 128)
 
 
+def _merge_budget(original_content, file_diff, base_url):
+    """Leave Claude room to think, since its limit covers more than the reply."""
+    thinking = _claude.REPAIR_THINKING_TOKENS if resolve_base_url(base_url) == _claude.URL else 0
+    return sized_max_tokens(original_content, file_diff) + thinking
+
+
 @dataclass
 class SmartApplyFileResult:
     """Outcome for one parsed path, with an error message on failure.
@@ -1353,10 +1359,49 @@ async def asmartapply(
     return result
 
 
-def _add_openai_option(parser):
-    parser.add_argument('--openai', action='store_true',
-                        help=f'Use OPENAI_API_KEY and {_OPENAI_URL} for all model requests. '
-                             f'Default model: {_OPENAI_MODEL}. Ignores provider environment overrides.')
+def _add_provider_options(parser):
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument('--openai', action='store_true',
+                       help=f'Use OPENAI_API_KEY and {_OPENAI_URL} for all model requests. '
+                            f'Default model: {_OPENAI_MODEL}. Ignores provider environment overrides.')
+    group.add_argument('--anthropic', action='store_true',
+                       help=f'Use CLAUDE_API_KEY or ANTHROPIC_API_KEY and {_claude.URL} for all model requests. '
+                            f'Default model: {_claude.MODEL}. Ignores provider environment overrides.')
+
+
+def _check_claude_options(parser, args, *, generating):
+    """Name the settings Claude would reject before anything is sent."""
+    efforts = [("--apply-reasoning-effort" if generating else "--reasoning-effort", args.apply_reasoning_effort)]
+    if generating:
+        efforts.append(("--reasoning-effort", args.reasoning_effort))
+        if args.anthropic_budget_tokens is not None:
+            parser.error("--anthropic uses --reasoning-effort instead of --anthropic_budget_tokens.")
+        if args.temperature != 1.0:
+            parser.error("--anthropic does not support --temperature.")
+        if args.filter_relevant:
+            parser.error("--filter-relevant does not support --anthropic. Select files by path.")
+        args.model = args.model or _claude.MODEL
+    for flag, effort in efforts:
+        if effort is not None and effort not in _claude.EFFORTS:
+            parser.error(f"{flag} with --anthropic must be one of {', '.join(_claude.EFFORTS)}.")
+
+
+def _missing_provider(args, api_key):
+    """Explain what a direct provider needs before its first request, or return None."""
+    if getattr(args, "openai", False) and not api_key.strip():
+        return "Set OPENAI_API_KEY for --openai."
+    if getattr(args, "anthropic", False):
+        if not api_key:
+            return _claude.MISSING_KEY
+        if not _claude.installed():
+            return _claude.MISSING_SDK
+    return None
+
+
+def _generation_limit(args):
+    if args.max_tokens is not None:
+        return args.max_tokens
+    return _claude.GENERATION_TOKENS if getattr(args, "anthropic", False) else 30000
 
 
 def _add_local_first_option(parser):
@@ -1375,6 +1420,8 @@ def _cli_provider(args, *, repair=False):
     """Bind the credential to its endpoint. Never substitute keys across providers."""
     if getattr(args, "openai", False):
         return os.environ.get("OPENAI_API_KEY", "").strip(), _OPENAI_URL
+    if getattr(args, "anthropic", False):
+        return _claude.api_key(), _claude.URL
     api_key, base_url = resolve_api_key(), resolve_base_url()
     if repair:
         key = get_env("PATCHLING_SMARTAPPLY_API_KEY")
@@ -1399,7 +1446,7 @@ def parse_arguments():
                                      description='Preview a prompt, generate a diff for review, or apply it to the project.')
     parser.add_argument('--version', action='version', version=f'%(prog)s {__version__}')
     parser.add_argument('prompt', type=str, help='Describe the change you want.')
-    _add_openai_option(parser)
+    _add_provider_options(parser)
     parser.add_argument('--apply', action='store_true', help='Generate a diff and apply it to disk. Takes precedence over --call.')
     _add_local_first_option(parser)
     _add_anchored_context_option(parser)
@@ -1427,7 +1474,7 @@ def parse_arguments():
     parser.add_argument('--filter-reasoning-effort', type=_effort, help='Override the relevance model’s default effort.')
     parser.add_argument(
         '--max_tokens', type=int, default=None,
-        help='Maximum tokens for the LLM response. When omitted, diff generation uses 30000 and smartapply sizes the budget to the input so parallel applies do not reserve a flat 30000-token balance.',
+        help='Maximum tokens for the LLM response. When omitted, diff generation uses 30000 (64000 with --anthropic, including thinking) and smartapply sizes the budget to the input so parallel applies do not reserve a flat 30000-token balance.',
     )
     parser.add_argument('--model', type=str, default=None, help=f'Model for generating the diff (default: $PATCHLING_MODEL or {DEFAULT_MODEL}).')
     parser.add_argument(
@@ -1558,6 +1605,9 @@ def parse_arguments():
         args.applymodel = args.applymodel or _OPENAI_MODEL
         if args.filter_relevant:
             args.filter_model = args.filter_model or _OPENAI_MODEL
+    if args.anthropic:
+        _check_claude_options(parser, args, generating=True)
+        args.applymodel = args.applymodel or _claude.MODEL
     if (args.recovery_dir or args.corrections) and re.search(
             r"(?:^|[-/])luna(?:$|[-./:])", resolve_model(args.model), re.IGNORECASE):
         parser.error("Choose a non-Luna author with --model for recovery or corrections. "
@@ -1640,7 +1690,7 @@ def call_llm_for_apply_with_think_tool_available(
     *, preserve_whitespace=False, reasoning_effort=None, _meter=None,
 ):
     if max_tokens is None:
-        max_tokens = sized_max_tokens(original_content, file_diff)
+        max_tokens = _merge_budget(original_content, file_diff, base_url)
     full_response = call_llm_for_apply(
         file_path, original_content, file_diff, model, api_key=api_key,
         base_url=base_url, extra_prompt=extra_prompt, max_tokens=max_tokens,
@@ -1738,12 +1788,17 @@ def call_llm_for_apply(
     base_url = resolve_base_url(base_url)
     request = _apply_request(file_path, original_content, file_diff, model, extra_prompt, max_tokens, timeout,
                              windowed, base_url, reasoning_effort=reasoning_effort)
-    client = _lazy("OpenAI")(api_key=_provider_key(resolve_api_key(api_key), repair=True),
-                    base_url=base_url, max_retries=0)
+    api_key = _provider_key(resolve_api_key(api_key), repair=True)
+    if base_url == _claude.URL:
+        send = partial(_claude.generate, api_key=api_key, model=model, messages=request["messages"],
+                       max_tokens=request["max_tokens"], reasoning_effort=reasoning_effort, timeout=timeout)
+    else:
+        client = _lazy("OpenAI")(api_key=api_key, base_url=base_url, max_retries=0)
+        send = partial(client.chat.completions.create, **request)
     start_time = time.time()
     if _meter is not None:
         _meter.start(model)
-    response = client.chat.completions.create(**request)
+    response = send()
     if _meter is not None:
         _meter.record(response)
     return _apply_response(response, file_path, start_time)
@@ -1752,10 +1807,15 @@ def call_llm_for_apply(
 def _apply_request(file_path, original_content, file_diff, model, extra_prompt, max_tokens, timeout,
                    windowed, base_url, *, reasoning_effort=None):
     system_prompt = APPLY_REGION_PROMPT if windowed else APPLY_SYSTEM_PROMPT
+    shown = original_content
+    if base_url == _claude.URL:
+        # The template ends the last line itself. Claude copies the blank line
+        # a second break leaves, and the literal check then refuses the reply.
+        shown = shown.removesuffix("\n")
     user_prompt = f"""File: {file_path}
 {'Excerpt' if windowed else 'File contents'}:
 ```
-{original_content}
+{shown}
 ```
 
 Diff to apply:
@@ -1771,7 +1831,7 @@ Diff to apply:
         {"role": "user", "content": model_user_prompt(model, system_prompt, user_prompt)},
     ]
     if max_tokens is None:
-        max_tokens = sized_max_tokens(original_content, file_diff)
+        max_tokens = _merge_budget(original_content, file_diff, base_url)
     return _chat_request(model, messages, max_tokens, 0.0, reasoning_effort, timeout=timeout, base_url=base_url)
 
 
@@ -1971,8 +2031,8 @@ def smart_apply_patch(project_dir, diff_text, user_prompt, args, original_files=
                         repairing = True
                         batch.check()
                         api_key, base_url = _cli_provider(args, repair=True)
-                        if getattr(args, "openai", False) and not api_key.strip():
-                            raise _MissingProviderKeyError("Set OPENAI_API_KEY for --openai.")
+                        if problem := _missing_provider(args, api_key):
+                            raise _MissingProviderKeyError(problem)
                         print(f"Applying {file_path} using model {green}{model}{reset} at {blue}{domain_for_url(base_url)}{reset}.")
                         updated_content = _model_repair(
                             file_path, updated_content or "", file_diff, model, batch=batch,
@@ -2401,8 +2461,8 @@ def _run_cli(args, report=None):
         return 1
 
     api_key, base_url = _cli_provider(args)
-    if args.openai and (args.apply or args.call or args.filter_relevant) and not api_key.strip():
-        print("Set OPENAI_API_KEY for --openai.")
+    if (args.apply or args.call or args.filter_relevant) and (problem := _missing_provider(args, api_key)):
+        print(problem)
         return 1
     if (args.apply or args.call) and not (api_key or "").strip():
         print("Set PATCHLING_LLM_API_KEY before generating a diff.")
@@ -2481,11 +2541,13 @@ def _run_cli(args, report=None):
 
     from ._application import apply_proposal, generation_checkpoint
     with generation_checkpoint(args, project_dir, report) as checkpoint:
-        generate_max_tokens = args.max_tokens if args.max_tokens is not None else 30000
+        generate_max_tokens = _generation_limit(args)
         transport = {}
         cache = {}
-        if report is not None and args.openai:
+        if report is not None and (args.openai or args.anthropic):
             transport["_cli_cache"] = cache
+        if args.anthropic:
+            transport["call_llm"] = _claude.generate
         if getattr(args, "openai_background", False):
             window = getattr(args, "openai_completion_window", None)
             transport["call_llm"] = (partial(_background.generate, completion_window=window)
@@ -2520,7 +2582,12 @@ def _run_cli(args, report=None):
             print("OpenAI accepted the background request. The result is still unknown. "
                   "No proposal saved or applied. A new generation can incur another charge.")
             return 1
-        except (_lazy("APITimeoutError"), _lazy("httpx").TimeoutException,
+        except _claude.RequestError as exc:
+            if report is not None:
+                report.update(generation_error=exc.kind, generation_http_status=exc.status_code)
+            print(f"{exc} No proposal saved or applied.")
+            return 1
+        except (_claude.DeadlineError, _lazy("APITimeoutError"), _lazy("httpx").TimeoutException,
                 _lazy("requests").exceptions.Timeout):
             # Callers can distinguish a lost reply from a rejected request
             # without parsing diagnostics or exposing a provider exception.
@@ -2535,13 +2602,15 @@ def _run_cli(args, report=None):
                 if report is not None:
                     report["generation"] = dict(model=args.model, prompt_tokens=prompt,
                                                 completion_tokens=completion, total_tokens=total)
-                    if args.openai and exc.prompt_cache:
+                    if (args.openai or args.anthropic) and exc.prompt_cache:
                         report["generation"]["prompt_tokens_details"] = exc.prompt_cache
                 print(f"The provider reported {total} tokens for incomplete generation with {args.model}.")
             if getattr(args, "diagnostics", False):
-                report["generation_error"] = ("incomplete_reply" if isinstance(exc, IncompleteCompletionError)
-                                              else "provider_error")
-                print("Diff generation failed. No proposal saved or applied.")
+                incomplete = isinstance(exc, IncompleteCompletionError)
+                # These messages are ours. A provider's could quote the prompt.
+                detail = f" {exc}" if incomplete and args.anthropic else ""
+                report["generation_error"] = "incomplete_reply" if incomplete else "provider_error"
+                print(f"Diff generation failed. No proposal saved or applied.{detail}")
             else:
                 print(f"Diff generation failed. No proposal saved or applied. {exc}")
             return 1

@@ -18,7 +18,8 @@ from patchling import _apply_options
 from patchling._diagnostics import cli_diagnostics
 from patchling.applydiff import LocalMatchError, _apply_local
 from patchling.core import (
-    _add_anchored_context_option, _add_local_first_option, _add_openai_option, _effort, _OPENAI_MODEL,
+    _add_anchored_context_option, _add_local_first_option, _add_provider_options, _check_claude_options,
+    _claude, _effort, _OPENAI_MODEL,
     smart_apply_patch, color_code_diff,
     _try_cli_match, SmartApplyError,
 )
@@ -31,7 +32,7 @@ def parse_arguments():
         description="Apply a reviewed patch. By default ordinary edits are sent to a model. Use --check or --local-only to stay offline."
     )
     parser.add_argument('--version', action='version', version=f'%(prog)s {__version__}')
-    _add_openai_option(parser)
+    _add_provider_options(parser)
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--resume", metavar="DIR", help="Revalidate and continue a private recovery checkpoint.")
     _apply_options.add_options(parser, generating=False)
@@ -91,6 +92,10 @@ def parse_arguments():
         parser.error("--max_tokens must be positive.")
     if args.openai and args.applymodel is None and not args.resume:
         args.applymodel = _OPENAI_MODEL
+    if args.anthropic:
+        _check_claude_options(parser, args, generating=False)
+        if args.applymodel is None and not args.resume:
+            args.applymodel = _claude.MODEL
     return args
 
 def main():

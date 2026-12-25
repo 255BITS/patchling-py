@@ -109,6 +109,29 @@ OpenAI offers [discounted model tokens on eligible requests](https://developers.
 
 `--generation-timeout` replaces the entire client deadline in seconds, including the polling allowance. A shorter timeout can leave a paid proposal running after the CLI exits. Filtering and repair keep their usual pricing and deadlines.
 
+## Direct Claude
+
+With `--anthropic`, generation, corrections and repair use the Claude Messages API at `https://api.anthropic.com`. The key comes from `CLAUDE_API_KEY`, or `ANTHROPIC_API_KEY` if that is empty. The CLI ignores Patchling and GPTDIFF key, model and base URL settings for that invocation. Each role defaults to `claude-sonnet-5-6`. This flag is newer than 0.9.9, so check `patchling --help` for it. Install the client first:
+
+```bash
+pip install 'patchling[anthropic]'
+```
+
+This example sends the selected text to Anthropic and **writes edits immediately**. Run in a disposable copy. Generation and repair can each incur charges.
+
+```bash
+patchling "Update the error page and its test" src/ tests/ --anthropic --apply --local-first \
+  --reasoning-effort medium --apply-reasoning-effort low --max_tokens 128000
+```
+
+* Efforts are `low`, `medium`, `high`, `xhigh` and `max`. Omit the flag to use the model's default.
+* Replies are streamed. `--generation-timeout` limits the whole generation, and is checked as the reply arrives.
+* Thinking counts toward `--max_tokens`, and the log shows its share. If a reply reaches the limit before its patch is complete, lower the effort. Generation defaults to 64,000 tokens. Repairs add 16,000 to the usual size.
+* Busy and failed connections are retried only before a reply starts. A reply that is cut off, refused or lost is never applied or requested again.
+* `--openai`, `--filter-relevant`, `--temperature` and `--anthropic_budget_tokens` cannot be combined with it.
+
+When Claude rejects a request, `generation_error` in the receipt names the error type, such as `rate_limit_error` or `credit_balance`, and `generation_http_status` has the status. The provider's own message is not shown because it could quote your files.
+
 ## Scope and options
 
 With no paths, Patchling scans the current directory. A directory scan skips symlinks, Git metadata and undecodable text. Built-in patterns exclude dotfiles, `prompt.txt`, `diff.patch` and some document and patch formats. The scanner reads Git-style patterns from `.gitignore` and then `.gptignore` in the working directory. A later `!` rule can re-include an ignored file if its parent is scanned.
@@ -127,6 +150,7 @@ Use `--call` to review edits to files with multiple hard links. Before applying,
 | --- | --- |
 | `--model ID` | Generation model, overriding `PATCHLING_MODEL` |
 | `--openai` | Use the direct OpenAI credential, endpoint and defaults for all model requests |
+| `--anthropic` | Use the direct Claude credential, endpoint and defaults for all model requests. See [direct Claude](#direct-claude) |
 | `--reasoning-effort VALUE` | Effort for generation only |
 | `--openai-background` | With `--openai`, submit one diff through the Responses API and poll for completion |
 | `--openai-completion-window {soonest,2h,8h}` | With `--openai-background`, select a completion target for diff generation. Defaults to `soonest` |
@@ -230,7 +254,7 @@ contain source text.
   retains any reported token counts. In that case `ok` is false, `apply` is
   null and the CLI discards the partial proposal. Include these counts when
   adding up the cost of retries.
-* With `--openai`, `generation.prompt_tokens_details` can include
+* With `--openai` or `--anthropic`, `generation.prompt_tokens_details` can include
   `cached_tokens` (reads) and `cache_write_tokens` (writes). Both count
   toward `prompt_tokens`. With 600 input tokens, 250 reads and 50 writes,
   300 input tokens remain at the ordinary rate. Missing counts are unknown.
