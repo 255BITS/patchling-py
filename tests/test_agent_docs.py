@@ -175,10 +175,10 @@ def test_documented_mcp_call(page, tmp_path):
     root = workspace.open_root(tmp_path)
     try:
         mcp = server.create_server(root)
-        _, result = asyncio.run(mcp.call_tool("apply_patch", call))
+        result = asyncio.run(mcp.call_tool("apply_patch", call)).structured_content
         assert (result, note.read_bytes()) == ({"changed": ["note.txt"], "methods": {"note.txt": "exact"}}, b"new\n")
         note.write_bytes(b"other\n")
-        _, result = asyncio.run(mcp.call_tool("apply_patch", call))
+        result = asyncio.run(mcp.call_tool("apply_patch", call)).structured_content
         assert result["changed"] == [] and note.read_bytes() == b"other\n"
         assert result["error"].keys() == {"code", "path", "reason", "source_line"}
     finally:
