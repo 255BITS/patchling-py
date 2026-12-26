@@ -173,6 +173,12 @@ For the library, pass `model=`, `api_key=` or `base_url=` to override settings p
 - [Python notebook in Colab](https://colab.research.google.com/github/255BITS/patchling-examples/blob/master/notebooks/catalog.ipynb) for editing a three-file catalog and filtering a larger tree. It runs without a key after installation. Set `LIVE = True` to use NanoGPT.
 - [Framework examples](https://github.com/255BITS/patchling-py/blob/main/examples/integrations/README.md) for OpenAI Agents SDK, Claude Agent SDK and LangChain. [MCP server](https://github.com/255BITS/patchling-py/blob/main/mcp-server/README.md) for editor integrations.
 
+## Getting help
+
+[Report bugs on GitHub](https://github.com/255BITS/patchling-py/issues) with a minimal example.
+
+Want your Python agent to wait for approval before writing the results of `smartapply` to disk? [Contact 255labs for paid integration support](https://255labs.xyz/consulting/ai/ai-agents.html?project=patchling-py#contact).
+
 ## Testing and documentation
 
 ```bash
