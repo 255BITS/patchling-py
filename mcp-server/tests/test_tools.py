@@ -5,7 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from mcp.server.fastmcp.exceptions import ToolError
+from mcp.server.mcpserver.exceptions import ToolError
 from patchling_mcp import patches, server, workspace
 
 DIFF = "--- a/note.txt\n+++ b/note.txt\n@@ -1 +1 @@\n-old\n+new\n"
@@ -23,8 +23,7 @@ def work(tmp_path, monkeypatch):
     mcp = server.create_server(fd)
 
     def call(name, **arguments):
-        _, value = asyncio.run(mcp.call_tool(name, arguments))
-        return value
+        return asyncio.run(mcp.call_tool(name, arguments)).structured_content
 
     try:
         yield root, call
@@ -228,6 +227,18 @@ def test_rejection_gives_a_recovery_step_and_keeps_current_files(work, monkeypat
             call(name, goal="edit", paths=["note.txt"])
         assert "private" not in str(failure.value)
         assert (root / "note.txt").read_text() == "old\n"
+
+
+def test_an_unexpected_error_keeps_its_details_on_the_server(work, monkeypatch):
+    _, call = work
+
+    def crash(*args):
+        raise KeyError("private")
+
+    monkeypatch.setattr(server, "plan", crash)
+    with pytest.raises(ToolError) as failure:
+        call("apply_patch", diff=DIFF, files={"note.txt": "old\n"})
+    assert "private" not in str(failure.value)
 
 
 def test_missing_or_interrupted_output_never_commits_and_can_be_retried(work, monkeypatch):

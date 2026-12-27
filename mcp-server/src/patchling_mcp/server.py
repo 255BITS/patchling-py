@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import argparse
 import os
+import subprocess
 from contextlib import redirect_stdout
+from importlib import metadata
 from pathlib import Path
 from threading import Lock
 from typing import Any
 
 import anyio
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
 import patchling
@@ -18,9 +21,12 @@ import patchling
 from .patches import LocalMismatch, call_provider, check_provider_access, model_options, plan
 from .workspace import MAX_BYTES, check_scope, commit, open_root, snapshot
 
+# The MCP SDK only shows a client the text of a ToolError. These failures say what to correct.
+REPORTED = (ValueError, OSError, RuntimeError, patchling.SmartApplyError, subprocess.TimeoutExpired)
+
 
 def create_server(root_fd):
-    server = FastMCP("patchling")
+    server = MCPServer("patchling", version=metadata.version("patchling-mcp"))
     lock = Lock()
 
     async def run(fn, *args):
@@ -30,7 +36,10 @@ def create_server(root_fd):
             with lock, open(os.devnull, "w") as sink, redirect_stdout(sink):
                 return fn(*args)
 
-        return await anyio.to_thread.run_sync(call)
+        try:
+            return await anyio.to_thread.run_sync(call)
+        except REPORTED as exc:
+            raise ToolError(str(exc)) from exc
 
     def edit(diff, paths, files, goal=None, local_only=False):
         if (paths is None) == (files is None):
@@ -72,7 +81,7 @@ def create_server(root_fd):
         return result
 
     @server.tool(
-        annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=True)
+        annotations=ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=True)
     )
     async def apply_patch(
         diff: str,
@@ -90,12 +99,12 @@ def create_server(root_fd):
         return await run(edit, diff, paths, files, None, local_only)
 
     @server.tool(
-        annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=True)
+        annotations=ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=True)
     )
     async def generate_and_apply(goal: str, paths: list[str]) -> dict[str, Any]:
         """Send selected workspace files and goal to the configured model, then apply its scoped diff."""
         if not goal.strip():
-            raise ValueError("Supply a non-empty goal")
+            raise ToolError("Supply a non-empty goal")
         return await run(edit, None, paths, None, goal)
 
     def select(goal, paths):
@@ -115,12 +124,12 @@ def create_server(root_fd):
         return {"paths": list(result.files)}
 
     @server.tool(
-        annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True)
+        annotations=ToolAnnotations(read_only_hint=True, destructive_hint=False, open_world_hint=True)
     )
     async def filter_relevant(goal: str, paths: list[str]) -> dict[str, Any]:
         """Send selected workspace files to the configured relevance model and return matching paths."""
         if not goal.strip():
-            raise ValueError("Supply a non-empty goal")
+            raise ToolError("Supply a non-empty goal")
         return await run(select, goal, paths)
 
     return server

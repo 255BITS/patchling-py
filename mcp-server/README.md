@@ -124,7 +124,7 @@ async def main():
     async with stdio_client(SERVER) as streams, ClientSession(*streams) as session:
         await session.initialize()
         result = await session.call_tool("apply_patch", CALL)
-        print(result.structuredContent)
+        print(result.structured_content)
 
 
 asyncio.run(main())

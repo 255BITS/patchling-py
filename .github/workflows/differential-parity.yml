@@ -26,13 +26,13 @@ jobs:
           if [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
             echo "sha=$sha" >> "$GITHUB_OUTPUT"
           fi
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           repository: 255BITS/patchling
           ref: ${{ steps.companion.outputs.sha || 'main' }}
           path: js
           persist-credentials: false
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           path: python
           persist-credentials: false
