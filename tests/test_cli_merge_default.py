@@ -531,3 +531,40 @@ def test_a_correction_is_merged_locally(monkeypatch, provider, capsys, flags, co
                "--validate", json.dumps([sys.executable, "-c", check]), *flags) == status
     assert texts() == ("new\n" if status else "valid\n", "current\n")
     assert not provider.merges and "To let a model repair" not in capsys.readouterr().out
+
+
+REPEATED = "--- a/bad.txt\n+++ b/bad.txt\n@@ -1 +1,2 @@\n current\n+added\n"
+
+
+@TOOLS
+@pytest.mark.parametrize("flags", [(), ("--repair",), ("--model-first",), ("--anchored-context",)])
+def test_a_repeated_insertion_is_refused_without_a_request(monkeypatch, provider, capsys, tool, flags):
+    Path("bad.txt").write_text("current\nadded\nend\n")
+    assert run(monkeypatch, provider, tool, REPEATED, *flags) == 1
+    assert Path("bad.txt").read_text() == "current\nadded\nend\n"
+    assert not provider.merges
+    out = capsys.readouterr().out
+    assert "bad.txt" in out and "already" in out and "--repair" not in out
+
+
+@pytest.mark.parametrize("flags", [("--check",), ("--local-only",), ("--local-only", "--smart-match"), ("--dumb",),
+                                   ("--check", "--smart-match")])
+def test_every_local_mode_refuses_a_repeated_insertion(monkeypatch, provider, capsys, flags):
+    Path("bad.txt").write_text("current\nadded\nend\n")
+    assert run(monkeypatch, provider, "apply", REPEATED, *flags) == 1
+    assert Path("bad.txt").read_text() == "current\nadded\nend\n"
+    assert not provider.merges
+    assert "bad.txt: The added lines may already be there. No files written." in capsys.readouterr().out
+
+
+@TOOLS
+def test_a_cut_off_proposal_writes_nothing(monkeypatch, provider, capsys, tool):
+    Path("bad.txt").write_text("a\nb\nc\nd\n")
+    # Both commands find the edits, but the last hunk lacks two added rows and one old row.
+    cut = EXACT + "--- a/bad.txt\n+++ b/bad.txt\n@@ -1,4 +1,5 @@\n a\n-b\n-c\n+B\n"
+    if tool == "generate":
+        # The closing fence of the fake reply vouches for the end.
+        monkeypatch.setattr(core, "generate_diff", lambda *args, **kwargs: cut)
+    assert run(monkeypatch, provider, tool, cut) == 1
+    assert texts() == ("old\n", "a\nb\nc\nd\n")
+    assert not provider.merges and "cut off" in capsys.readouterr().out

@@ -36,8 +36,9 @@ import warnings
 from ._diagnostics import cli_diagnostics, diagnostic_logger
 from . import _apply_options, _background, _claude, _completion
 from ._errors import PatchError
-from ._hunks import check_groups, plan_section, reason_code
+from ._hunks import check_groups, check_sections, check_targets, plan_section, reason_code
 from ._lazy import bind_exports, lazy_names
+from ._partial import apply_partial
 from ._completion import IncompleteCompletionError
 from .editblocks import is_parsed_edit_block, read_edit_blocks, replay_edit_blocks
 from .applydiff import (
@@ -53,13 +54,13 @@ from .applydiff import (
     extract_diff_blocks,
     parse_diff_per_file,
     _disk_targets,
+    _has_hunk,
     _has_rows,
     _parse_groups,
     _patch_groups,
     _ProjectFiles,
-    apply_patch_to_content,
-    apply_adapted_identifiers,
-    apply_changes_only,
+    apply_drifted,
+    apply_exact,
     llm_output_respects_diff,
     output_collapsed,
     write_files,
@@ -454,7 +455,8 @@ def call_llm(
     max_retries: int = 3,
     _single_request: bool = False,
 ) -> Any:
-    api_key = _provider_key(api_key)
+    """Request one chat completion. `PATCHLING_LLM_API_KEY` is used if `api_key` is None."""
+    api_key = _provider_key(resolve_api_key(api_key))
     if _uses_anthropic_messages(base_url):
         request = _anthropic_request(api_key, model, messages, max_tokens, temperature, budget_tokens, timeout)
 
@@ -621,13 +623,14 @@ def call_llm_for_diff(
 ) -> tuple[str, str, int, int, int]:
     if call_llm is None:
         from .core import call_llm
+        api_key = resolve_api_key(api_key)  # Only for the built-in client.
 
     start_time = time.monotonic()
     base_url = resolve_base_url(base_url)
     request = _diff_request(system_prompt, user_prompt, files_content, model, base_url, images,
                             temperature, max_tokens, budget_tokens, on_token, timeout, _cli_logger,
                             reasoning_effort=reasoning_effort)
-    response = call_llm(api_key=resolve_api_key(api_key), base_url=base_url, **request)
+    response = call_llm(api_key=api_key, base_url=base_url, **request)
     return _parse_diff_response(response, start_time, on_usage, _cli_logger, _cli_cache)
 
 
@@ -897,7 +900,6 @@ async def agenerate_diff(
     prepend, encoded_images, legacy_file = await asyncio.to_thread(_generation_files, prepend, images)
     system_prompt, model, budget = _generation_inputs(model, prepend, anthropic_budget_tokens, legacy_file)
     start_time = time.monotonic()
-    api_key = resolve_api_key(api_key)
     base_url = resolve_base_url(base_url)
     request = await asyncio.to_thread(
         _diff_request, system_prompt, goal, environment, model, base_url,
@@ -905,7 +907,7 @@ async def agenerate_diff(
         reasoning_effort=reasoning_effort,
     )
     if call_llm is None:
-        async with _async_completion(api_key, base_url, max_retries=3) as complete:
+        async with _async_completion(resolve_api_key(api_key), base_url, max_retries=3) as complete:
             response = await complete(**request)
     else:
         response = await call_llm(api_key=api_key, base_url=base_url, **request)
@@ -994,6 +996,7 @@ def smartapply(
     timeout: float | None = None,
     concurrency: int = _DEFAULT_APPLY_CONCURRENCY,
     anchored_context: bool = False,
+    local_only: bool = False,
 ) -> dict[str, str]:
     """Apply unified diffs or path-labelled Aider edit blocks to file contents.
     
@@ -1015,6 +1018,7 @@ def smartapply(
         timeout: Provider request timeout in seconds for each file
         concurrency: Maximum files processed at once (default 8)
         anchored_context: Try unique comment gaps and complete postimages locally
+        local_only: Never ask a model. Refuse an edit that no local step can place
         base_url: Optional API base URL override
 
     Returns:
@@ -1045,7 +1049,7 @@ def smartapply(
     return _run_smartapply(
         diff_text, files, model, api_key, base_url, max_tokens,
         concurrency=concurrency, timeout=timeout, reasoning_effort=reasoning_effort, raise_errors=True,
-        anchored_context=anchored_context,
+        anchored_context=anchored_context, local_only=local_only,
     ).files
 
 
@@ -1061,6 +1065,7 @@ def smartapply_detailed(
     timeout: float | None = None,
     concurrency: int = _DEFAULT_APPLY_CONCURRENCY,
     anchored_context: bool = False,
+    local_only: bool = False,
 ) -> SmartApplyDetailedResult:
     """Apply every parsed file and return its outcome in diff order.
 
@@ -1069,7 +1074,7 @@ def smartapply_detailed(
     return _run_smartapply(
         diff_text, files, model, api_key, base_url, max_tokens,
         concurrency=concurrency, timeout=timeout, reasoning_effort=reasoning_effort, raise_errors=False,
-        anchored_context=anchored_context,
+        anchored_context=anchored_context, local_only=local_only,
     )
 
 
@@ -1095,6 +1100,15 @@ class _RepairBatch:
             raise _RepairSkipped(self.reason)
 
 
+def _needs_model(path, original, patch):
+    """Why no local step can place a patch. The report on its first refused hunk says most."""
+    hunks = apply_partial(patch, {path: original or ""}).hunks
+    hunk = next((hunk for hunk in hunks if hunk.code in ("no_match", "ambiguous")), None)
+    what = f"hunk {hunk.index}" if hunk else "an edit"
+    return SmartApplyError(f"{path}: cannot place {what} without a model." + (f" {hunk.message}" if hunk else ""),
+                           hunk.code if hunk else "no_match", path)
+
+
 def _run_smartapply(
     diff_text: str,
     files: Mapping[str, str],
@@ -1108,6 +1122,7 @@ def _run_smartapply(
     reasoning_effort: str | None,
     raise_errors: bool,
     anchored_context: bool,
+    local_only: bool,
 ) -> SmartApplyDetailedResult:
     _validate_apply_concurrency(concurrency)
     check_arguments("smartapply", diff_text, files)
@@ -1130,9 +1145,13 @@ def _run_smartapply(
 
     def apply_file(path, original, patch):
         _check_smartapply_path(path, files)
+        if anchored_context and not raise_errors:  # Otherwise every file was checked above.
+            _check_anchored([(path, [patch])], check_sections)
         local = _smart_match(path, original, patch, anchored_context)
         if local is not None:
             return local
+        if local_only:
+            raise _needs_model(path, original, patch)
         updated = _model_repair(
             path, original or "", patch, model, batch=batch, api_key=api_key, base_url=base_url,
             max_tokens=max_tokens, timeout=timeout, reasoning_effort=reasoning_effort,
@@ -1144,7 +1163,7 @@ def _run_smartapply(
         try:
             status, content = "clean", originals[path]
             if anchored_context and not raise_errors:
-                _check_anchored_groups([file_patch], files)
+                _check_anchored([file_patch], check_targets, files)
             for patch in sections:
                 step, content = apply_file(path, content, patch)
                 if step in ("llm", "deleted") or status in ("clean", "deleted"):
@@ -1175,9 +1194,9 @@ def _validate_apply_concurrency(concurrency):
         raise ValueError("concurrency must be a positive integer")
 
 
-def _check_anchored_groups(groups, files):
+def _check_anchored(groups, check, *args):
     try:
-        check_groups(groups, files)
+        check(groups, *args)
     except PatchError as exc:
         raise SmartApplyError(str(exc), exc.code, exc.path) from exc
 
@@ -1189,7 +1208,7 @@ def _smartapply_patches(diff_text, files, anchored_context, *, check=True):
         raise SmartApplyError(str(exc), exc.code, exc.path) from exc
     check_contents(parsed_diffs, files)
     if anchored_context and check:
-        _check_anchored_groups(parsed_diffs, files)
+        _check_anchored(parsed_diffs, check_groups, files)
     if not parsed_diffs and read_edit_blocks(diff_text) is not None:
         raise SmartApplyError("incomplete or unlabelled edit block", "invalid_patch")
     logger.debug("%s\nSMARTAPPLY\n%s\n%s", "-" * 40, diff_text, "-" * 40)
@@ -1203,47 +1222,54 @@ def _check_smartapply_path(path, files):
         raise SmartApplyError(f"{path}: {exc}", exc.code, path) from exc
 
 
-def _try_local_apply(path, original, patch):
+def _try_local_apply(path, original, patch, nearest=False):
+    """Match without a model. `nearest` takes the nearest of several equal places if the line number names none."""
     try:
         if is_parsed_edit_block(patch):
             return "clean", replay_edit_blocks(original, read_edit_blocks(patch, single_file=True) or [])
         operation = _check_file_operation(original, patch)
+        if operation is not None:
+            return operation
+        # Both refuse added lines that may already be there. A repair cannot tell either.
+        clean = apply_exact(original, patch, nearest=nearest)
+        if clean is not None:
+            return "clean", clean
+        adapted = apply_drifted(original or "", patch)
     except PatchError as exc:
         raise SmartApplyError(f"{path}: {exc}", exc.code, path) from exc
-    if operation is not None:
-        return operation
-    clean = apply_patch_to_content(original, patch, marker_wins=False)
-    if clean is not None:
-        return "clean", clean
-    adapted = apply_adapted_identifiers(original, patch)
-    if adapted is None:
-        adapted = apply_changes_only(original, patch)
-    if adapted is not None:
-        return "adapted", adapted
-    return None
+    return None if adapted is None else ("adapted", adapted)
 
 
 def _smart_match(path, original, patch, anchored_context):
     if not anchored_context:
         return _try_local_apply(path, original, patch)
     plan = None
-    if not _file_operation(patch) and not is_parsed_edit_block(patch):
-        if original is None:
+    if _file_operation(patch):
+        try:
+            operation = _check_file_operation(original, patch, anchored=True)
+        except PatchError as exc:
+            raise SmartApplyError(f"{path}: {exc}", exc.code, path) from exc
+        if operation is not None:
+            return operation
+    elif not is_parsed_edit_block(patch):
+        plan = plan_section(original or "", patch, path)
+        if original is None and (not _has_hunk(patch) or plan.unsafe != "malformed_hunk"):
             # Additions alone can still create the file.
             if _has_rows(patch, (" ", "-")):
                 raise SmartApplyError(f"{path}: Missing file", "missing_file", path)
-        else:
-            plan = plan_section(original, patch, path)
+            plan = None
         if plan and plan.unsafe:
             # Only an insertion without context is unsafe for lack of an anchor.
             code = "invalid_patch" if plan.unsafe == "no_anchor" else reason_code(plan.unsafe)
             raise SmartApplyError(f"{path}: unsafe or ambiguous hunk", code, path)
+        if plan and plan.adds_below_end():
+            raise SmartApplyError(f"{path}: content after the end-of-file marker", "invalid_patch", path)
     match = _try_cli_match(path, original, patch, anchored_context=True, plan=plan, edge_context=False)
     # Keep the in-memory status vocabulary unchanged.
     return ("adapted", match[1]) if match and match[0] == "anchored" else match
 
 
-def _try_cli_match(path, original, patch, *, anchored_context=False, plan=None, edge_context=True):
+def _try_cli_match(path, original, patch, *, anchored_context=False, plan=None, edge_context=True, nearest=False):
     """The complete model-free part of --local-first, also used to replay a saved proposal."""
     if anchored_context and original is not None and not _file_operation(patch) and not is_parsed_edit_block(patch):
         plan = plan or plan_section(original, patch, path)
@@ -1262,14 +1288,11 @@ def _try_cli_match(path, original, patch, *, anchored_context=False, plan=None, 
         if plan.complete:
             # The nearest match can differ from the only site the plan allows.
             text = plan.replay()
-            direct = apply_patch_to_content(original, patch, marker_wins=False)
-            # Only the plan lets an end-of-file marker select a copy against the line number.
-            by_marker = (direct is None and any(marked for d in plan.decisions for _, _, marked in d.ops)
-                         and all(d.record["method"] == "exact" for d in plan.decisions))
-            return "clean" if by_marker or text == direct else "anchored", text
-        if postimage:
+            direct = apply_exact(original, patch, nearest=nearest)
+            return "clean" if text == direct else "anchored", text
+        if postimage and edge_context:
             return None
-    operation = _try_local_apply(path, original, patch)
+    operation = _try_local_apply(path, original, patch, nearest)
     if operation is None and original and edge_context:
         matched = _apply_unified(original, patch, exact_positions=False, edge_context=True,
                                  anchored_context=anchored_context)
@@ -1285,7 +1308,7 @@ def _record_applied_file(result, path, status, content):
         result[path] = content
 
 
-def _apply_locally(diff_text, files, anchored_context=False):
+def _apply_locally(diff_text, files, anchored_context=False, local_only=False):
     result = dict(files)
     pending = []
     for path, sections in _smartapply_patches(diff_text, files, anchored_context):
@@ -1294,6 +1317,8 @@ def _apply_locally(diff_text, files, anchored_context=False):
         for index, patch in enumerate(sections):
             local = _smart_match(path, original, patch, anchored_context)
             if local is None:
+                if local_only:
+                    raise _needs_model(path, original, patch)
                 pending.append((path, original or "", sections[index:]))
                 break
             status, content = local
@@ -1315,13 +1340,17 @@ async def asmartapply(
     timeout: float | None = None,
     concurrency: int = _DEFAULT_APPLY_CONCURRENCY,
     anchored_context: bool = False,
+    local_only: bool = False,
 ) -> dict[str, str]:
-    """Apply a diff in memory, awaiting model calls for unresolved files."""
+    """Apply a diff in memory, awaiting model calls for unresolved files.
+
+    `local_only` refuses such a file instead, and makes no request.
+    """
     _validate_apply_concurrency(concurrency)
     check_arguments("asmartapply", diff_text, files)
     if model is None:
         model = resolve_model(None)
-    result, pending = await asyncio.to_thread(_apply_locally, diff_text, files, anchored_context)
+    result, pending = await asyncio.to_thread(_apply_locally, diff_text, files, anchored_context, local_only)
     if not pending:
         return result
 
@@ -2042,9 +2071,12 @@ def smart_apply_patch(project_dir, diff_text, user_prompt, args, original_files=
                     if local_first:
                         operation = _try_cli_match(file_path, updated_content, file_diff,
                                                    anchored_context=getattr(args, "anchored_context", False),
-                                                   plan=plan)
+                                                   plan=plan, nearest=True)
                     else:
                         operation = _check_file_operation(updated_content, file_diff)
+                        if operation is None:
+                            # Refuse added lines that may already be there. No reply can settle that.
+                            _try_local_apply(file_path, updated_content, file_diff, True)
                     if operation is not None:
                         if local_first and operation[0] == "clean":
                             notes.extend(number_notes(file_path, updated_content, file_diff))

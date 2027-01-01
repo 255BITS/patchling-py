@@ -9,13 +9,14 @@ from __future__ import annotations
 from bisect import bisect_left
 from collections.abc import Mapping
 from contextlib import suppress
+from dataclasses import dataclass, field
 from datetime import datetime
 from functools import cache, cached_property
 from heapq import merge
-from itertools import islice
+from itertools import groupby, islice
 from operator import add
 from pathlib import Path
-from typing import NamedTuple
+from typing import Any, NamedTuple
 import codecs
 import difflib
 import errno
@@ -29,13 +30,15 @@ from collections import Counter, defaultdict
 from ._diagnostics import diagnostic_logger
 from ._errors import PatchError, UnsafePathError
 from .editblocks import (
-    BLANK, SEARCH, apply_edit_blocks, framing as _framing, header_pair, is_parsed_edit_block, read_edit_blocks, replay_edit_blocks, starts_file,
+    _FENCE, BLANK, DIVIDER, REPLACE, SEARCH, _info_target, apply_edit_blocks, framing as _framing, header_pair,
+    is_parsed_edit_block, label_name, names_path, read_edit_blocks, replay_edit_blocks, starts_file, starts_patch,
 )
 
 # Same separators as extractDiffBlocks in 255BITS/patchling (src/text.js).
 # str.splitlines() also splits on vertical tab and unicode separators, which
 # would diverge from that reference.
 _LINE_BREAK = re.compile(r"\r\n|\r|\n")
+_LF_HEADER = re.compile(r"(?:\A|(?<=[\r\n]))(?:diff --git |--- |@@|\*\*\* Begin Patch)[^\r\n]*\n")
 _GIT_INDEX = re.compile(r"index [0-9a-f]+\.\.[0-9a-f]+(?: [0-7]+)?")
 _DELETE_HEADER = re.compile(r"\+{2,3}[ \t\v\f]+/dev/null(?:\t.*|[ \r\v\f]*)")
 _CREATE_HEADER = re.compile(r"-{2,3}[ \t\v\f]+/dev/null(?:\t.*|[ \r\v\f]*)|new file mode [0-7]+")
@@ -121,17 +124,18 @@ def extract_diff_blocks(text: str | None) -> list[str]:
         blocks.append("\n".join(current) + "\n" if current else "")
 
     # Keep CR bytes in Git payload lines when the patch itself uses LF.
-    lines = text.split("\n") if _literal_cr(text) else _LINE_BREAK.split(text)
+    literal_cr = "\r" in text and _LF_HEADER.search(text)
+    lines = text.split("\n") if literal_cr else _LINE_BREAK.split(text)
     for line in lines:
-        stripped = line.strip(BLANK)
+        stripped = line.strip(_JS_BLANK)
         if not in_block:
-            if stripped.startswith("```") and stripped[3:].strip(BLANK) == "diff":
+            if stripped.startswith("```") and stripped[3:].strip(_JS_BLANK) == "diff":
                 in_block = True
                 indent = line[:line.index("```")]
                 current = []
             continue
         # A space-prefixed Markdown fence inside a hunk is source context.
-        if line.rstrip(BLANK) in ("```", indent + "```"):
+        if line.rstrip(_JS_BLANK) in ("```", indent + "```"):
             flush()
             in_block = False
             current = []
@@ -143,7 +147,44 @@ def extract_diff_blocks(text: str | None) -> list[str]:
     return blocks
 
 
-def _prefer_fenced_diff_blocks(diff_text):
+class Label(NamedTuple):
+    """A line that names a file, although it is no complete header."""
+
+    name: str
+    line: str
+
+
+class Part(NamedTuple):
+    """One file section of a reply.
+
+    Only a caller that reports on each hunk gets the `error` of a section that
+    cannot be used. `bare` marks hunks without a complete header, as in an Update
+    File. `label` is a line above them that names a file all the same.
+    """
+
+    path: str | None
+    patch: str
+    error: PatchError | None = None
+    bare: bool = False
+    label: Label | None = None
+
+
+@dataclass
+class Salvage:
+    """What a caller that reports on each hunk gets in place of an error.
+
+    `files` has the files that a label can name. `cut_off` tells that rows can be
+    missing at the end, `fenced` that the patch is the content of fences. `outside`
+    collects the text that belongs to no section, with the number of edits above it.
+    """
+
+    files: Any
+    cut_off: bool = False
+    fenced: bool = False
+    outside: list[list] = field(default_factory=list)
+
+
+def _prefer_fenced_diff_blocks(diff_text, complete=False, salvage=None):
     """Use ```diff fence bodies when present; otherwise keep the raw diff.
 
     Multiple fences are joined the same way the JS callLlmForDiff path joins
@@ -155,55 +196,336 @@ def _prefer_fenced_diff_blocks(diff_text):
     # So can the commit message in front of one.
     if re.match(r"(?:diff --git |a/|---?[ \t\r\n\v\f]|@@|\*\*\* Begin Patch)", diff_text.lstrip(BLANK)):
         return diff_text
-    header = re.compile(r"(?:\A|(?<=[\r\n]))(?:diff --git |--- [^\r\n]*(?:\r\n|\r|\n)\+\+\+ |\*\*\* Begin Patch)")
+    header = re.compile(r"(?:\A|(?<=[\r\n]))(?:diff --git |--- [^\r\n]*(?:\r\n|\r|\n)\+\+\+ |\*\*\* Begin Patch[ \t\v\f]*(?=[\r\n]|\Z))")
     first = header.search(diff_text)
     if first:
         fence = re.search(r"(?:\A|(?<=[\r\n]))[ \t]*```[^\r\n]*", diff_text)
         # A fence at column 0 is not a hunk row. It still overrides a raw sketch.
         if fence is None or first.start() < fence.start() and not re.match(r"```[ \t]*diff\b", fence[0]):
             return diff_text
-    text, rest = _label_patch_fences(diff_text)
+    text, rest, unclosed, around = _label_patch_fences(diff_text, salvage)
     blocks = extract_diff_blocks(text)
     if not blocks or first and not any(header.search(b) or re.search(r"(?:\A|(?<=[\r\n]))@@", b) for b in blocks):
         return diff_text
+    if unclosed and not complete and salvage is None:
+        raise PatchError("Unclosed diff fence")
     outside = next((i for i, line in enumerate(rest) if line == SEARCH or _starts_patch(rest, i)), None)
     if outside is not None and (rest[outside].startswith(("<", "*"))
-                                or any(line.startswith("@@") for line in rest[outside:])):
+                                or salvage is None and any(line.startswith("@@") for line in rest[outside:])):
         raise PatchError("Edits outside the diff fences")
+    if salvage is not None:
+        salvage.cut_off, salvage.fenced, salvage.outside = unclosed, True, around
     return (_framing(blocks[0]) or "\n").join(blocks)
 
 
 def _starts_patch(lines, i):
-    return lines[i].startswith(("diff --git ", "*** Begin Patch")) or header_pair(lines, i) is not None
+    return (lines[i].startswith("diff --git ") or lines[i].rstrip(BLANK) == "*** Begin Patch"
+            or header_pair(lines, i) is not None)
 
 
-def _label_patch_fences(text):
+def _count_edits(lines):
+    """The number of edits in one section. Without a hunk, it is one edit."""
+    return sum(line.startswith("@@") for line in lines) or 1
+
+
+def _label_patch_fences(text, salvage=None):
     """Models also wrap a patch in a bare or ```patch fence. Label these like ```diff fences.
 
-    Also return the lines below the first of them which belong to none.
+    Also return the lines below the first of them which belong to none, whether the
+    last one is never closed, and the text around all of them (see Salvage.outside).
     """
-    lines = text.split("\n")
+    eol = "\r" if salvage is not None and "\n" not in text else "\n"
+    lines = text.split(eol)
     rest = []
+    outside = [[0, []]]
     indent = None
     found = other = False
+    start = above = 0
     for i, line in enumerate(lines):
         fence = line.strip(BLANK)
         info = fence[3:].strip(BLANK) if fence.startswith("```") else None
         if indent is not None:
             if line.rstrip(BLANK) in ("```", indent + "```"):
                 indent = None
+                above += _count_edits(lines[start:i])
             continue
-        body = next((j for j in range(i + 1, len(lines)) if lines[j].strip(BLANK)), i) if info in ("", "patch") else i
-        if info == "diff" or not other and body > i and _starts_patch(lines, body):
+        body = next((j for j in range(i + 1, len(lines)) if lines[j].strip(BLANK)), i) if info in ("", "patch", "diff") else i
+        below = body > i and _starts_patch(lines, body)
+        if info == "diff" or not other and below:
             indent = line[:line.index("```")]
             lines[i] = indent + "```diff"
-            found, other = True, False
+            # Keep a label that names the file of a hunk without a header.
+            named = salvage is None or below or _loose_name(next((row for row in lines[i + 1:] if row.strip(BLANK)), ""), salvage.files)
+            label = None if named else _last_label(outside[-1][1], salvage.files)
+            if label:
+                lines[i] += eol + label.line
+                # Nothing else has this name, so the line is no edit of its own.
+                text = outside[-1][1]
+                row = len(text) - 1 - text[::-1].index(label.line)
+                if not any(below.strip(BLANK) for below in text[row + 1:]):
+                    del text[row:]
+            outside.append([0, []])
+            found, other, start = True, False, i
             continue
+        outside[-1][0] = above
+        outside[-1][1].append(line)
         if info is not None:
             other = not other or fence != "```"
         if found:
             rest.append(line.rstrip(BLANK))
-    return "\n".join(lines), rest
+    return eol.join(lines), rest, indent is not None, outside
+
+
+# One half of a header pair, or a line of another format that names the file.
+_LONE_HEADER = re.compile(r"(?:---|\+\+\+|(Index:|\*\*\* (?:Add|Delete|Update) File:))[ \t]+([^\t]+)")
+_DELETES = "*** Delete File:"
+
+
+def _loose_name(line, files):
+    """The file that a line names, although it is no complete header, or None."""
+    match = _LONE_HEADER.match(line)
+    if not match:
+        return label_name(line, files)
+    try:
+        name = _git_name(match[2].rstrip(BLANK))
+    except PatchError:
+        return None
+    if match[1] or name == "/dev/null" or files.get(name) is not None:
+        return name
+    # "--- old" can also be a removed comment, or a line between two paragraphs.
+    return re.sub("^[ab]/", "", name) if re.match("[ab]/.", name) or names_path(name) else None
+
+
+def _last_label(lines, files):
+    for line in reversed(lines):
+        name = _loose_name(line, files)
+        if name:
+            return Label(name, line)
+    return None
+
+
+def _loose_end(lines, i, files=None):
+    """The end of the hunk rows from `i` on, without blank rows below them. With `files`, a line that names one ends them."""
+    start = i
+    while (i < len(lines) and (not lines[i] or lines[i][0] in "-+ \\" or lines[i].rstrip(BLANK) == _END_OF_FILE)
+           and not header_pair(lines, i)
+           and not (files is not None and _is_header_line(lines[i]) and _loose_name(lines[i], files))):
+        i += 1
+    while i > start and not lines[i - 1].strip(BLANK):
+        i -= 1
+    return i
+
+
+def _is_changed(line):
+    return line.startswith(("-", "+"))
+
+
+def _starts_rows(lines, i, certain):
+    """In prose, a row with a - or + can be an item of a list. A removed row above an added one is an edit."""
+    return _is_changed(lines[i]) and (
+        certain or lines[i][0] == "-" and i + 1 < len(lines) and lines[i + 1].startswith("+"))
+
+
+def _is_header_line(line):
+    """A line of a patch. Unlike a label in prose, it cannot be followed by a list."""
+    return re.match(r"(?:---|\+\+\+|\*\*\*)[ \t]", line) is not None
+
+
+@dataclass
+class LooseEdit:
+    """One edit in text without a usable structure.
+
+    `path` is the file that the text names, and `head` the lines that name it. They
+    are `complete` if they are a header that every function can read.
+    """
+
+    path: str | None
+    head: list[str]
+    complete: bool
+    text: str
+
+
+class _Scanner:
+    """Find every edit in text without a usable structure, whatever its format."""
+
+    def __init__(self, lines, files, source):
+        self.lines = lines
+        self.files = files
+        self.source = source  # The lines as they stand in the reply
+        self.edits = []
+        self.path = None
+        self.head = []
+        self.complete = False
+        self.named = -1  # The line that named the file
+        self.pending = False  # No edit follows the header yet.
+        self.rows = False  # Rows below this line need no @@ line.
+
+    def add(self, start, end, head=None):
+        text = "\n".join(self.source[start:end])
+        self.edits.append(LooseEdit(self.path, self.head if head is None else head, self.complete, text))
+        self.pending = False
+
+    def close(self):
+        if self.pending:
+            self.edits.append(LooseEdit(self.path, [], self.complete, "\n".join(self.head)))
+        self.pending = False
+
+    def enter(self, path, head, row, is_header=False):
+        self.close()
+        self.path, self.head, self.named = path, head, row
+        self.complete = self.pending = self.rows = is_header
+
+    def unmarked(self, i):
+        lines = self.lines
+        return (i < len(lines) and lines[i].strip(BLANK) != "" and not lines[i].startswith(("@@", "***"))
+                and lines[i] != SEARCH and not _FENCE.fullmatch(lines[i]) and not starts_file(lines, i)
+                and not _loose_name(lines[i], self.files))
+
+    def rows_end(self, i):
+        """Rows in the middle can lack their markers."""
+        lines = self.lines
+        end = following = _loose_end(lines, i, self.files)
+        while self.unmarked(following):
+            following += 1
+            if following < len(lines) and lines[following].startswith(("-", "+", " ", "\\")):
+                following = end = _loose_end(lines, following, self.files)
+        return end
+
+    def scan(self):
+        lines, source, files = self.lines, self.source, self.files
+        fence = None
+        last = -1  # The last line with text
+        i = 0
+        while i < len(lines):
+            line, pair = lines[i], header_pair(lines, i)
+            directive = re.match(r"\*\*\* (Add|Delete|Update) File:", line)
+            opened = _FENCE.fullmatch(line) if fence is None else None
+            end = i + 1
+            if line == SEARCH:
+                while end < len(lines) and lines[end - 1] != REPLACE and lines[end] != SEARCH:
+                    end += 1
+                self.add(i, end)
+            elif pair:
+                path = _attempt(_unified_target, *pair, None, False, files)
+                if self.pending and self.head and _is_git_header(self.head[0]):
+                    self.path = path if self.path is None else self.path
+                    self.head += source[i:i + 2]
+                    self.rows = True
+                else:
+                    self.enter(path, source[i:i + 2], i, True)
+                end = i + 2
+            elif _is_git_header(line):
+                target = _attempt(_git_target, line)
+                self.enter(target and target[0], [source[i]], i, True)
+            elif self.pending and (_GIT_METADATA.fullmatch(line) or line.startswith(_UNSUPPORTED)):
+                self.head.append(source[i])
+            elif _is_signature(lines, i):
+                self.rows = False
+            elif re.match(r"[ \t]*@@", line):
+                counted = _counted_hunk_end(lines, i, lambda row: _names_one_file(lines, row))
+                if counted is None:
+                    end = self.rows_end(end)
+                else:
+                    end = counted[0]
+                    if end < len(lines) and lines[end].startswith(("-", "+", " ", "\\")) or self.unmarked(end):
+                        end = self.rows_end(end)
+                if end < len(lines) and lines[end].startswith("\\"):
+                    end += 1
+                self.add(i, end)
+            elif line.rstrip(BLANK) in ("*** Begin Patch", "*** End Patch"):
+                self.enter(None, [], i)
+            elif directive:
+                self.enter(_loose_name(line, files), [source[i]], i)
+                if directive[1] == "Add":
+                    end = self.rows_end(end)
+                while directive[1] == "Delete" and end < len(lines) and lines[end].startswith("-") and not _is_signature(lines, end):
+                    end += 1
+                if directive[1] == "Update":
+                    self.pending = self.rows = True
+                else:
+                    self.add(i, end, [])
+            elif fence is not None and line.rstrip(BLANK) == fence:
+                fence, self.rows = None, False
+            elif opened:
+                info = opened[2].strip(BLANK)
+                while end < len(lines) and lines[end].rstrip(BLANK) != opened[1]:
+                    end += 1
+                inner = lines[i + 1:end]
+                in_header = label_name(_info_target(info), files)
+                if (info not in ("diff", "patch") and (inner or end < len(lines))
+                        and not any(row == SEARCH or row.startswith("@@") or starts_patch(inner, j) for j, row in enumerate(inner))
+                        and (in_header or self.path is not None and not self.complete and last == self.named)):
+                    if in_header:
+                        self.enter(in_header, [], i)
+                    end = min(end + 1, len(lines))
+                    self.add(i, end)
+                else:
+                    fence, self.rows, end = opened[1], info in ("diff", "patch"), i + 1
+            else:
+                name = _loose_name(line, files)
+                if name:
+                    self.enter(None if name == "/dev/null" else name, [source[i]], i)
+                    self.rows = _is_header_line(line)
+                elif line.startswith(("-", "+", " ")) if self.rows else _starts_rows(lines, i, False):
+                    end = max(end, _loose_end(lines, i, files))
+                    if any(map(_is_changed, lines[i:end])):
+                        self.add(i, end)
+                elif line.strip(BLANK):
+                    self.rows = fence is not None and self.rows
+            if line.strip(BLANK):
+                last = i
+            i = end
+        self.close()
+        return self.edits
+
+
+def _attempt(check, *args, **options):
+    try:
+        return check(*args, **options)
+    except PatchError:
+        return None
+
+
+def loose_edits(text, files):
+    """Every edit in a reply that read_reply() refuses, or in the text beside a patch. A patch can also be indented."""
+    lines = _split_lines(text)
+    found = _Scanner(lines, files, lines).scan()
+    indent = next(filter(None, (re.match(r"([ \t]+)(?:@@|--- |diff --git |\*\*\* Begin Patch|<<<<<<< SEARCH)", line)
+                                for line in lines)), None)
+    if not indent or any(edit.path is not None for edit in found):
+        return found
+    dedented = [line[len(indent[1]):] if line.startswith(indent[1]) else line.strip(BLANK) for line in lines]
+    inner = _Scanner(dedented, files, lines).scan()
+    return found if len(inner) < len(found) else inner
+
+
+def _refuse_cut_off(text):
+    """Refuse a text that stops in the middle of an edit.
+
+    Counts alone do not show it, since models miscount often. But then they miss
+    the same number of old and new rows, because the context is wrong. Lost
+    changes make these numbers differ, or leave only context. A hunk for a new or
+    empty file (`-0,0`) has no old rows to compare. A deletion has to match the
+    whole file.
+    """
+    lines = _content_lines(text, _literal_cr(text))
+    while lines and lines[-1] in ("", "\r"):  # A row with a space is context.
+        lines.pop()
+    if not lines:
+        return
+    start = next((i for i in reversed(range(len(lines))) if lines[i].startswith("@@")), 0)
+    header = _HUNK_HEADER_RE.match(lines[start])
+    if (not header or header[1] is None or header[3] is None
+            or any(len(n or "") > 32 for n in header.groups())
+            or header[2] == "0" and not int(header[1])
+            or start and _DELETE_HEADER.fullmatch(lines[start - 1])):
+        return
+    rows, change = [row for row in lines[start + 1:] if not row.startswith("\\")], ("-", "+")
+    old, new = (int(count or 1) - sum(not row.startswith(other) for row in rows)
+                for count, other in ((header[2], "+"), (header[4], "-")))
+    changed = any(row.startswith(change) for row in rows)
+    if old >= 0 and new >= 0 and (rows[-1].startswith(change) and old != new if changed else old + new > 0):
+        raise PatchError("The last hunk is cut off", reason="malformed_hunk")
 
 
 def resolve_within(root: str | Path, rel_path: str | Path) -> Path:
@@ -284,7 +606,7 @@ class _OnlyFile:
 def _single_file_sections(patch, original=None):
     if not re.match(r"(?:diff --git |---?[ \t\r\n\v\f]|a/|\*\*\* Begin Patch)", patch):
         return [patch]
-    groups = _patch_groups(patch, files=_OnlyFile(original))
+    groups = _patch_groups(patch, files=_OnlyFile(original), complete=True)
     if len(groups) > 1:
         raise PatchError("Expected a single-file patch")
     return groups[0][1] if groups else [patch]
@@ -353,6 +675,11 @@ def _check_creation(patch):
             raise PatchError("New file without added rows")
 
 
+def _replay(original, patch, exact_positions):
+    """A patch that cannot be read does not match the file either."""
+    return _attempt(_apply_unified, original, patch, exact_positions=exact_positions)
+
+
 def _deletion_matches(original, patch, exact_positions, anchored):
     literal = _literal_cr(patch)
     lines = _content_lines(patch, literal)
@@ -368,7 +695,7 @@ def _deletion_matches(original, patch, exact_positions, anchored):
         if header is None:
             raise PatchError("Missing deletion header")
         return not any(line.strip(BLANK) for line in lines[header + 1:])
-    if _apply_unified(original, patch, exact_positions=exact_positions) != "":
+    if _replay(original, patch, exact_positions) != "":
         return False
     if anchored and lines[-1].startswith("\\") and original.endswith("\n" if literal else ("\r", "\n")):
         return False
@@ -414,12 +741,13 @@ def _check_file_operation(original, patch, *, exact_positions=False, anchored=Fa
             raise PatchError("Missing file", "missing_file")
         if operation is None:
             return "clean", original  # Only headers, or a change of mode.
-    if operation is None and original is None and not is_parsed_edit_block(patch) and not _has_rows(patch):
-        raise PatchError("Missing file", "missing_file")
+    if (operation is None and original is None and not is_parsed_edit_block(patch)
+            and (not _has_rows(patch) or _has_rows(patch, (" ", "-")))):
+        raise PatchError("Missing file", "missing_file")  # Additions alone can create one.
     if operation == "create" and original:
         # Never try to resolve a creation collision with fuzzy matching or a
         # model. The only safe replay on a populated file is the same text.
-        if _apply_unified("", patch, exact_positions=exact_positions) != original:
+        if _replay("", patch, exact_positions) != original:
             raise PatchError("Cannot create a file over different existing content", "already_exists")
         return "clean", original
     return None
@@ -612,14 +940,11 @@ def _apply_local(project_dir, diff_text, *, check=False, matcher=None, collect_m
                 continue
             try:
                 operation = _check_file_operation(updated, patch, exact_positions=True)
+                _, updated = operation or (None, _apply_unified(updated or "", patch, exact_positions=True))
             except PatchError as exc:
                 raise PatchError(f"{path}: {exc}", exc.code, path) from exc
-            if operation is not None:
-                _, updated = operation
-            else:
-                updated = _apply_unified(updated or "", patch, exact_positions=True)
-                if updated is None:
-                    raise LocalMatchError(f"{path}: patch does not match the current file.", path)
+            if operation is None and updated is None:
+                raise LocalMatchError(f"{path}: patch does not match the current file.", path)
         if updated != original:
             writes.append((target, None if updated is None else updated.encode("utf-8")))
 
@@ -667,7 +992,7 @@ def parse_diff_per_file(diff_text: str) -> list[tuple[str, str]]:
     """
 
     result = []
-    groups = _patch_groups(diff_text)
+    groups = _patch_groups(diff_text, complete=True)
     # The result cannot say which block is unsafe. Return none of them.
     if any(is_parsed_edit_block(sections[0]) and (re.match(r"[A-Za-z]:|[/\\]", path)
                                                   or ".." in re.split(r"[/\\]", path))
@@ -685,7 +1010,7 @@ def parse_diff_per_file(diff_text: str) -> list[tuple[str, str]]:
 
 def _group_sections(diffs):
     groups = defaultdict(list)
-    for path, patch in diffs:
+    for path, patch, *_ in diffs:
         groups[path].append(patch)
     return list(groups.items())
 
@@ -713,9 +1038,13 @@ def _paired_prefixes(old, new):
             and old[0] + new[0] in {"ab", "ba", "iw", "wi", "ci", "ic", "cw", "wc", "12", "21"})
 
 
+def _is_git_header(line):
+    return line.startswith("diff --git ") or line.startswith("a/") and " b/" in line
+
+
 def _git_target(line):
     """Return the common target. A space need not delimit a Git filename."""
-    if not line.startswith("diff --git ") and not (line.startswith("a/") and " b/" in line):
+    if not _is_git_header(line):
         return None
     names = line.removeprefix("diff --git ")
     # For supported edits Git spells the same path twice, with either
@@ -776,21 +1105,25 @@ def check_header_target(path, sections, files):
             raise PatchError(f"Headers can name either {names.pop()} or {path}", "ambiguous", path)
 
 
-def _is_file_header(lines, i):
-    """Tell a strict file header from changed rows such as '--- a comment'.
-
-    A following hunk is required, except that a deletion can end the patch.
-    """
+def _names_one_file(lines, i):
+    """Tell a strict file header from changed rows such as '--- a comment'."""
     if not lines[i].startswith("--- ") or i + 1 == len(lines) or not lines[i + 1].startswith("+++ "):
         return False
     old, new = (line[4:].partition("\t")[0].rstrip(BLANK) for line in lines[i:i + 2])
     if old.startswith('"') and new.startswith('"'):
         old, new = old[1:], new[1:]
-    if (old == "/dev/null") == (new == "/dev/null") and not (
-            old.startswith("a/") and new.startswith("b/") and old[2:] == new[2:] != ""):
+    return (old == "/dev/null") != (new == "/dev/null") or (
+        old.startswith("a/") and new.startswith("b/") and old[2:] == new[2:] != "")
+
+
+def _is_file_header(lines, i):
+    """A hunk has to follow a file header, except that a deletion can end the patch."""
+    if not _names_one_file(lines, i):
         return False
     following = next((line for line in lines[i + 2:] if line), None)
-    return new == "/dev/null" if following is None else following.startswith("@@")
+    if following is None:
+        return lines[i + 1][4:].partition("\t")[0].rstrip(BLANK) == "/dev/null"
+    return following.startswith("@@")
 
 
 def _before_hunk(lines, i):
@@ -842,8 +1175,8 @@ def _trailing_text(lines, i):
     return i, end
 
 
-def _envelope_body(body):
-    """Drop separators around counted hunks and add an omitted first @@."""
+def _envelope_body(body, verbatim=False):
+    """Drop separators around counted hunks and add an omitted first @@, unless `verbatim`."""
     first = next(i for i, row in enumerate(body) if row)
     if body[first].startswith("@@"):
         body = body[first:]
@@ -858,25 +1191,49 @@ def _envelope_body(body):
         else:
             rows.append(body[i])
             i += 1
-    return rows if rows[0].startswith("@@") else ["@@", *rows]
+    return rows if verbatim or rows[0].startswith("@@") else ["@@", *rows]
 
 
-def _envelope_sections(lines, anchored):
+def _envelope_sections(lines, anchored, salvage=None):
     """Translate directives to per-file sections before any apply can start."""
     diffs = []
     inside = False
-    operation = path = None
+    operation = path = broken = None
     body = []
+    outside = []
+    above = 0
+
+    def leave():
+        nonlocal outside
+        if salvage is not None:
+            salvage.outside.append([above, outside])
+        outside = []
 
     def drop_blank_tail():
         while body and not body[-1]:
             body.pop()
 
+    def refuse(message):
+        nonlocal broken
+        if salvage is None:
+            raise PatchError(message)
+        broken = broken or PatchError(message)
+
     def finish():
+        nonlocal broken, above
         drop_blank_tail()
+        above += _count_edits(body) if operation else 0
+        if operation == "Add" and any(not line.startswith("+") for line in body):
+            refuse("Expected + lines in Add File")
+        if operation == "Delete" and body:
+            refuse("Unexpected Delete File contents")
+        if operation == "Update" and not any(line.startswith(("-", "+")) for line in body):
+            refuse("Empty Update File")
+        if broken:
+            diffs.append(Part(path, "\n".join([f"*** {operation} File: {path}", *body]), broken))
+            broken = None
+            return
         if operation == "Add":
-            if any(not line.startswith("+") for line in body):
-                raise PatchError("Expected + lines in Add File")
             section = ["--- /dev/null", f"+++ b/{path}"]
             if body:
                 # Add File requires a leading + even for literal + lines.
@@ -884,16 +1241,12 @@ def _envelope_sections(lines, anchored):
                 label = " *** Add File" if any(re.match(r"^\+\+(?!\+)", line) for line in body) else ""
                 section.extend([f"@@ -0,0 +1,{len(body)} @@{label}", *body])
         elif operation == "Delete":
-            if body:
-                raise PatchError("Unexpected Delete File contents")
             section = [f"--- a/{path}", "+++ /dev/null"]
         elif operation == "Update":
-            if not any(line.startswith(("-", "+")) for line in body):
-                raise PatchError("Empty Update File")
-            section = _envelope_body(body)
+            section = _envelope_body(body, verbatim=salvage is not None)
         else:
             return
-        diffs.append((path, "\n".join(section)))
+        diffs.append(Part(path, "\n".join(section), None, operation == "Update"))
 
     for i, line in enumerate(lines):
         marker = line.rstrip(BLANK)
@@ -903,7 +1256,10 @@ def _envelope_sections(lines, anchored):
             if inside:
                 raise PatchError("Nested Begin Patch")
             inside = True
-        elif inside:
+            leave()
+        elif not inside:
+            outside.append(line)
+        else:
             directive = re.fullmatch(r"\*\*\* (Add|Delete|Update) File:(.*)", marker)
             if marker == "*** End Patch" or directive:
                 finish()
@@ -920,8 +1276,13 @@ def _envelope_sections(lines, anchored):
                 body.append(_END_OF_FILE)
             elif not operation and not marker:
                 continue
-            elif not operation or marker.startswith("***"):
+            elif not operation:
                 raise PatchError("Unexpected patch directive")
+            elif marker.startswith("***"):
+                refuse("Unexpected patch directive")
+                body.append(line)
+            elif line.startswith("@@") and salvage is not None:
+                body.append(line.removesuffix("\r"))
             elif line.startswith("@@"):
                 if anchored:
                     drop_blank_tail()
@@ -931,52 +1292,143 @@ def _envelope_sections(lines, anchored):
                 body.append(marker if _HUNK_HEADER_RE.match(marker) else f"@@ @@ {label}" if label else "@@")
             else:
                 body.append(line)
-    if inside:
+    if inside and salvage is None:
         raise PatchError("Missing End Patch")
+    if inside:
+        salvage.cut_off = True
+        finish()
+    leave()
     return diffs
 
 
-def _patch_groups(diff_text, *, anchored=False, files=None):
-    groups = _parse_groups(diff_text, anchored, files)
+def _patch_groups(diff_text, *, anchored=False, files=None, complete=False):
+    groups = _parse_groups(diff_text, anchored, files, complete, strict=True)
     if anchored:
         from ._hunks import check_groups
         check_groups(groups, files or {})
     return groups
 
 
-def _parse_groups(diff_text, anchored=False, files=None):
-    """Split a proposal by file. `files.get` settles headers that text alone cannot."""
+def _parse_groups(diff_text, anchored=False, files=None, complete=False, strict=False):
+    """Split a proposal by file. `files.get` settles headers that text alone cannot.
+
+    `complete` tells that the text cannot be cut off. A `strict` caller refuses a sample.
+    """
     if anchored and "\0" in diff_text:
         raise PatchError("Invalid patch")
     diff_text = diff_text.removeprefix("\ufeff")
     patches = [] if anchored else None
-    edits = read_edit_blocks(diff_text, patches=patches)
+    edits = read_edit_blocks(diff_text, patches=patches, complete=complete)
     if anchored and edits == []:
         raise PatchError("Incomplete, unlabelled or mixed edit formats")
     if edits is not None:
-        groups = _group_sections((e.path, e.patch) for e in edits)
+        groups = _group_sections(Part(e.path, e.patch) for e in edits)
         return [(path, ["\n".join(blocks)]) for path, blocks in groups]
-    if anchored:
-        return _group_sections(section for text, framing in patches or [(diff_text, _framing(diff_text))]
-                               for section in _parse_sections(text, framing, True, files))
-    framing = _framing(diff_text)
-    diff_text = _prefer_fenced_diff_blocks(diff_text)
-    return _group_sections(_parse_sections(diff_text, framing or _framing(diff_text), False, files))
+    if not patches:
+        raw = diff_text if anchored else _prefer_fenced_diff_blocks(diff_text, complete)
+        patches = [(raw, _framing(diff_text) or _framing(raw), raw == diff_text)]
+    sections = [section for text, framing, _ in patches
+                for section in _parse_sections(text, framing, anchored, files, strict)]
+    # Only the end of an unfenced reply can be missing. An envelope has its own end.
+    text, _, unfenced = patches[-1]
+    if sections and unfenced and not complete and not _holds_envelope(_split_lines(text)):
+        path, last = sections[-1][:2]
+        try:
+            _refuse_cut_off(last)
+        except PatchError as exc:
+            raise PatchError(str(exc), exc.code, path, exc.reason) from exc
+    return _group_sections(sections)
 
 
-def _parse_sections(diff_text, framing, anchored, files):
+def _holds_envelope(lines):
+    return any(line.rstrip(BLANK) == "*** Begin Patch" for line in lines)
+
+
+_MISSING_ENDS = ("```", REPLACE, f"{REPLACE}\n```", f"{DIVIDER}\n{REPLACE}", f"{DIVIDER}\n{REPLACE}\n```")
+
+
+def read_reply(diff_text, files, unnamed):
+    """Read a reply for a caller that reports on each hunk.
+
+    Return the sections in order, one for each edit block, the format (unified,
+    envelope or blocks), whether the reply is cut off, and each LooseEdit beside the
+    sections, with the number of edits above it and the file of the last one. A section that cannot be used does
+    not stop the others. `unnamed` allows SEARCH blocks without a path. Raise PatchError
+    if the formats are mixed, or an edit is incomplete or has no usable form.
+    """
+    diff_text = diff_text.removeprefix("\ufeff")
+    salvage = Salvage(files)
+    edits = read_edit_blocks(diff_text, complete=True)
+    if edits == [] and unnamed:
+        edits = read_edit_blocks(diff_text, single_file=True, complete=True)
+    if edits == []:
+        # If the last block only lacks its end, the blocks above it are complete.
+        for end in _MISSING_ENDS:
+            closed = read_edit_blocks(f"{diff_text}\n{end}\n", single_file=unnamed, complete=True)
+            if closed:
+                added = (end.removesuffix("\n```") if REPLACE in end else end) + "\n"
+                closed[-1].patch = closed[-1].patch.removesuffix(added)
+                edits, salvage.cut_off = closed, True
+                break
+    if edits == []:
+        raise PatchError("Incomplete, unlabelled or mixed edit blocks")
+    if edits:
+        sections, form = _block_sections(edits, _split_lines(diff_text), salvage), "blocks"
+    else:
+        raw = _prefer_fenced_diff_blocks(diff_text, salvage=salvage)
+        framing = _framing(diff_text) or _framing(raw)
+        sections = _parse_sections(raw, framing, False, files, False, salvage)
+        envelope = _holds_envelope(_content_lines(raw, framing is None and "\r" in raw))
+        form = "envelope" if envelope else "unified"
+        if raw == diff_text and sections and not sections[-1].error and not envelope:
+            try:
+                _refuse_cut_off(sections[-1].patch)
+            except PatchError:
+                salvage.cut_off = True
+        if not sections and loose_edits(diff_text, files):
+            raise PatchError("No edit has a usable form")
+    # An edit without a name of its own follows the file above it.
+    names = [part.label.name if part.path is None and part.label else part.path
+             for part in sections for _ in range(_count_edits(_split_lines(part.patch)))]
+    beside = [(above, edit, names[min(above, len(names)) - 1] if above and names else None)
+              for above, lines in salvage.outside for edit in loose_edits("\n".join(lines), files)]
+    return sections, form, salvage.cut_off, sorted(beside, key=lambda item: item[0])
+
+
+def _block_sections(edits, lines, salvage):
+    sections = []
+    end, label = 0, None
+    for edit in edits:
+        around = lines[end:edit.row]
+        salvage.outside.append([len(sections), around])
+        end = edit.row + len(_split_lines(edit.patch)) - (edit.path is not None)
+        if end < len(lines) and re.fullmatch("`{3,}|~{3,}", lines[end].rstrip(BLANK)):
+            end += 1  # The end of the fence around it
+        # A block without a path belongs to the last file that was named.
+        if edit.path is not None:
+            label = Label(edit.path, f"`{edit.path}`")
+        else:
+            label = _last_label(around, salvage.files) or label
+        sections.append(Part(edit.path, edit.patch, None, False, label))
+    salvage.outside.append([len(sections), lines[end:]])
+    return sections
+
+
+def _parse_sections(diff_text, framing, anchored, files, strict, salvage=None):
     lines = _content_lines(diff_text, framing is None and "\r" in diff_text)
     diffs = []
     path = None
     section = []
+    broken = None  # The first error of this section, if the caller wants the others.
+    broken_git = False
 
-    if any(line.rstrip(BLANK) == "*** Begin Patch" for line in lines):
-        return _envelope_sections(lines, anchored)
+    if _holds_envelope(lines):
+        return _envelope_sections(lines, anchored, salvage)
 
     # The closing fence of a sample in another language is not mere trailing
     # text. Keep it in the section, so that a strict caller refuses the sample.
     opening = next((line for line in lines if line.startswith(("```", "diff --git ", "--- "))), "")
-    sample = not anchored and opening[:3] == "```" and opening[3:].strip(BLANK) not in ("", "diff", "patch")
+    sample = strict and not anchored and opening[:3] == "```" and opening[3:].strip(BLANK) not in ("", "diff", "patch")
 
     @cache
     def source_rows(name):
@@ -984,8 +1436,12 @@ def _parse_sections(diff_text, framing, anchored, files):
         return frozenset(_split_lines(text if isinstance(text, str) else ""))
 
     def boundary(i):
-        """End an overcounted hunk at a file header, unless this file has that text."""
-        return (not indexed and _is_file_header(lines, i)
+        """End an overcounted hunk at a file header, unless this file has that text.
+
+        The header needs a hunk below it, except for a caller that reports on each hunk.
+        """
+        starts_file = _is_file_header if salvage is None else _names_one_file
+        return (not indexed and starts_file(lines, i)
                 and lines[i].removesuffix("\r")[1:] not in source_rows(path))
 
     def drop_blank_tail():
@@ -1001,56 +1457,161 @@ def _parse_sections(diff_text, framing, anchored, files):
             raise PatchError("Git metadata disagrees with the file headers", path=path)
 
     def finish():
-        if path is not None:
-            if implicit_deletion:
+        nonlocal path, section, broken, broken_git, git_preamble, operation, label, stray, hunks, above
+        nonlocal implicit_deletion, unplaced_rows, indexed, in_hunk, in_rows
+        # Indexed rows are literal unless their framing shows a conversion.
+        eol = framing if framing and indexed else "\n"
+        below = []
+        if stray:
+            section, below = section[:stray_at], section[stray_at:]
+        if path is not None or broken:
+            if implicit_deletion and section[1:2] != ["+++ /dev/null"]:
                 section.insert(1, "+++ /dev/null")
             drop_blank_tail()
-            # Indexed rows are literal unless their framing shows a conversion.
-            diffs.append((path, (framing if framing and indexed else "\n").join(section)))
+            if salvage is not None and not section[-1]:
+                section.append("")  # Joining would turn a last blank row into a mere line break. Its hunk may count it.
+            diffs.append(Part(path, eol.join(section), broken))
+            above += not hunks
+        elif salvage is not None:
+            finish_bare(eol)
+        if salvage is not None:
+            salvage.outside.append([above, below])
+        path, section, git_preamble, operation = None, [], None, None
+        broken = label = stray = None
+        broken_git = implicit_deletion = unplaced_rows = indexed = in_hunk = in_rows = False
+        hunks = 0
+
+    def finish_bare(eol):
+        nonlocal above
+        certain = salvage.fenced or label is not None and _is_header_line(label.line)
+        first = next((k for k, row in enumerate(section) if row.startswith("@@") or _starts_rows(section, k, certain)), None)
+        if first is None:
+            salvage.outside.append([above - hunks, section])
+            return
+        while _is_changed(section[first]) and first and section[first - 1].startswith(" "):
+            first -= 1
+        end = len(section) if hunks else _loose_end(section, first)
+        salvage.outside.append([above - hunks, section[:first]])
+        above += not hunks
+        salvage.outside.append([above, section[end:]])
+        patch = eol.join([*([label.line] if label else []), *section[first:end]])
+        if label and label.line.startswith(_DELETES):
+            diffs.append(Part(label.name, patch, PatchError("Unexpected Delete File contents")))
+        else:
+            diffs.append(Part(None, patch, None, True, label))
+
+    def track(line, i):
+        """Follow the lines that name a file. Where the hunk of another file begins, a new section does too.
+
+        Tell whether the line only names the same file again.
+        """
+        nonlocal stray, stray_at
+        name = _loose_name(line, files)
+        if name and not ((in_hunk or in_rows) and re.sub("^[-+]", "", line) in source_rows(path)):
+            same = (name == (label and label.name if path is None else path)
+                    and not re.match(r"\*\*\* (?:Add|Delete)", line))
+            stray, stray_at = None if same else Label(name, line), len(section)
+            return same
+        if not stray or stray.line.startswith(_DELETES):
+            return False
+        if line.startswith(("-", "+", " ")) if _is_header_line(stray.line) else _starts_rows(lines, i, salvage.fenced):
+            start_stray()
+        elif (in_hunk or in_rows) and line.startswith(("-", "+", " ", "\\")) and not re.match("[-+] [^ ]", line):
+            stray = None  # The rows of the same hunk show that the label is a row that lost its marker.
+        return False
+
+    def start_stray():
+        """The rows below belong to the file that `stray` names."""
+        nonlocal section, label
+        name, rest = stray, section[stray_at + 1:]
+        del section[stray_at:]
+        first = len(rest)
+        while first and rest[first - 1].startswith(" "):
+            first -= 1
+        finish()
+        salvage.outside.append([above, rest[:first]])
+        label, section = name, rest[first:]
+
+    def salvaged(check, *args):
+        """The result of a check. Its error ends only this section if the caller reports on each hunk."""
+        nonlocal broken
+        try:
+            return check(*args)
+        except PatchError as exc:
+            if salvage is None:
+                raise
+            broken = broken or exc
+            return None
+
+    def check_supported(line):
+        if _SPECIAL_MODE.fullmatch(line):
+            raise PatchError("Symbolic link and submodule patches are unsupported", path=path)
+        if line.startswith(_UNSUPPORTED):
+            raise PatchError("File rename, copy and binary patches are unsupported", path=path)
 
     implicit_deletion = unplaced_rows = False
     git_preamble = operation = None
-    indexed = has_hunk = in_hunk = False
+    indexed = in_hunk = False
+    in_rows = False  # Changed rows follow a complete header without a hunk line.
+    hunks = 0
+    # Without a complete header, another line can still name the file. Only a caller that reports
+    # on each hunk gets it. `stray` is such a line below the last hunk, at `stray_at` in the section.
+    label = stray = None
+    stray_at = 0
+    above = 0  # All edits up to here
     i = 0
     while i < len(lines):
         # In a patch with mixed framing, only hunk rows can carry a literal CR.
         line = lines[i].removesuffix("\r")
         pair = header_pair(lines, i)
-        git = _git_target(line) if pair is None else None
-        if git is not None:
+        if salvage is not None and pair is None and _is_git_header(line):
             finish()
-            implicit_deletion, unplaced_rows, operation = False, False, None
-            path, section = git[0], []
-            git_preamble, indexed, has_hunk, in_hunk = git, False, False, False
+        git = salvaged(_git_target, line) if pair is None else None
+        if git is None and broken and not section:
+            git_preamble, broken_git = None, True
+        elif git is not None:
+            finish()
+            path, git_preamble = git[0], git
         elif line.startswith("@@"):
             if path is None and anchored:
                 raise PatchError("Hunk without a file header")
             if unplaced_rows:
                 raise PatchError("Expected @@ before the changed lines", path=path)
+            if stray:
+                start_stray()
             drop_blank_tail()
-            git_preamble, has_hunk, in_hunk = None, True, True
+            git_preamble, in_hunk = None, True
+            hunks += 1
+            above += 1
             # In a counted hunk even paired ---/+++ lines can be payload.
             counted = _counted_hunk_end(lines, i, boundary)
+            if counted and not counted[1] and salvage is not None and not lines[counted[0]]:
+                counted = None  # A blank row ends it above the header. Then it can hold a label.
             if counted is not None:
                 end, complete = counted
                 quoted = sample and end < len(lines) and lines[end].rstrip(BLANK) == "```"
                 end, resume = _trailing_text(lines, end) if complete and not quoted else (end, end)
                 section.extend([line, *lines[i + 1:end]])
-                i, in_hunk = resume, False
+                in_hunk = False
+                if salvage is not None:
+                    salvage.outside.append([above, lines[end:resume]])
+                    for row in lines[end:resume]:
+                        track(row, i)
+                i = resume
                 continue
         else:
             if line == SEARCH:
                 raise PatchError("Mixed edit formats", path=path)
-            if path is not None and not has_hunk:
+            if salvage is not None and not pair and (hunks or in_rows or path is None and not broken) and track(line, i):
+                i += 1
+                continue
+            if path is not None and not hunks:
                 if _is_signature(lines, i):
                     i, git_preamble = _trailing_text(lines, i)[1], None
                     continue
-                if _SPECIAL_MODE.fullmatch(line):
-                    raise PatchError("Symbolic link and submodule patches are unsupported", path=path)
                 if anchored and re.match(r"[ \t]+@@", line):
                     raise PatchError("Indented hunk header", path=path)
-                if line.startswith(_UNSUPPORTED):
-                    raise PatchError("File rename, copy and binary patches are unsupported", path=path)
+                salvaged(check_supported, line)
                 indexed = indexed or _GIT_INDEX.fullmatch(line.removesuffix("\r")) is not None
                 named = _MODE_OPERATION.match(line)
                 if anchored and named and operation and named[1] != operation:
@@ -1064,23 +1625,23 @@ def _parse_sections(diff_text, framing, anchored, files):
             # with a bare @@ or an inaccurate line count.
             if pair and (not in_hunk or _before_hunk(lines, i + 2) or boundary(i)
                          or anchored and not section[-1]):
-                if not git_preamble:
+                if not git_preamble and not broken_git:
                     finish()
-                    section, indexed, has_hunk = [], False, False
-                    operation, unplaced_rows = None, False
-                path = _unified_target(*pair, git_preamble, anchored, files)
+                path = None if broken_git else salvaged(_unified_target, *pair, git_preamble, anchored, files)
                 implicit_deletion = False
                 section.extend(_absent_side(*(side.string for side in pair), lines, i + 2))
                 check_operation_name()
-                git_preamble, in_hunk = None, False
+                git_preamble, in_hunk, broken_git = None, False, False
                 i += 2
                 continue
-            if anchored and path is not None and not has_hunk and line.startswith(("+", "-", "\\")):
+            if anchored and path is not None and not hunks and line.startswith(("+", "-", "\\")):
                 # A deletion without a hunk has to account for its rows itself.
                 if git_preamble or _file_operation("\n".join(section)) != "delete":
                     raise PatchError("Expected @@ before the changed lines", path=path)
                 unplaced_rows = True
-        section.append(lines[i] if has_hunk and not line.startswith("@@") else line)
+            in_rows = in_rows or path is not None and not hunks and _is_changed(line)
+        literal_row = hunks or salvage is not None and line.startswith(("-", "+"))
+        section.append(lines[i] if literal_row and not line.startswith("@@") else line)
         i += 1
     finish()
     return diffs
@@ -1165,7 +1726,7 @@ def _trivial_key(line):
     and `res.json(user);`. The comparison is case-sensitive, so `False` and
     `false` stay different.
     """
-    collapsed = re.sub(r"\s+", "", line or "")
+    collapsed = _JS_SPACE.sub("", line or "")
     while collapsed.endswith(";"):
         collapsed = collapsed[:-1]
     return collapsed
@@ -1199,19 +1760,10 @@ def _lines_match(diff_line, file_line):
     )
 
 
-def _apply_ident_map(text, mapping):
-    if not mapping:
-        return text
-
-    def repl(match):
-        return mapping.get(match.group(0), match.group(0))
-
-    return _IDENT_RE.sub(repl, text)
-
-
 # ECMAScript whitespace. The rename threshold in the JS runtime is measured
 # over UTF-16 code units, including both units of each astral character.
-_JS_SPACE = re.compile(r"[\t-\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+")
+_JS_BLANK = "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+_JS_SPACE = re.compile(f"[{_JS_BLANK}]+")
 _ASTRAL = re.compile("[\U00010000-\U0010ffff]")
 
 
@@ -1266,7 +1818,7 @@ class _Rows:
             if self.rows[i - offset:i - offset + len(block)] == block:
                 yield i - offset
 
-    def best_match(self, key, low, high, floor, *, backwards=False, inclusive=False, autojunk=False):
+    def best_match(self, key, low, high, floor, *, backwards=False, inclusive=False):
         """The first row in scan order whose similarity to a key is the highest and above the floor.
 
         An equal row scores 1, the maximum. For the others, SequenceMatcher is
@@ -1294,7 +1846,7 @@ class _Rows:
         for bound, order, row in sorted(bounds):
             if (bound, order) >= best:
                 break
-            score = difflib.SequenceMatcher(None, key, row, autojunk=autojunk).ratio()
+            score = difflib.SequenceMatcher(None, key, row, autojunk=False).ratio()
             best = min(best, (-score, order))
         return None if math.isinf(best[1]) else abs(best[1])
 
@@ -1338,55 +1890,6 @@ class _Index(_Labels):
     @cached_property
     def keys(self):
         return _Rows(map(_rename_key, self.lines))
-
-
-def _nearby(lines, start, end):
-    window = lines[max(0, start - 40):end + 40]
-    return window, _Rows(map(_rename_key, window))
-
-
-def _ident_map_for_lines(lines, keys, ops, *, autojunk=False, conflicts=None):
-    """Map drifted diff identifiers onto the names the file actually uses.
-
-    A context line pairs with a file line only when they are the best match
-    near the edit and contain the same number of identifiers, so
-    `database.get(user_id)` can teach `user_id` → `uid` without rewriting
-    unrelated lines. Conflicting mappings are dropped.
-
-    `keys` has the normalized form of each line. Only trivial keys use autojunk.
-    """
-    normalize = _trivial_key if autojunk else _rename_key
-    mapping = {}
-    if conflicts is None:
-        conflicts = set()
-    for kind, text in ops:
-        if kind != "context" or _is_ellipsis(text):
-            continue
-        best_i = keys.best_match(normalize(text), 0, len(lines), _IDENT_PAIR_MIN, autojunk=autojunk)
-        if best_i is None:
-            continue
-        diff_ids = _IDENT_RE.findall(text)
-        file_ids = _IDENT_RE.findall(lines[best_i])
-        if len(diff_ids) != len(file_ids):
-            continue
-        for src, dst in zip(diff_ids, file_ids):
-            if src == dst:
-                continue
-            prev = mapping.get(src)
-            if prev is None:
-                mapping[src] = dst
-            elif prev != dst:
-                conflicts.add(src)
-    for src in conflicts:
-        mapping.pop(src, None)
-    # A context guess must not undo a rename the +/- rows explicitly request.
-    if mapping:
-        removed = {name for kind, text in ops if kind == "del" for name in _IDENT_RE.findall(text)}
-        added = {name for kind, text in ops if kind == "add" for name in _IDENT_RE.findall(text)}
-        for src, dst in list(mapping.items()):
-            if dst in removed and dst not in added and src not in removed:
-                del mapping[src]
-    return mapping
 
 
 def _body_op(pline):
@@ -1448,8 +1951,15 @@ def _parse_hunks_detailed(patch, strict_headers, *, literal_plus=False):
     carries no usable numbers). Returns None when the patch cannot be
     parsed, or `_AMBIGUOUS` for a doubled '+' line.
     """
-    lines = _content_lines(patch, _literal_cr(patch))
-    literal_plus = literal_plus or _indexed(patch)
+    hunks = read_hunks(_content_lines(patch, _literal_cr(patch)), strict_headers, literal_plus or _indexed(patch))
+    # A parsed file header without text hunks is a clean content no-op in JS.
+    if hunks == [] and not (strict_headers and re.match(r"(?:diff --git |a/|---?[ \t\r\n\v\f])", patch)):
+        return None
+    return hunks
+
+
+def read_hunks(lines, strict_headers, literal_plus):
+    """Like _parse_hunks_detailed, for rows without a file header."""
     hunks = []
     i = 0
     while i < len(lines):
@@ -1472,7 +1982,9 @@ def _parse_hunks_detailed(patch, strict_headers, *, literal_plus=False):
                 label = header[match.end():].strip(BLANK)
         elif header != "@@" and strict_headers:
             return None
-        # Otherwise ignore "@@ ... @@" and other sloppy headers.
+        else:
+            # A label can also rule out places behind a sloppy header.
+            label = header[2:].strip(BLANK)
         ops = []
         doubled = plain = False
         i += 1
@@ -1505,9 +2017,6 @@ def _parse_hunks_detailed(patch, strict_headers, *, literal_plus=False):
                          and all(kind == "context" for kind, _, _ in ops)
                          and any(int(match[i] or 1) != len(ops) for i in (2, 4)))
             hunks.append(_Hunk(hint, ops, new_count, label, at_end, truncated))
-    # A parsed file header without text hunks is a clean content no-op in JS.
-    if not hunks and not (strict_headers and re.match(r"(?:diff --git |a/|---?[ \t\r\n\v\f])", patch)):
-        return None
     return hunks
 
 
@@ -1613,60 +2122,163 @@ def _drops_newline(ops, unterminated):
     return old[0] == "del" and new[0] == "add" and old[1] == new[1]
 
 
-def _find_block(index, hunk, cursor, unterminated, marker_wins=False):
-    """Locate a hunk's old rows at or after the cursor.
+def repeated(rows, ops, start):
+    """The rows which may already hold the result of a hunk that fits at `start`, or an empty list.
 
-    A line number breaks ties between equal copies. Without one there must be
-    a single copy, or a label or end-of-file marker that selects one.
+    The whole result can already be there and still hold the old rows. So can
+    added rows without context above or below them. Then the match does not
+    tell whether the file wants the added rows once more.
+    """
+    lines = rows.rows
+    old = [i for i, op in enumerate(ops) if op[0] != "add"]
+    end = start + len(old)
+    new = [text for kind, text, _ in ops if kind != "del"]
+    if any(kind == "add" and text.strip(BLANK) for kind, text, _ in ops):
+        offset, seeds = rarest_row(rows.positions, new)
+        for seed in seeds[bisect_left(seeds, max(0, start - len(new) + 1) + offset):]:
+            at = seed - offset
+            if at >= end:
+                break
+            # Inside the old rows it says nothing about the file.
+            if (at < start or at + len(new) > end) and lines[at:at + len(new)] == new:
+                return [[at + 1, len(new)]]
+    if any(op[0] == "del" for op in ops):
+        return []
+    above, below = ([text for _, text, _ in rows] for rows in (ops[:old[0]], ops[old[-1] + 1:]))
+    first = start - len(above)
+    if first < 0 or lines[first:start] != above:
+        first = start
+    if lines[end:end + len(below)] == below:
+        end += len(below)
+    return [[first + 1, end - first]] if end - first > len(old) else []
+
+
+_ALREADY_THERE = "already_there"
+
+
+def _refuse_repeated(index, ops, start):
+    """A model cannot tell either whether the added rows are wanted once more."""
+    if any(kind != "add" for kind, _, _ in ops) and repeated(index.raw, ops, start):
+        raise _already_there()
+
+
+def _already_there():
+    return PatchError("The added lines may already be there", "ambiguous", reason=_ALREADY_THERE)
+
+
+def _already_applied(index, ops):
+    """Whether the file holds the whole result of a hunk, but not its old rows.
+
+    A hunk which removes rows needs context above and below its changes. Without it,
+    its result says little.
+    """
+    def found(other):
+        block = [_edit_body(text) for kind, text, _ in ops if kind != other]
+        return next(index.bodies.blocks(block), None) is not None
+
+    if any(kind == "del" for kind, _, _ in ops):
+        held = all(kind == "context" and _has_text(text) for kind, text, _ in (ops[0], ops[-1]))
+    else:
+        held = any(kind == "context" for kind, _, _ in ops)
+    return (held and any(kind == "add" and _has_text(text) for kind, text, _ in ops)
+            and found("del") and not found("add"))
+
+
+def _added_between(index, ops, top, end):
+    """Whether an insertion of several rows is between its own context, or beside it."""
+    runs = [[text for _, text, _ in run] for kind, run in groupby(ops, lambda op: op[0]) if kind == "add"]
+
+    def there(run):
+        first = next(index.bodies.blocks(list(map(_edit_body, run)), max(0, top - len(run))), None)
+        return first is not None and first <= end
+
+    return (all(kind != "del" for kind, _, _ in ops)
+            and all(len(run) > 1 and any(map(_has_text, run)) and there(run) for run in runs))
+
+
+def _find_block(index, hunk, cursor, unterminated, marker_wins=False, nearest=False):
+    return locate_block(index, hunk, cursor, unterminated, marker_wins, nearest)[0]
+
+
+def locate_block(index, hunk, cursor, unterminated, marker_wins=False, nearest=False):
+    """Locate a hunk's old rows at or after the cursor. Return their start, or None and the reason.
+
+    With several copies the line number has to name one of them. Without one
+    a label or an end-of-file marker has to select a copy.
     `unterminated` tells whether the file lacks a final line break.
     `marker_wins` lets a marked old row select the last line of such a file
     against the line number. Otherwise that contradiction is refused.
+    `nearest` takes the copy nearest to a line number that names none.
     """
     lines = index.lines
     block = [text for kind, text, _nl in hunk.ops if kind != "add"]
     if not block:
         if hunk.label is None:
-            return min(max(hunk.hint, cursor), len(lines)) if hunk.hint <= len(lines) + 1 else None
+            return min(max(hunk.hint, cursor), len(lines)) if hunk.hint <= len(lines) + 1 else None, "no_match"
         if not hunk.ops:
-            return cursor
-        return len(lines) if hunk.at_end or not lines else None
+            return cursor, None
+        return len(lines) if hunk.at_end or not lines else None, "no_match"
     marked = any(no_newline for _, _, no_newline in hunk.ops)
     if hunk.label is None and not marked:
-        return next(index.raw.blocks(block, cursor, hunk.hint), None)
-    starts = list(index.raw.blocks(block, cursor, None if hunk.label is not None else hunk.hint))
+        if nearest:
+            return next(index.raw.blocks(block, cursor, hunk.hint), None), "no_match"
+        # A near line number proves nothing.
+        if hunk.hint >= cursor and lines[hunk.hint:hunk.hint + len(block)] == block:
+            return hunk.hint, None
+        starts = list(islice(index.raw.blocks(block, cursor), 2))
+        return starts[0] if len(starts) == 1 else None, "ambiguous" if starts else "no_match"
+    starts = list(index.raw.blocks(block, cursor))
     copies, last = len(starts), len(lines) - len(block)
     # Git marks the last old row if the file lacks a final line break, and the last
     # added row if the result does. Without a line number that selects the last line.
     if _marks_old_end(hunk.ops):
-        selects = unterminated and (hunk.label is not None or marker_wins)
+        selects = unterminated and (hunk.label is not None or marker_wins or hunk.hint not in starts)
     else:
         kind, _, no_newline = next((op for op in reversed(hunk.ops) if op[0] != "del"), ("del", "", False))
         selects = hunk.label is not None and kind == "add" and no_newline
     if selects and last in starts:
         starts = [last]
+    elif hunk.label is None and copies > 1:
+        starts = [hunk.hint] if hunk.hint in starts else []
     if hunk.label is not None:
         sites = narrow_sites(index, [(i, i + len(block)) for i in starts], hunk.label, hunk.at_end,
                              lambda site: changed_rows(hunk.ops, *site))
+        if starts and not sites:
+            return None, "label_mismatch"
         starts = [start for start, _ in sites] if len(sites) == 1 else []
     # Any other marker is wrong, or contradicts the line number or the label. It is
     # ignored if the old rows occur once. Otherwise no copy fits all the evidence.
     if not starts or (marked and copies > 1 and starts[0] != last):
-        return None
-    return starts[0]
+        return None, "ambiguous" if copies else "no_match"
+    return starts[0], None
 
 
 def apply_patch_to_content(original_content: str | None, patch: str, *, marker_wins: bool = True) -> str | None:
     """Apply one file's unified diff to a string. None if it does not fit.
 
     Hunks are located by matching context and deletion lines, not by trusting
-    `@@` line numbers (LLM diffs often get those wrong). The `@@` start is
-    only a hint when the same block occurs more than once. A bare `@@` must
-    identify a single place. Context must match exactly, so a wrong-context hunk returns None instead of rewriting the
-    file with the diff's context text.
+    `@@` line numbers (LLM diffs often get those wrong). If the same block
+    occurs more than once, the `@@` start has to name one of the copies. A bare
+    `@@` must identify a single place. Context must match exactly, so a
+    wrong-context hunk returns None instead of rewriting the file with the
+    diff's context text. So does a hunk whose added lines may already be there.
 
     In a file without a final line break, an old row marked as the end of the file
     selects the last copy against the line number. With `marker_wins=False`, as in
     `smartapply`, a hunk with that contradiction does not fit.
+    """
+    try:
+        _refuse_cut_off(patch)
+        return apply_exact(original_content, patch, marker_wins=marker_wins)
+    except PatchError:
+        return None
+
+
+def apply_exact(original_content: str | None, patch: str, *, marker_wins: bool = False,
+                nearest: bool = False) -> str | None:
+    """Like apply_patch_to_content, but raise PatchError if the added rows may already be there.
+
+    `nearest` takes the nearest of several copies if the line number names none.
     """
     edits = read_edit_blocks(patch, single_file=True)
     if edits is not None:
@@ -1678,10 +2290,13 @@ def apply_patch_to_content(original_content: str | None, patch: str, *, marker_w
             if operation is not None:
                 _, content = operation
                 continue
-            content = _apply_unified(content or "", section, exact_positions=False, marker_wins=marker_wins)
+            content = _apply_unified(content or "", section, exact_positions=False,
+                                     marker_wins=marker_wins, nearest=nearest)
             if content is None:
                 return None
-    except PatchError:
+    except PatchError as exc:
+        if exc.reason == _ALREADY_THERE:
+            raise
         return None
     return content or ""
 
@@ -1911,7 +2526,7 @@ def _anchored_context_position(index, ops, cursor):
 
 
 def _apply_unified(original_content, patch, *, exact_positions, edge_context=False, anchored_context=False,
-                   marker_wins=False):
+                   marker_wins=False, nearest=False):
     # The disk applier requires the declared position and reads '+' literally.
     # In-memory smartapply can relocate a hunk and defers ambiguous doubled '+'.
     parsed = _parse_hunks_detailed(patch, strict_headers=True, literal_plus=exact_positions)
@@ -1922,13 +2537,62 @@ def _apply_unified(original_content, patch, *, exact_positions, edge_context=Fal
         # A new file has one insertion point, whatever its old start line says.
         parsed = [h if any(kind != "add" for kind, _, _ in h.ops) else h._replace(hint=0) for h in parsed]
     literal_cr = _literal_cr(patch)
-    return _replay_hunks(original_content, parsed, literal_cr, exact_positions=exact_positions,
-                         edge_context=edge_context, anchored_context=anchored_context, marker_wins=marker_wins)
+
+    def locate(index, hunk, cursor, unterminated):
+        ops = hunk.ops
+        if exact_positions and hunk.label is None:
+            pos = hunk.hint
+            if not cursor <= pos <= len(index.lines):
+                diagnostic_logger(logging.getLogger(__name__)).info("Hunk start index outside remaining file")
+                return None
+            marked = any(no_newline for _, _, no_newline in ops)
+            if (marked and any(kind != "add" for kind, _, _ in ops)
+                    and _find_block(index, hunk, cursor, unterminated) != pos):
+                return None
+        elif edge_context:
+            quoted = [tuple(op) for op in ops]
+            pos = _unique_edge_position(index, ops, cursor)
+            if pos is None and anchored_context:
+                pos = _anchored_context_position(index, ops, cursor)
+            if pos is not None and hunk.label:
+                old = sum(kind != "add" for kind, _, _ in ops)
+                span = changed_rows(ops, pos, pos + old)
+                pos = pos if narrow_sites(index, [(pos, pos + old)], hunk.label, hunk.at_end, lambda _: span) else None
+            # The added rows are written as they are, so they must not use a name from before a rename.
+            if pos is not None and _current_names(index, quoted, _rows_from(quoted, pos)):
+                return None
+        else:
+            pos = _find_block(index, hunk, cursor, unterminated, marker_wins, nearest)
+        return pos
+
+    return _replay_hunks(original_content, parsed, literal_cr, locate)
 
 
-def _replay_hunks(original_content, parsed, literal_cr, *, exact_positions, edge_context=False,
-                  anchored_context=False, marker_wins=False):
-    """Replay checked operations against one source snapshot, preserving its line endings."""
+def drop_restated_row(ops, new_count):
+    """Drop a last added row that only restates the newline status of a kept one.
+
+    Git's "last line loses its trailing newline" pattern is canonically
+    a del/add pair with identical text plus "\\ No newline" markers.
+    Sloppy diffs write the old copy as *context* instead, leaving a
+    trailing `+<line>` that duplicates the last context line. The final
+    op has to be such a no-newline add restating the last context line
+    across only deletions, and the @@ header's new-line count has to confirm
+    the collapsed reading (one line fewer than the literal reading).
+    (Mirrors the same rule in the JS sibling; P3.)
+    """
+    if new_count is None or not ops or ops[-1][0] != "add" or not ops[-1][2]:
+        return
+    above = next((k for k in reversed(range(len(ops) - 1)) if ops[k][0] != "del"), None)
+    if (above is not None and above < len(ops) - 2 and ops[above][0] == "context" and ops[above][1] == ops[-1][1]
+            and new_count == sum(op[0] != "del" for op in ops) - 1):
+        ops.pop()
+
+
+def _replay_hunks(original_content, parsed, literal_cr, locate=None):
+    """Replay checked operations against one source snapshot, preserving its line endings.
+
+    Each hunk starts at its hint, unless `locate` has to find its place.
+    """
     lines = _content_lines(original_content, literal_cr)
     index = _Index(lines)
     endings = _source_endings(original_content, lines, literal_cr)
@@ -1950,50 +2614,8 @@ def _replay_hunks(original_content, parsed, literal_cr, *, exact_positions, edge
     cursor = 0
     for hunk in parsed:
         hint, ops, new_count = hunk[:3]
-        # Git's "last line loses its trailing newline" pattern is canonically
-        # a del/add pair with identical text plus "\ No newline" markers.
-        # Sloppy diffs write the old copy as *context* instead, leaving a
-        # trailing `+<line>` that duplicates the last context line. When the
-        # final op is such a no-newline add restating the last context line
-        # across only deletions, and the @@ header's new-line count confirms
-        # the collapsed reading (one line fewer than the literal reading),
-        # drop the redundant add — it only re-states the kept line's newline
-        # status. (Mirrors the same rule in the JS sibling; P3.)
-        if new_count is not None and ops:
-            last = ops[-1]
-            if last[0] == "add" and last[2]:
-                ctx_idx = -1
-                j = len(ops) - 2
-                while j >= 0:
-                    if ops[j][0] == "context":
-                        ctx_idx = j
-                        break
-                    if ops[j][0] != "del":
-                        break
-                    j -= 1
-                if ctx_idx != -1 and ctx_idx < len(ops) - 2 and ops[ctx_idx][1] == last[1]:
-                    literal_new_count = sum(1 for kind, _text, _nl in ops if kind != "del")
-                    if new_count == literal_new_count - 1:
-                        ops.pop()
-        if exact_positions and hunk.label is None:
-            if not cursor <= hint <= len(lines):
-                diagnostic_logger(logging.getLogger(__name__)).info("Hunk start index outside remaining file")
-                return None
-            pos = hint
-            marked = any(no_newline for _, _, no_newline in ops)
-            if (marked and any(kind != "add" for kind, _, _ in ops)
-                    and _find_block(index, hunk, cursor, original_no_trailing) != pos):
-                return None
-        elif edge_context:
-            pos = _unique_edge_position(index, ops, cursor)
-            if pos is None and anchored_context:
-                pos = _anchored_context_position(index, ops, cursor)
-            if pos is not None and hunk.label:
-                old = sum(kind != "add" for kind, _, _ in ops)
-                span = changed_rows(ops, pos, pos + old)
-                pos = pos if narrow_sites(index, [(pos, pos + old)], hunk.label, hunk.at_end, lambda _: span) else None
-        else:
-            pos = _find_block(index, hunk, cursor, original_no_trailing, marker_wins)
+        drop_restated_row(ops, new_count)
+        pos = locate(index, hunk, cursor, original_no_trailing) if locate else hint
         if pos is None:
             return None
         drops_newline = _drops_newline(ops, original_no_trailing)
@@ -2022,326 +2644,571 @@ def _replay_hunks(original_content, parsed, literal_cr, *, exact_positions, edge
             elif added:
                 removed_start, added = idx, 0
             idx += 1
+        if locate:
+            _refuse_repeated(index, ops, pos)
         cursor = idx
     push_original(cursor, len(lines))
     return _join_output(new_lines, ends_without_newline, literal_cr)
-
-
-def _shift_indent(text, delta):
-    if delta >= 0:
-        return " " * delta + text
-    return text[-delta:] if text.startswith(" " * -delta) else None
-
-
-def _line_indents(lines):
-    """The distinct indents of each line's text, in file order."""
-    indents = defaultdict(dict)
-    for line in lines:
-        body = line.lstrip(" \t")
-        indents[body][line[:len(line) - len(body)]] = None
-    return indents
-
-
-def _indent_deltas(indents, ops):
-    """Try literal text first, then uniform leading-space shifts in JS order."""
-    deltas = {0: None}
-    for kind, text in ops:
-        if kind == "add":
-            continue
-        body = text.lstrip(" \t")
-        prefix = text[:len(text) - len(body)]
-        for indent in indents.get(body, ()):
-            delta = len(indent) - len(prefix)
-            if _shift_indent(prefix, delta) == indent:
-                deltas[delta] = None
-    return deltas
-
-
-def _align_rename_hunk(raw, ops, cursor, delta, hint):
-    """Find the best starts at this indent, requiring every deletion to fit.
-
-    A line number, if any, breaks ties. Return the score and a list of
-    (start, end, replacement, changed rows).
-
-    Work backwards. scores[i] is the most context the remaining operations
-    can keep starting at file line i, or -1 if a deletion cannot match.
-    Record tied context as matched so replay keeps the earliest such line.
-    """
-    eof = len(raw.rows)
-    scores = {}
-    default_score = 0
-    keep = {}
-    shifted = [(kind, _shift_indent(text, delta)) for kind, text in ops]
-    if any(kind == "del" and text not in raw.positions for kind, text in shifted):
-        return None
-    starts = set()
-    for index in reversed(range(len(shifted))):
-        kind, text = shifted[index]
-        if kind == "add":
-            if text is None:
-                return None
-            starts.add(eof)
-            continue
-        matches = raw.between(text, cursor, eof)
-        starts.update(matches)
-        if kind == "del":
-            scores = {i: scores.get(i + 1, default_score) for i in matches}
-            default_score = -1
-            continue
-        keep[index] = set()
-        # Positions are ascending. scores[i + 1] still refers to the suffix.
-        for i in matches:
-            suffix = scores.get(i + 1, default_score)
-            if suffix >= 0 and suffix + 1 >= scores.get(i, default_score):
-                keep[index].add(i)
-                scores[i] = suffix + 1
-
-    if not starts:
-        return None
-    matched = max(scores.get(i, default_score) for i in starts)
-    if matched < 0:
-        return None
-    best = sorted(i for i in starts if scores.get(i, default_score) == matched)
-    if hint is not None:
-        best = [min(best, key=lambda i: abs(i - hint))]
-    sites = []
-    for start in best:
-        end = start
-        changed = []
-        replacement = []
-        for index, (kind, text) in enumerate(shifted):
-            if kind != "context":
-                changed.append(end)
-            if kind == "add":
-                replacement.append((kind, text, max(start, end - 1)))
-            elif kind == "del":
-                end += 1
-            elif end in keep[index]:
-                replacement.append((kind, text, end))
-                end += 1
-            if kind == "del":
-                changed.append(end)
-        sites.append((start, end, replacement, (changed[0], changed[-1])))
-    return matched, sites
-
-
-def _locate_rename_hunk(index, indents, ops, cursor, hunk):
-    lines = index.lines
-    hint = hunk.hint if hunk.label is None else None
-    has_context = any(kind == "context" for kind, _ in ops)
-    has_del = any(kind == "del" for kind, _ in ops)
-    if not has_context and not has_del:
-        at = min(max(cursor, hunk.hint), len(lines))
-        return at, at, [(kind, text, max(0, at - 1)) for kind, text in ops]
-    if not has_del and all(kind == "context" for kind, _ in ops):
-        return cursor, cursor, []
-
-    best = []
-    best_rank = None
-    for delta in _indent_deltas(indents, ops):
-        candidate = _align_rename_hunk(index.raw, ops, cursor, delta, hint)
-        if candidate is None:
-            continue
-        matched, sites = candidate
-        start = sites[0][0]
-        rank = (matched,) if hint is None else (matched, -abs(start - hint), -start)
-        if best_rank is None or rank > best_rank:
-            best_rank = rank
-            best = sites
-        elif hint is None and rank == best_rank:
-            best = best + sites
-        if delta == 0:
-            break  # A literal alignment outranks any shifted alignment.
-    if hint is None:
-        best = narrow_sites(index, best, hunk.label, hunk.at_end, lambda site: site[3])
-    if len(best) != 1 or (not has_del and best_rank[0] == 0):
-        return None
-    return best[0][:3]
-
-
-def apply_adapted_identifiers(original_content: str | None, patch: str) -> str | None:
-    """Apply an anchored edit only if drifted context renames an added identifier.
-
-    Mirrors applyAdaptedIdentifiers in JS. Hints break ties between equally
-    good anchors. All hunks must fit before any result is returned.
-    """
-    # Only the strict applier tracks which emitted line an EOF marker annotates.
-    if "\\ No newline at end of file" in _split_lines(patch):
-        return None
-    parsed = _parse_hunks_detailed(patch, strict_headers=False)
-    if not parsed or parsed is _AMBIGUOUS:
-        return None
-    original = original_content or ""
-    literal_cr = _literal_cr(patch)
-    lines = _content_lines(original, literal_cr)
-    index, indents = _Index(lines), _line_indents(lines)
-    endings = _source_endings(original, lines, literal_cr)
-    source_unterminated = not original.endswith("\n" if literal_cr else ("\n", "\r"))
-    pieces = []
-    unterminated = False
-    cursor = 0
-    adapted = False
-    for hunk in parsed:
-        ops = [(kind, text) for kind, text, _no_newline in hunk.ops]
-        located = _locate_rename_hunk(index, indents, ops, cursor, hunk)
-        if located is None:
-            return None
-        start, end, replacement = located
-        mapping = _ident_map_for_lines(*_nearby(lines, start, end), ops)
-        pieces.extend(map(add, lines[cursor:start], endings[cursor:start]))
-        if start > cursor:
-            unterminated = start == len(lines) and source_unterminated
-        for kind, text, source in replacement:
-            mapped = _apply_ident_map(text, mapping) if kind == "add" else text
-            adapted |= mapped != text
-            pieces.append(mapped + endings[source])
-            unterminated = kind == "context" and source == len(lines) - 1 and source_unterminated
-        cursor = end
-    if not adapted:
-        return None
-    pieces.extend(map(add, lines[cursor:], endings[cursor:]))
-    if cursor < len(lines):
-        unterminated = source_unterminated
-    return _join_output(pieces, unterminated, literal_cr)
 
 
 def _edit_body(line):
     return line.strip(" \t").rstrip(";")
 
 
-def _locate_hunk(index, ops, min_pos, hunk):
-    """Locate a single contiguous edit. Distinct, equally good sites are ambiguous."""
-    lines = index.lines
-    changed = [i for i, (kind, _) in enumerate(ops) if kind != "context"]
-    first, last = changed[0], changed[-1]
-    if any(kind == "context" for kind, _ in ops[first:last + 1]):
+def _shape(line):
+    """Rows with the same shape differ at most in their names."""
+    return _IDENT_RE.sub("\0", _edit_body(line))
+
+
+def _has_text(line):
+    return re.search("[A-Za-z0-9]", line) is not None
+
+
+def _indent(line):
+    return line[:len(line) - len(line.lstrip(" \t"))]
+
+
+def _indent_shift(pairs):
+    """The one change of indentation that turns rows of a hunk into rows of the file, or None.
+
+    For example, moving eight leading spaces to twelve adds four spaces to
+    each inserted row. It returns None for a row that it does not fit.
+    """
+    used = [(_indent(text), _indent(line)) for text, line in pairs if _edit_body(text)]
+    old, new = used[0] if used else map(_indent, pairs[0])
+    while old and new and old[-1] == new[-1]:
+        old, new = old[:-1], new[:-1]
+
+    def shift(text):
+        if not text:
+            return ""
+        return new + text[len(old):] if text.startswith(old) else None
+
+    fits = all(quoted.startswith(old) and new + quoted[len(old):] == actual for quoted, actual in used)
+    return shift if fits else None
+
+
+def _count_fits(index, old):
+    """For each start, how many old rows are there. A row with many copies tells nothing."""
+    fits = Counter()
+    for i, (_, text) in enumerate(old):
+        rows = index.bodies.positions.get(_edit_body(text), ()) if _has_text(text) else ()
+        if len(rows) <= 32:
+            fits.update(row - i for row in rows)
+    return fits
+
+
+# A row with more new names than this is other code, not renamed code.
+_MAX_RENAMED = 2
+
+
+# The three functions below place a drifted hunk. They return the file row of each
+# operation, the change of indentation and all places that were compared, or None. The
+# row of an added line is the one it goes above. A stale context row has None.
+
+def _renamed_site(index, hunk, cursor):
+    """Find a hunk whose context differs only by renamed names.
+
+    A name has one new name, but can also stay in some places, such as a key. The
+    fewest new names win. A hunk with separate changes has to use such a name in an
+    added row.
+    """
+    ops = hunk.ops
+    found, places = _renamed_copies(index, hunk, cursor)
+    if len(found) != 1:
         return None
-    removed = [text for kind, text in ops if kind == "del"]
-    added = [text for kind, text in ops if kind == "add"]
-    before = [text for _, text in ops[:first]]
-    after = [text for _, text in ops[last + 1:]]
+    at, _, shift, names = found[0]
+    changed = [i for i, (kind, _, _) in enumerate(ops) if kind != "context"]
+    if len(changed) <= changed[-1] - changed[0] and not any(
+            word in names for kind, text, _ in ops if kind == "add" for word in _IDENT_RE.findall(text)):
+        return None
+    return _rows_from(ops, at), shift, places
+
+
+def _renamed_copies(index, hunk, cursor):
+    """All sites of `_renamed_site` with the fewest renamed words, and their first changed rows."""
+    ops = hunk.ops
+    old = [(kind, text) for kind, text, _ in ops if kind != "add"]
+    if all(kind != "context" for kind, _ in old):
+        return [], []
+    bodies = index.bodies
+    wanted = [_edit_body(text) for _, text in old]
+    shapes = [_shape(text) for _, text in old]
+    found = []
+
+    def renaming(start):
+        """The new names that turn every stale context row into the row of the file, or None."""
+        names, sources = {}, {}
+        for i, (kind, text) in enumerate(old):
+            # A stale row which still exists elsewhere was moved or copied, not renamed.
+            if bodies.rows[start + i] != wanted[i] and (kind == "del" or wanted[i] in bodies.positions):
+                return None
+            for word, name in zip(_IDENT_RE.findall(text), _IDENT_RE.findall(index.lines[start + i])):
+                if sources.setdefault(name, word) != word or name != word and names.setdefault(word, name) != name:
+                    return None
+        return names if len(names) <= _MAX_RENAMED else None
+
+    for start in sorted(_count_fits(index, old)):
+        if (start < cursor or start + len(old) > len(index.lines)
+                or any(_shape(index.lines[row]) != shape for row, shape in enumerate(shapes, start))):
+            continue
+        names = renaming(start)
+        if names is None:
+            continue
+        shift = _indent_shift([(text, index.lines[start + i]) for i, (_, text) in enumerate(old)])
+        if shift:
+            found.append((start, start + len(old), shift, names))
+    fewest = min((len(names) for *_, names in found), default=0)
+    found = [site for site in found if len(site[3]) == fewest]
+    places = [changed_rows(ops, *site[:2])[0] for site in found]
+    if hunk.label is not None:
+        found = narrow_sites(index, found, hunk.label, hunk.at_end, lambda site: changed_rows(ops, *site[:2]))
+    return found, places
+
+
+def _changed_elsewhere(index, ops, start):
+    """Whether the old rows fit another place apart from `start` better, though its rows only resemble the deleted ones.
+
+    Then those were changed there, and the rows at `start` are another copy.
+    """
+    old = [(kind, text) for kind, text, _ in ops if kind != "add"]
+    fits = _count_fits(index, old)
+    here = max((count for at, count in fits.items() if abs(at - start) < len(old)), default=0)
+    keys = index.keys.rows
+
+    def resembles(at):
+        return all(kind == "context" or _similar(_rename_key(text), keys[row] if 0 <= row < len(keys) else "")
+                   for row, (kind, text) in enumerate(old, at))
+
+    return any(count > here and abs(at - start) >= len(old) and resembles(at) for at, count in fits.items())
+
+
+def _named_elsewhere(index, hunk, rows):
+    """Whether the line number names another place where every old row resembles the one there.
+
+    At least one of them has to differ only in its names. Then the rows that fit can be
+    another copy, and the target has changed. A line number never selects a place here.
+    """
+    old = [text for kind, text, _ in hunk.ops if kind != "add"]
+    if hunk.label is not None or not old:
+        return False
+    change = next(k for k, op in enumerate(hunk.ops) if op[0] != "context")
+    start = rows[change] - change
+    wanted, keys = list(map(_rename_key, old)), index.keys.rows
+
+    def resembles(at):
+        end = at + len(old)
+        return (0 <= at and end <= len(keys) and all(map(_similar, wanted, keys[at:end]))
+                and any(_has_text(text) and _shape(text) == _shape(line)
+                        for text, line in zip(old, index.lines[at:end])))
+
+    # Models miscount lines by about this much.
+    return any(abs(at - start) > len(old) and resembles(at) for at in range(hunk.hint - 3, hunk.hint + 4))
+
+
+def _similar(left, right):
+    """Whether two keys are alike enough to pair a changed row with its old text."""
+    if left == right:
+        return True
+    return (min(len(left), len(right)) >= 4 and max(len(left), len(right)) <= _MAX_SCORED_LENGTH
+            and difflib.SequenceMatcher(None, left, right, autojunk=False).ratio() > _IDENT_PAIR_MIN)
+
+
+def _replacement_site(index, hunk, cursor):
+    """Locate one contiguous edit by its deleted rows. Context only breaks ties."""
+    lines, ops = index.lines, hunk.ops
+    changed = [i for i, (kind, _, _) in enumerate(ops) if kind != "context"]
+    first, last = changed[0], changed[-1]
+    if len(changed) != last + 1 - first:
+        return None
+    removed = [text for kind, text, _ in ops if kind == "del"]
     # Ignore outer indentation and a trailing semicolon on deletions. Internal
     # whitespace can be significant (e.g. inside a string literal).
-    candidates = list(islice(index.bodies.blocks([_edit_body(text) for text in removed], min_pos), 33))
+    candidates = list(islice(index.bodies.blocks([_edit_body(text) for text in removed], cursor), 33))
     if not 1 <= len(candidates) <= 32:
         return None
 
+    def known(rows):
+        """A context row which is nowhere in the file cannot confirm any candidate."""
+        keys = [_rename_key(text) for _, text, _ in rows if not _is_ellipsis(text)]
+        return [key for key in keys if key and key in index.keys.positions]
+
     def confirmations(contexts, start, end):
         count = 0
-        for text in contexts:
-            if _is_ellipsis(text):
-                continue
-            hits = index.keys.between(_rename_key(text), start, end)
+        for key in contexts:
+            hits = index.keys.between(key, start, end)
             if hits:
                 count += 1
                 start = hits[0] + 1
         return count
 
+    start = candidates[0]
     if len(candidates) > 1:
-        scores = [confirmations(before, min_pos, i)
-                  + confirmations(after, i + len(removed), len(lines)) for i in candidates]
-        best = max(scores)
-        if scores.count(best) != 1:
+        above, below = known(ops[:first]), known(ops[last + 1:])
+        scores = [confirmations(above, cursor, i)
+                  + confirmations(below, i + len(removed), len(lines)) for i in candidates]
+        tied = [i for i, score in zip(candidates, scores) if score == max(scores)]
+        if len(tied) > 1:  # A literal copy outranks those with another indentation.
+            tied = [i for i in tied if lines[i:i + len(removed)] == removed]
+        if len(tied) != 1:
             return None
-        start = candidates[scores.index(best)]
-    else:
-        start = candidates[0]
-    end = start + len(removed)
+        start = tied[0]
+    if _changed_elsewhere(index, ops, start - first):
+        return None
     # The context must not contradict the label.
     sites = [(i, i + len(removed)) for i in candidates]
-    if hunk.label is not None and (start, end) not in narrow_sites(index, sites, hunk.label, hunk.at_end):
+    site = start, start + len(removed)
+    if hunk.label is not None and site not in narrow_sites(index, sites, hunk.label, hunk.at_end):
         return None
-
-    # Infer one indentation change from the deletion. For example, moving
-    # eight leading spaces to twelve adds four spaces to each inserted line.
-    def indent(line):
-        return line[:len(line) - len(line.lstrip(" \t"))]
-
-    old_prefix, new_prefix = indent(removed[0]), indent(lines[start])
-    while old_prefix and new_prefix and old_prefix[-1] == new_prefix[-1]:
-        old_prefix, new_prefix = old_prefix[:-1], new_prefix[:-1]
-
-    def translated(text):
-        return new_prefix + text[len(old_prefix):] if text.startswith(old_prefix) else None
-
-    if any(translated(indent(text)) != indent(lines[start + j]) for j, text in enumerate(removed)):
+    shift = _indent_shift(list(zip(removed, lines[slice(*site)])))
+    if shift is None:
         return None
-    conflicts = set()
-    mapping = _ident_map_for_lines(*_nearby(lines, start, end), ops, conflicts=conflicts)
-    replacement = []
-    for text in added:
-        if conflicts.intersection(_IDENT_RE.findall(text)):
-            return None
-        shifted = translated(text) if text else ""
-        if shifted is None:
-            return None
-        replacement.append((_apply_ident_map(shifted, mapping), min(start + len(replacement), end - 1)))
-    return start, end, replacement
+    rows = [None] * len(ops)
+    at = start
+    for k in range(first, last + 1):
+        rows[k] = at
+        at += ops[k][0] == "del"
+    # Context right beside the edit still counts where it is intact.
+    for k, row in zip(range(first - 1, -1, -1), range(start - 1, -1, -1)):
+        if lines[row] != ops[k][1]:
+            break
+        rows[k] = row
+    for k, row in zip(range(last + 1, len(ops)), range(at, len(lines))):
+        if lines[row] != ops[k][1]:
+            break
+        rows[k] = row
+    return rows, shift, candidates
 
 
-def _insertion_sites(keys, ops, min_pos, backwards=False):
-    """Align context in either direction. Record each addition's file boundary."""
+def _align_context(keys, ops, cursor, backwards):
+    """Align context in one direction. Record the boundary of each addition."""
+    rows = [None] * len(ops)
     pending = []
-    sites = []
     contexts = matched = 0
-    last = None
-    for kind, text in (reversed(ops) if backwards else ops):
+    last = len(keys.rows) if backwards else cursor - 1
+    for k in reversed(range(len(ops))) if backwards else range(len(ops)):
+        kind, text, _ = ops[k]
         if kind == "add":
-            pending.append(text)
+            pending.append(k)
             continue
         if _is_ellipsis(text):
             continue
         contexts += 1
-        low, high = min_pos, len(keys.rows)
-        if last is not None:
-            low, high = (low, last) if backwards else (last + 1, high)
+        low, high = (cursor, last) if backwards else (last + 1, len(keys.rows))
         best = keys.best_match(_rename_key(text), low, high, _CONTEXT_ANCHOR_MIN,
                                backwards=backwards, inclusive=True)
         if best is None:
             continue
         matched += 1
-        last = best
-        if pending:
-            sites.extend([(best + int(backwards), line) for line in pending])
-            pending = []
+        rows[k] = last = best
+        for add in pending:
+            rows[add] = last + backwards
+        pending = []
     if not matched or matched * 2 < contexts:
         return None
-    sites.extend([(last + int(not backwards), line) for line in pending])
-    return list(reversed(sites)) if backwards else sites
+    for add in pending:
+        rows[add] = last + (not backwards)
+    return rows
 
 
-def _apply_context_anchored_adds(index, ops, min_pos):
-    sites = _insertion_sites(index.keys, ops, min_pos)
-    if not sites or sites != _insertion_sites(index.keys, ops, min_pos, backwards=True):
+def _insertion_site(index, hunk, cursor):
+    """Place additions beside the file's own context rows, if both directions agree."""
+    ops = hunk.ops
+    added = [k for k, op in enumerate(ops) if op[0] == "add"]
+    rows = _align_context(index.keys, ops, cursor, False)
+    reverse = rows and _align_context(index.keys, ops, cursor, True)
+    if not reverse or any(rows[k] != reverse[k] for k in added):
         return None
-    start = cursor = sites[0][0]
-    replacement = []
-    for boundary, text in sites:
-        replacement.extend((index.lines[i], i) for i in range(cursor, boundary))
-        replacement.append((text, max(0, boundary - 1)))
-        cursor = boundary
-    return start, cursor, replacement
+
+    def held(k, step):
+        """Context next to the added rows must hold them in place."""
+        while 0 <= k < len(ops) and ops[k][0] == "add":
+            k += step
+        return 0 <= k < len(ops) and (rows[k] is not None or reverse[k] is not None)
+
+    if not all(held(k, -1) or held(k, 1) for k in added):
+        return None
+    if _changed_elsewhere(index, ops, rows[added[0]] - added[0]):
+        return None
+    return rows, lambda text: text, [rows[added[0]]]
 
 
-def _locate_edit(index, ops, min_pos, hunk):
-    """Locate one hunk. Deletions win; pure additions use drifted context."""
-    if any(kind == "del" for kind, _text in ops):
-        return _locate_hunk(index, ops, min_pos, hunk)
-    if any(kind == "add" for kind, _text in ops):
-        return _apply_context_anchored_adds(index, ops, min_pos)
-    return (min_pos, min_pos, [])
+def _pair_context(index, ops, placed):
+    """Pair the old rows with file rows, from the changes outwards.
 
-
-def apply_changes_only(original_content: str | None, patch: str) -> str | None:
-    """Apply only the diff's '+' and '-' lines. None if that is not safe.
-
-    A contiguous deletion block must have a unique best site. The added
-    lines inherit its indentation. A pure insertion needs the same boundary
-    when its context is aligned in both directions. Matched context always
-    comes from the original file.
+    A row which was matched far from its neighbours belongs to other code. It is
+    paired again or left out.
     """
-    if original_content is None:
-        original_content = ""
+    keys = index.keys
+    rows = [None if op[0] == "context" else row for op, row in zip(ops, placed)]
+    for step in (1, -1):
+        at, reach = None, 3
+        for k in range(len(ops))[::step]:
+            kind, text = ops[k][:2]
+            if kind != "context":
+                at, reach = placed[k] + (-1 if step < 0 else kind == "del"), 3
+                continue
+            if at is None:
+                continue
+            if rows[k] is None and placed[k] is not None and abs(placed[k] - at) <= reach:
+                rows[k] = placed[k]
+            if rows[k] is None and 0 <= at < len(keys.rows) and _has_text(text):
+                low, high = (at, at + reach + 1) if step > 0 else (at - reach, at + 1)
+                rows[k] = keys.best_match(_rename_key(text), max(0, low), min(high, len(keys.rows)),
+                                          _IDENT_PAIR_MIN, backwards=step < 0)
+            if rows[k] is None:
+                reach += 1
+            else:
+                at, reach = rows[k] + step, 3
+    return rows
+
+
+_LEAD = re.compile(r"(?:\.|->|::|-)\Z")
+_KEY = re.compile(r"[ \t]*:(?!:)")
+_TAIL = re.compile(r"=(?![=>])|-")
+
+
+def _uses(text):
+    """The words of a row, each as (word, use). The use adds the signs that tell how it is used.
+
+    It can be a member (`.word`), a key or keyword argument (`word:`, `word=`), beside a
+    dash or a whole string. A rename can leave one of these uses alone.
+    """
+    found = []
+    for match in _IDENT_RE.finditer(text):
+        word, (start, end) = match[0], match.span()
+        before = text[start - 1:start]
+        quoted = before != "" and before in "\"'`" and text[end:end + 1] == before
+        lead = None if quoted else _LEAD.search(text[max(0, start - 2):start])
+        tail = ":" if _KEY.match(text, end + quoted) else (_TAIL.match(text, end) or [""])[0]
+        found.append((word, ('"' if quoted else lead[0] if lead else "") + word + tail))
+    return found
+
+
+def _current_names(index, ops, placed):
+    """The names that the added rows need where the file has renamed some since the diff was made.
+
+    The file rows which hold the old rows are the evidence, for each use of a name on its
+    own. A use without an entry keeps its name. One name is certain. With none or several,
+    the evidence does not settle it.
+    """
+    lines = index.lines
+    uses = [_uses(op[1]) for op in ops]
+    added, removed = ([use for op, row in zip(ops, uses) if op[0] == kind for use in row] for kind in ("add", "del"))
+    old = {word for op, row in zip(ops, uses) if op[0] != "add" for word, _ in row}
+
+    def there(row):
+        return lines[row] if row is not None and 0 <= row < len(lines) else None
+
+    # A removed row that is still in the file shows its own names.
+    literal = {use for op, row, at in zip(ops, uses, placed)
+               if op[0] == "del" and _edit_body(op[1]) == _edit_body(there(at) or "") for _, use in row}
+    wanted = {use: word for word, use in added if word in old and use not in literal}
+    if not wanted:
+        return {}
+    seen = {}
+
+    def note(use, word, name):
+        seen.setdefault(use, (word, set()))[1].add(name)
+
+    rows = _pair_context(index, ops, placed)
+    for op, before, row in zip(ops, uses, rows):
+        if op[0] == "add" or there(row) is None:
+            continue
+        after = _uses(lines[row])
+        keys = {use for _, use in after}
+        for i, (word, use) in enumerate(before):
+            if len(before) == len(after):
+                note(use, word, after[i][0])
+            elif use in keys:
+                note(use, word, word)
+    at = [row for row in rows if row is not None]
+    first = max(0, min(at))
+    last = max(first, *at)
+    inside = [use for line in lines[first:last + 1] for use in _uses(line)]
+    sides = [list(map(_uses, side)) for side in (lines[max(0, first - 40):first][::-1], lines[last + 1:last + 41])]
+    near = inside + [use for side in sides for row in side for use in row]
+    near_words, near_uses = {word for word, _ in near}, {use for _, use in near}
+    removed_words, added_words = ({word for word, _ in side} for side in (removed, added))
+
+    def spreads(use, name):
+        """Whether the next use of either name, above and below, shows the new one.
+
+        Other code nearby can still use the old name.
+        """
+        following = [next((row for row in side if any(key == use or word == name for word, key in row)), None)
+                     for side in sides]
+        found = [row for row in following if row is not None]
+        return bool(found) and all(key != use for row in (inside, *found) for _, key in row)
+
+    names = {}
+    for use, word in wanted.items():
+        own = use in seen
+        found = seen[use][1] if own else {name for other, targets in seen.values() if other == word for name in targets}
+        nearby = use in near_uses if own else word in near_words
+        name = next(iter(found)) if len(found) == 1 else None
+        # The changed rows can ask for the new name themselves.
+        if name == word or name in removed_words - added_words or nearby and not found:
+            continue
+        if name is not None and (not nearby or own and spreads(use, name)):
+            names[use] = {name}
+        else:
+            names[use] = found | {word} if nearby else found
+    return names
+
+
+def _rows_from(ops, row):
+    """The file row of each operation if its old rows begin at `row`. An added row has that of the next old one."""
+    rows = []
+    for op in ops:
+        rows.append(row)
+        row += op[0] != "add"
+    return rows
+
+
+def _rename_uses(text, names, renamed):
+    """Write the new names, which are all certain, into an added row. Collect those that differ in `renamed`."""
+    uses = iter(_uses(text))
+
+    def current(_):
+        word, use = next(uses)
+        name = next(iter(names.get(use, (word,))))
+        if name != word:
+            renamed[word, name] = None
+        return name
+
+    return _IDENT_RE.sub(current, text)
+
+
+# A reply with a hunk at more offsets than this is only compared as it is written.
+_MAX_OFFSETS = 8
+
+
+def row_check(index, ops):
+    """Return a function that checks a row of a model's reply against an added row of one hunk.
+
+    It takes the number of the operation, the row of the reply, the file row where the
+    run of changes with that operation begins, and the form in which to compare rows.
+    """
+    above, runs, known = _rows_from(ops, 0), [], {}
+    for k, op in enumerate(ops):
+        runs.append(runs[k - 1] if k and op[0] != "context" and ops[k - 1][0] != "context" else k)
+
+    def allows(k, line, start, key):
+        top, text = start - above[runs[k]], ops[k][1]
+        same = key(text) == key(line)
+        if top not in known:
+            if len(known) == _MAX_OFFSETS:
+                return same
+            placed = [None if op[0] == "context" else top + row for op, row in zip(ops, above)]
+            known[top] = _current_names(index, ops, placed)
+        names, old, new = known[top], _uses(text), _IDENT_RE.findall(line)
+        if len(old) != len(new):
+            return same
+        return (all(name in names.get(use, (word,)) for (word, use), name in zip(old, new))
+                and (same or key(_IDENT_RE.sub("\0", text)) == key(_IDENT_RE.sub("\0", line))))
+
+    return allows
+
+
+class Drifted(NamedTuple):
+    """The place of a drifted hunk.
+
+    `ops` keeps the file's own rows between the changes, never the stale context. `rows`
+    holds the file row of each operation of the hunk, `names` each word that was rewritten.
+    """
+
+    start: int
+    end: int
+    rows: list
+    ops: list
+    names: list
+    places: list
+
+
+UNCLEAR = object()
+
+
+def place_drifted(index, hunk, cursor):
+    """Place the changed rows of one drifted hunk at or after the cursor.
+
+    Return a Drifted, None without a place, or UNCLEAR if the evidence does not settle
+    the names. Raise PatchError if the added rows may already be there.
+    """
+    lines = index.lines
+    if _already_applied(index, hunk.ops):
+        raise _already_there()
+    locate = _replacement_site if any(kind == "del" for kind, _, _ in hunk.ops) else _insertion_site
+    site = _renamed_site(index, hunk, cursor) or locate(index, hunk, cursor)
+    if site is None or _named_elsewhere(index, hunk, site[0]):
+        return None
+    names = _current_names(index, hunk.ops, site[0])
+    if any(len(known) != 1 for known in names.values()):
+        return UNCLEAR
+    # Keep the file's own rows between the changes, never the stale context.
+    rows, shift, places = site
+    ops, renamed = [], {}
+    start = None
+    for (kind, text, _), row in zip(hunk.ops, rows):
+        if kind == "context":
+            continue
+        if start is None:
+            start = cursor = row
+        ops.extend(["context", line, False] for line in lines[cursor:row])
+        cursor = max(cursor, row)
+        if kind == "del":
+            ops.append([kind, lines[cursor], False])
+            cursor += 1
+            continue
+        text = shift(text)
+        if text is None:
+            return None
+        ops.append([kind, _rename_uses(text, names, renamed), False])
+    if hunk.label is not None and not narrow_sites(index, [(start, cursor)], hunk.label, hunk.at_end):
+        return None
+    held = [row for op, row in zip(hunk.ops, rows) if op[0] == "context" and row is not None]
+    top, end = min([start, *held[:1]]), max([cursor, *(row + 1 for row in held[-1:])])
+    if _added_between(index, hunk.ops, top, end):
+        raise _already_there()
+    above, below = ([("context", line, False) for line in lines[i:j]] for i, j in ((top, start), (cursor, end)))
+    _refuse_repeated(index, [*above, *ops, *below], top)
+    return Drifted(start, cursor, rows, ops, list(renamed), places)
+
+
+def drift_copies(index, hunk, cursor):
+    """The places that a drifted hunk fits equally well, as the rows of its first old row.
+
+    Empty unless there are several. They explain a refusal and never authorize an edit.
+    """
+    ops, lines = hunk.ops, index.lines
+    old = [(kind, text) for kind, text, _ in ops if kind != "add"]
+    changed = [k for k, op in enumerate(ops) if op[0] != "context"]
+    first = changed[0]
+    found, places = _renamed_copies(index, hunk, cursor)
+    if len(found) > 1:
+        return [row - first for row in places]
+    if changed[-1] - first >= len(changed):
+        return []
+    removed = [_edit_body(text) for kind, text, _ in ops if kind == "del"]
+
+    def beside(row, i):
+        return (0 <= i < len(old) and 0 <= row < len(lines) and _has_text(old[i][1])
+                and _edit_body(old[i][1]) == index.bodies.rows[row])
+
+    if removed:
+        starts = [max(0, row - first) for row in index.bodies.blocks(removed)]
+    else:
+        # At least half of the context has to be there, and a row next to the added ones.
+        fits = _count_fits(index, old)
+        best = max(fits.values(), default=0)
+        starts = [] if best * 2 < sum(_has_text(text) for _, text in old) else [
+            start for start, count in fits.items() if start >= 0 and count == best
+            and (beside(start + first - 1, first - 1) or beside(start + first, first))]
+    return sorted(starts) if len(starts) > 1 else []
+
+
+def apply_drifted(original_content: str, patch: str) -> str | None:
+    """Like apply_changes_only, but raise PatchError if the added rows may already be there."""
     edits = read_edit_blocks(patch, single_file=True)
     if edits is not None:
         return apply_edit_blocks(original_content, edits)
@@ -2353,24 +3220,36 @@ def apply_changes_only(original_content: str | None, patch: str) -> str | None:
         return None
 
     literal_cr = _literal_cr(patch)
-    lines = _content_lines(original_content, literal_cr)
-    index = _Index(lines)
-    endings = _source_endings(original_content, lines, literal_cr)
-    pieces = []
+    index = _Index(_content_lines(original_content, literal_cr))
+    placed = []
     cursor = 0
     for hunk in parsed:
-        located = _locate_edit(index, [(kind, text) for kind, text, _no_newline in hunk.ops], cursor, hunk)
-        if located is None:
+        if all(kind == "context" for kind, _, _ in hunk.ops):
+            continue
+        site = place_drifted(index, hunk, cursor)
+        if site is None or site is UNCLEAR:
             return None
-        start, end, replacement = located
-        if start < cursor or hunk.label and not narrow_sites(index, [(start, end)], hunk.label, hunk.at_end):
-            return None
-        pieces.extend(map(add, lines[cursor:start], endings[cursor:start]))
-        pieces.extend(text + endings[source] for text, source in replacement)
-        cursor = end
-    pieces.extend(map(add, lines[cursor:], endings[cursor:]))
-    unterminated = not original_content.endswith("\n" if literal_cr else ("\n", "\r"))
-    return _join_output(pieces, unterminated, literal_cr)
+        placed.append(_Hunk(site.start, site.ops))
+        cursor = site.end
+    text = _replay_hunks(original_content, placed, literal_cr)
+    if original_content.endswith("\n" if literal_cr else ("\n", "\r")):
+        return text
+    return re.sub(r"\n\Z" if literal_cr else r"(?:\r\n|[\r\n])\Z", "", text)
+
+
+def apply_changes_only(original_content: str | None, patch: str) -> str | None:
+    """Apply only the diff's '+' and '-' lines. None if that is not safe.
+
+    Each hunk needs a place which its context fits apart from consistently
+    renamed names, a contiguous deletion block with a unique best site, or for a
+    pure insertion the same boundary when its context is aligned in both
+    directions. The added lines inherit the indentation and the renamed names.
+    Matched context always comes from the original file.
+    """
+    try:
+        return apply_drifted(original_content or "", patch)
+    except PatchError:
+        return None
 
 
 def _change_spec(patch):
@@ -2422,7 +3301,7 @@ def _model_deletions(hunks, old):
                     if not 0 <= j < len(old_side):
                         continue
                     neighbor, context = old_side[j]
-                    if neighbor == "context" and context.strip():
+                    if neighbor == "context" and context.strip(_JS_BLANK):
                         anchor = positions.get(_change_key(context), -1)
                         if anchor >= 0:
                             candidates.add(anchor - offset)
@@ -2444,35 +3323,73 @@ def llm_output_respects_diff(original: str | None, updated: str | None, patch: s
     """Check a model rewrite against a parseable diff's +/- line allowances.
 
     Surviving lines keep their text and relative order. Fuzzy matching only
-    applies to lines the diff adds or deletes. Malformed hunks still use the
-    separate collapse guard.
+    applies to lines the diff adds or deletes. An added line follows a renamed name
+    as far as the old lines around it show the new one. Malformed hunks still use
+    the separate collapse guard.
     """
     if updated is None:
         return False
     hunks = _parse_hunks(patch, strict_headers=False)
     if not hunks or hunks is _AMBIGUOUS:
         return True
-    old = (original or "").splitlines()
-    new = updated.splitlines()
-    clean = apply_patch_to_content(original, patch, marker_wins=False)
+    literal_cr = _literal_cr(patch)
+    old = _content_lines(original or "", literal_cr)
+    new = _content_lines(updated, literal_cr)
+    try:
+        clean = apply_exact(original, patch)
+    except PatchError:
+        return False  # No reply shows whether the file wants the added lines once more.
     if clean is not None:
-        return clean.splitlines() == new
+        return _content_lines(clean, literal_cr) == new
 
     deletions = Counter(_model_deletions(hunks, old))
-    added_lines = []
-    keys = _Rows(map(_trivial_key, old))
-    for _hint, ops in hunks:
-        ident_map = _ident_map_for_lines(old, keys, ops, autojunk=True)
-        added_lines.extend(_apply_ident_map(text, ident_map) for kind, text in ops if kind == "add")
-    additions = Counter(map(_change_key, added_lines))
+    return _is_plus_minus_edit(old, new, deletions, [ops for _hint, ops in hunks])
+
+
+def _is_plus_minus_edit(old, new, deletions, hunks):
+    """Whether `new` is `old` without the deletions and with the added rows of the hunks.
+
+    An added row can have the names that the file uses now, and must have them where
+    that is certain.
+    """
+    index = _Index(old)
+    # Added rows by their text and by their shape, the next one last.
+    additions, waiting = [], defaultdict(list)
+
+    def forms(text):
+        return _change_key(text), "shape " + _change_key(_IDENT_RE.sub("\0", text))
+
+    for ops in hunks:
+        allows = row_check(index, ops)
+        additions.extend((allows, k, text) for k, (kind, text) in enumerate(ops) if kind == "add")
+    for number in reversed(range(len(additions))):
+        for form in forms(additions[number][2]):
+            waiting[form].append(number)
+    unused = set(range(len(additions)))
+
+    def take_added(line, start):
+        for form in forms(line):
+            rows = waiting[form]
+            while rows and rows[-1] not in unused:
+                rows.pop()
+            for number in reversed(rows):
+                if number in unused:
+                    allows, k, _ = additions[number]
+                    if allows(k, line, start, _change_key):
+                        unused.remove(number)
+                        return True
+        return False
 
     i = j = 0
+    start = None  # The row of the file where this run of changes begins.
     while i < len(old) or j < len(new):
         if i < len(old) and j < len(new) and old[i] == new[j]:
             i += 1
             j += 1
-        elif j < len(new) and additions[key := _change_key(new[j])] > 0:
-            additions[key] -= 1
+            start = None
+            continue
+        start = i if start is None else start
+        if j < len(new) and take_added(new[j], start):
             j += 1
         elif i < len(old) and deletions[old[i]] > 0:
             deletions[old[i]] -= 1
@@ -2483,13 +3400,12 @@ def llm_output_respects_diff(original: str | None, updated: str | None, patch: s
     # re-addition can have matched as a surviving line in the loop above.
     if any(deletions.values()):
         present = Counter(old)
-        for line in added_lines:
-            key = _change_key(line)
-            if deletions[line] and present[line] and additions[key]:
+        for number, (_, _, line) in enumerate(additions):
+            if number in unused and deletions[line] and present[line]:
                 present[line] -= 1
                 deletions[line] -= 1
-                additions[key] -= 1
-    return not any(deletions.values()) and not any(additions.values())
+                unused.remove(number)
+    return not unused and not any(deletions.values())
 
 
 def output_collapsed(original: str | None, updated: str | None, patch: str | None) -> bool:

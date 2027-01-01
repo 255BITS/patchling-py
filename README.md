@@ -47,6 +47,7 @@ Start with the first row. Move to the third if it refuses too many edits and you
 | **Preview.** Same rules, a reason for each hunk | `plan_anchored(diff, files)` | `planAnchored(diff, files)` | `plan_anchored(diff, &files)` |
 | **Recover more.** Offline, can edit the wrong place | `smartapply(diff, files, api_key="")` | `smartapply(diff, files, { apiKey: '' })` | No, see below |
 | **Ask a model** if there is no local match. Sends code and can cost money | `smartapply(diff, files)` with a key | `smartapply(diff, files)` with a key | No |
+| **Apply what fits.** Offline, reports on every hunk. After 0.9.10 and 0.3.7 | `apply_partial(diff, files)` | `applyPartial(diff, files)` | No |
 | **Strict.** Offline, differs by language | `apply_diff(directory, diff)` **writes to disk**, returns `bool` | `applyDiff(files, diff)` returns `{ changed, files }` | `apply_diff(diff, &files)` returns `Result` |
 
 The first two rows give the same files or the same error code in all three languages. The [executor contract](https://github.com/255BITS/patchling/blob/main/docs/executor-contract.md) has the exact rules. Rust has a `smartapply(diff, &files)` too, but it is not a step up from `apply_anchored`. It needs exact row counts and repairs only one kind of stale context. Of the 200 recorded patches below it applied 68, against 83 for `apply_anchored`. It can edit the wrong place too.

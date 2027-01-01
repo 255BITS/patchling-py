@@ -21,7 +21,7 @@ patchling-apply --local-only --smart-match --anchored-context --diagnostics ../c
 
 Run the second command only if the first one prints `"ok": true`. For a failure, read `status`, `reason` and `source_line` of each entry in `hunks`. With `--check`, `apply.changed` is always empty, so do not use it to judge the result. If `hunks` is not empty and every entry is `satisfied`, the patch is already applied. The message on standard error then says so. The [recovery guide](recovery.md#read-the-receipt) explains the other fields.
 
-**A repeated insertion is refused, not skipped.** If a hunk only adds lines, has context on one side, and the lines are already there, the reason is `ambiguous_match`. Look at the file. If the edit is there, stop. If the file needs the lines twice, add context on both sides. The MCP server, Patchling 0.9.9 and `patchling-apply` without `--anchored-context` do not notice this and add the lines again, so search the file first when you use them.
+**A repeated insertion is refused, not skipped.** If a hunk only adds lines, has context, and the lines are already there, the patch counts as applied or the reason is `ambiguous_match`. Look at the file. If the edit is there, stop. If the file needs the lines twice, show the first copy as context. Patchling 0.9.9, and 0.9.10 without `--anchored-context` or behind the MCP server, do not notice this and add the lines again. Search the file first when you use them.
 
 **Keep `--check` or `--local-only` on every call.** Without them, Patchling 0.9.10 and earlier can send files to a paid model. Later versions do so only if you add `--repair`, `--local-first`, `--model-first`, `--dumb` or `--repair-pending`. See [the application methods](patchling-apply.md#pick-the-application-method).
 
@@ -70,6 +70,6 @@ updated = apply_anchored(diff, files)
 assert updated["settings.py"] == "DEBUG = False\nTIMEOUT = 30\nRETRIES = 3\n"
 ```
 
-To see why a patch does not fit, use [`plan_anchored`](api.md#plan_anchored). To use the same calls from JavaScript or Rust, see [Swap runtimes](api.md#swap-runtimes). There are also [ready-made tools](https://github.com/255BITS/patchling-py/blob/main/examples/integrations/README.md) for the OpenAI Agents SDK, Claude Agent SDK and LangChain. Those can call a model.
+To see why a patch does not fit, use [`plan_anchored`](api.md#plan_anchored). To keep the hunks that fit and get the others back as a patch, use [`apply_partial`](api.md#apply_partial). To use the same calls from JavaScript or Rust, see [Swap runtimes](api.md#swap-runtimes). There are also [ready-made tools](https://github.com/255BITS/patchling-py/blob/main/examples/integrations/README.md) for the OpenAI Agents SDK, Claude Agent SDK and LangChain. Those can call a model.
 
 An index of this documentation for agents is at [`/llms.txt`](https://gptdiff.255labs.xyz/llms.txt).

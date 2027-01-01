@@ -27,8 +27,6 @@ def test_mixed_outcomes_keep_successes_in_diff_order(monkeypatch):
     def apply(path, *args, **kwargs):
         if path == "broken.py":
             raise RuntimeError("provider unavailable")
-        if path == "missing.py":
-            raise RuntimeError("out of quota")
         assert path == "model.py"
         return 'def f():\n    print("new")\n'
 
@@ -48,7 +46,7 @@ def test_mixed_outcomes_keep_successes_in_diff_order(monkeypatch):
             SmartApplyFileResult("cfg", "adapted"),
             SmartApplyFileResult("created", "clean"),
             SmartApplyFileResult("obsolete", "deleted"),
-            SmartApplyFileResult("missing.py", "failed", "out of quota"),
+            SmartApplyFileResult("missing.py", "failed", "missing.py: Missing file", "missing_file"),
         ],
     )
     assert files == before

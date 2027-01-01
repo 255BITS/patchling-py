@@ -9,7 +9,7 @@ from __future__ import annotations
 import hashlib
 import re
 from bisect import bisect_left
-from collections import Counter, defaultdict
+from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from functools import cached_property
@@ -34,6 +34,7 @@ from .applydiff import (
     _parse_hunks_detailed,
     _ProjectFiles,
     _replay_hunks,
+    _Rows,
     changed_rows,
     check_arguments,
     check_contents,
@@ -41,6 +42,7 @@ from .applydiff import (
     is_git_directory,
     narrow_sites,
     rarest_row,
+    repeated,
 )
 from .editblocks import BLANK, header_pair, is_parsed_edit_block, read_edit_blocks, replay_edit_blocks
 
@@ -194,7 +196,7 @@ def _read(patch, path, section):
     rows = _content_lines(patch, _literal_cr(patch))
     headers = [i for i, row in enumerate(rows) if row.startswith("@@")]
     if not headers:
-        if not _has_hunk(patch) and not patch.startswith("--- ") and not _file_operation(patch):
+        if not _has_hunk(patch) and patch.startswith("diff --git ") and not _file_operation(patch):
             return  # A mode change leaves the text alone.
         headers = [0]
     parsed = _parse_hunks_detailed(patch, True)
@@ -230,11 +232,21 @@ class Section:
 
     @property
     def unsafe(self):
-        """The first reason that rules out a less strict matcher, or None."""
-        return next((d.record["reason"] for d in self.decisions
-                     if d.record["reason"] in {"ambiguous_match", "overlapping_hunk", "malformed_hunk",
-                                               "unverified_gap", "newline_mismatch", "label_mismatch"}
-                     or d.record["reason"] == "no_anchor" and not _side(d.ops, "add")), None)
+        """The first reason that rules out a less strict matcher, or None. A malformed hunk comes first."""
+        reasons = [d.record["reason"] for d in self.decisions
+                   if d.record["reason"] in {"ambiguous_match", "overlapping_hunk", "malformed_hunk",
+                                             "unverified_gap", "newline_mismatch", "label_mismatch"}
+                   or d.record["reason"] == "no_anchor" and not _side(d.ops, "add")]
+        return "malformed_hunk" if "malformed_hunk" in reasons else next(iter(reasons), None)
+
+    def adds_below_end(self):
+        """Whether an insertion follows a row that an earlier hunk marks as the end of the file."""
+        ended = False
+        for d in self.decisions:
+            if ended and not _side(d.ops, "add"):
+                return True
+            ended = ended or d.record["status"] == "matched" and any(op[2] for op in _side(d.ops, "del"))
+        return False
 
     def matched(self, method):
         for d in self.decisions:
@@ -284,7 +296,7 @@ class Section:
         self.rebase()
         parsed = [_Hunk(d.start, d.ops, len(_side(d.ops, "del"))) for d in self.decisions
                   if d.record["status"] == "matched"]
-        result = _replay_hunks(self.original, parsed, self.literal, exact_positions=True)
+        result = _replay_hunks(self.original, parsed, self.literal)
         if result is None:
             raise PatchError("Staged hunk no longer matches its source")
         return self.bom + result
@@ -292,11 +304,10 @@ class Section:
 
 class _Source(_Labels):
     def __init__(self, source, literal, exact=False):
-        super().__init__(_content_lines(source, literal))
+        self.rows = _Rows(_content_lines(source, literal))
+        super().__init__(self.rows.rows)
         self.unterminated = bool(source) and not source.endswith("\n" if literal else ("\n", "\r"))
-        self.positions = defaultdict(list)
-        for i, text in enumerate(self.lines):
-            self.positions[text].append(i)
+        self.positions = self.rows.positions
         self.source = None if literal or exact else source
 
     @cached_property
@@ -363,41 +374,16 @@ class _Source(_Labels):
         return ([hit for hit, site in zip(hits, sites) if site in kept][:2],
                 [hit for hit, site in zip(post, sites[len(hits):]) if site in kept][:2])
 
-    def repeated(self, ops, start):
-        """The whole result of a hunk can already be there and still hold its old rows.
-
-        So can added rows without context above or below them. Then the match
-        does not tell whether the file wants the added rows once more.
-        """
-        old = [i for i, op in enumerate(ops) if op[0] != "add"]
-        end = start + len(old)
-        new = [text for kind, text, _ in ops if kind != "del"]
-        if any(kind == "add" and text.strip(BLANK) for kind, text, _ in ops):
-            offset, seeds = rarest_row(self.positions, new)
-            for seed in seeds[bisect_left(seeds, max(0, start - len(new) + 1) + offset):]:
-                at = seed - offset
-                if at >= end:
-                    break
-                # Inside the old rows it says nothing about the file.
-                if (at < start or at + len(new) > end) and self.lines[at:at + len(new)] == new:
-                    return [[at + 1, len(new)]]
-        if any(op[0] == "del" for op in ops):
-            return []
-        above, below = ([text for _, text, _ in rows] for rows in (ops[:old[0]], ops[old[-1] + 1:]))
-        first = start - len(above)
-        if first < 0 or self.lines[first:start] != above:
-            first = start
-        if self.lines[end:end + len(below)] == below:
-            end += len(below)
-        return [[first + 1, end - first]] if end - first > len(old) else []
-
     def disputed(self, d, old, start, cursor):
-        """The copy that the line number names, if an end-of-file marker selected another one."""
+        """Another copy of the old rows, if an end-of-file marker selected one that the line number does not name.
+
+        A marker on the last old row is verified. So it gives way only to the copy that the number names.
+        """
         named = d.record["ranges"][0][0] - 1 if d.record["ranges"] else start
-        if named == start or named < cursor or not any(marker for _, _, marker in d.ops):
+        if not old or named == start or not any(marker for _, _, marker in d.ops):
             return []
-        same = self.lines[named:named + len(old)] == [text for _, text, _ in old]
-        return [[named + 1, len(old)]] if same else []
+        others = (at for at in self.rows.blocks([text for _, text, _ in old], cursor) if at != start)
+        return next(([[at + 1, len(old)]] for at in others if at == named or not old[-1][2]), [])
 
     def has_gap(self, old):
         """Refuse a loose subsequence before a changed-lines-only fallback.
@@ -449,6 +435,39 @@ class _Source(_Labels):
             else:
                 d.refuse("no_anchor")
             return
+        hits, post, mislabelled = self.sites(d, cursor)
+        if mislabelled:
+            d.refuse("label_mismatch")
+            return
+        d.record["candidates"] = [[i + 1, len(_side(ops, "add"))] for i, ops in hits]
+        d.record["candidates"].extend([i + 1, len(new)] for i, _ in post)
+        if len(hits) == 1 and not post:
+            d.record["candidates"].extend(repeated(self.rows, d.ops, hits[0][0]))
+        if not portable and len(d.record["candidates"]) == 1:
+            d.record["candidates"].extend(self.disputed(d, old, (hits or post)[0][0], cursor))
+        if len(d.record["candidates"]) > 1:
+            d.refuse("ambiguous_match")
+        elif post:
+            d.accept("postimage", post[0][0], d.ops)
+        elif hits:
+            start, aligned = hits[0]
+            d.accept("comment_gap" if aligned is not d.ops else "exact", start, aligned)
+        else:
+            self.diagnose(d, old)
+
+    def diagnose(self, d, old):
+        """Say why the old rows of a hunk are nowhere in the file."""
+        self.explain(d, old)
+        if d.record["reason"] != "newline_mismatch" and self.has_gap(old):
+            d.refuse("unverified_gap")
+
+    def sites(self, d, cursor):
+        """The places that hold the old rows of a hunk, and those that hold its whole result.
+
+        Without a line number its label and End of File flag narrow them. Also tell whether none is left.
+        """
+        old, new = _side(d.ops, "add"), _side(d.ops, "del")
+        bare = d.label is not None
         limit = None if bare else 2
         hits = self.spans(d.ops, gaps=True, limit=limit)
         # A lone '+' anywhere in the file is no evidence. Require the entire
@@ -462,26 +481,8 @@ class _Source(_Labels):
             post = self.spans([("context", text, marker) for _, text, marker in new], limit=limit)
         if bare and (hits or post):
             hits, post = self.narrow(d, hits, post, len(new), cursor)
-            if not hits and not post:
-                d.refuse("label_mismatch")
-                return
-        d.record["candidates"] = [[i + 1, len(_side(ops, "add"))] for i, ops in hits]
-        d.record["candidates"].extend([i + 1, len(new)] for i, _ in post)
-        if len(hits) == 1 and not post:
-            d.record["candidates"].extend(self.repeated(d.ops, hits[0][0]))
-        if not portable and len(d.record["candidates"]) == 1:
-            d.record["candidates"].extend(self.disputed(d, old, (hits or post)[0][0], cursor))
-        if len(d.record["candidates"]) > 1:
-            d.refuse("ambiguous_match")
-        elif post:
-            d.accept("postimage", post[0][0], d.ops)
-        elif hits:
-            start, aligned = hits[0]
-            d.accept("comment_gap" if aligned is not d.ops else "exact", start, aligned)
-        else:
-            self.explain(d, old)
-            if d.record["reason"] != "newline_mismatch" and self.has_gap(old):
-                d.refuse("unverified_gap")
+            return hits, post, not hits and not post
+        return hits, post, False
 
 
 def plan_section(original, patch, path, section=1, *, blocked=False, portable=False):
@@ -572,12 +573,18 @@ def check_sections(groups, *, updates=False):
                     raise PatchError("Invalid literal file operation", path=path)
 
 
-def check_groups(groups, files):
-    """The anchored checks that need no matching."""
-    check_sections(groups)
+def check_targets(groups, files):
+    """The anchored checks of the file names."""
     for path, sections in groups:
         check_path(path)
         check_header_target(path, sections, files)
+
+
+def check_groups(groups, files):
+    """The anchored checks that need no matching."""
+    for group in groups:
+        check_targets([group], files)
+        check_sections([group])
 
 
 class _HunkEvidence(TypedDict, total=False):
@@ -691,11 +698,8 @@ def _plan_file(preview, path, sections):
         section = plan_section(original, patch, path, i, blocked=blocked, portable=True)
         if any(_unanchored(d, not section.original) for d in section.decisions):
             raise PatchError("An insertion needs context")
-        ended = False
-        for d in section.decisions:
-            if ended and not _side(d.ops, "add"):
-                raise PatchError("Content after the end-of-file marker")
-            ended = ended or d.record["status"] == "matched" and any(op[2] for op in _side(d.ops, "del"))
+        if section.adds_below_end():
+            raise PatchError("Content after the end-of-file marker")
         preview.hunks.extend(d.record for d in section.decisions)
         if not blocked:
             result[path] = section.replay()

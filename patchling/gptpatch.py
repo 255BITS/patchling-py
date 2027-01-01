@@ -137,11 +137,11 @@ def _run_cli(args, report=None):
         return apply_proposal(project_dir, diff_text, args, report)
 
     if args.check or args.local_only or args.dumb:
-        from ._application import NO_CHANGES, already_applied, check_failure, number_notes
+        from ._application import NO_CHANGES, already_applied, check_failure, explained, number_notes
         notes = []
 
         def matcher(path, source, patch):
-            match = _try_cli_match(path, source, patch, anchored_context=args.anchored_context)
+            match = _try_cli_match(path, source, patch, anchored_context=args.anchored_context, nearest=True)
             if match and match[0] == "clean":
                 notes.extend(number_notes(path, source, patch))
             return match
@@ -156,7 +156,8 @@ def _run_cli(args, report=None):
                 return 1
             print(f"{exc} Trying smart apply, which may call a model.")
         except (ValueError, SmartApplyError) as exc:
-            print(f"Patch refused. {exc} No files written.")
+            applied = " The patch is already applied." if args.check and already_applied(project_dir, diff_text) else ""
+            print(f"Patch refused. {explained(exc)}{applied} No files written.")
             return 1
         except OSError as exc:
             print(f"Local application failed. {exc}")

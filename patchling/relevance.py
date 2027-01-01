@@ -1386,6 +1386,7 @@ def _prepare_filter(
         raise ValueError("concurrency must be >= 1")
     on_oversize = _check_policy("on_oversize", on_oversize)
     on_binary = _check_policy("on_binary", on_binary)
+    given_key = api_key
 
     from .core import _OPENAI_MODEL, _OPENAI_URL, _uses_anthropic_messages, resolve_api_key, resolve_base_url
 
@@ -1559,7 +1560,8 @@ def _prepare_filter(
         else:
             messages = _relevance_messages(model, task, [item["path"] for item in items], sample["body"], sample["note"])
             request = dict(
-                api_key=api_key, base_url=base_url, model=model, messages=messages,
+                # A key from the environment is for the built-in client only.
+                api_key=api_key if call_llm is None else given_key, base_url=base_url, model=model, messages=messages,
                 max_tokens=output_budget, temperature=0.0, budget_tokens=None, reasoning_effort=effort,
             )
         if timeout is not None:

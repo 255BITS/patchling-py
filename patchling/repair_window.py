@@ -3,10 +3,14 @@
 import asyncio
 import re
 from collections import defaultdict
+from collections.abc import Callable
 from dataclasses import dataclass
 from itertools import islice
 
-from .applydiff import _AMBIGUOUS, _parse_hunks, apply_patch_to_content
+from .applydiff import (
+    _AMBIGUOUS, _JS_BLANK, _Index, _parse_hunks, _split_lines, apply_patch_to_content, row_check,
+)
+from .editblocks import split_lines_keep_ends
 
 _RADIUS = 60
 _MARKER = "\\ No newline at end of file"
@@ -19,12 +23,12 @@ class _Window:
     left: int
     right: int
     ops: list
-    hunk: str
     patch: str
+    allows: Callable
 
 
 def _anchor_key(line):
-    return line.strip().replace("'", '"')
+    return line.strip(_JS_BLANK).replace("'", '"')
 
 
 def _locate(ops, positions, keys, lines):
@@ -62,6 +66,7 @@ def _plan(raw, patch):
     for i, key in enumerate(keys):
         positions[key].append(i)
     windows = []
+    index = _Index(lines)
     cursor = 0
     for hunk in re.split(r"(?=^@@)", patch, flags=re.MULTILINE):
         if not hunk.startswith("@@"):
@@ -82,11 +87,11 @@ def _plan(raw, patch):
         left, right = max(0, start - _RADIUS), min(len(raw), end + _RADIUS)
         row = start - left + 1
         new_count = sum(kind != "del" for kind, _ in ops)
-        original_header, *body = hunk.splitlines()
+        original_header, *body = _split_lines(hunk)
         section = original_header[2:].partition("@@")[2]
         header = f"@@ -{row},{end-start} +{row},{new_count} @@{section}"
         local_patch = "\n".join([header, *body])
-        windows.append(_Window(start, end, left, right, ops, hunk, local_patch))
+        windows.append(_Window(start, end, left, right, ops, local_patch, row_check(index, ops)))
     return windows
 
 
@@ -107,7 +112,7 @@ def removes_final_newline(patch):
 
 def _replacement(raw, win, response):
     """Verify padding and context; splice original bytes for every retained line."""
-    lines = response.splitlines()
+    lines = _split_lines(response)
     new_count = sum(kind != "del" for kind, _ in win.ops)
     if len(lines) != win.start - win.left + new_count + win.right - win.end:
         return None
@@ -116,12 +121,12 @@ def _replacement(raw, win, response):
         if lines[i] != line.rstrip("\r\n"):
             return None
         i += 1
-    pos = win.start
+    pos = run = win.start
     result = []
-    for kind, text in win.ops:
+    for k, (kind, _) in enumerate(win.ops):
         if kind == "add":
             added = lines[i]
-            if _anchor_key(added) != _anchor_key(text):
+            if not win.allows(k, added, run, _anchor_key):
                 return None
             neighbor = raw[max(win.start, pos - 1)]
             ending = neighbor[len(neighbor.rstrip("\r\n")):]
@@ -138,6 +143,7 @@ def _replacement(raw, win, response):
                     return None
                 result.append(raw[pos])
                 i += 1
+                run = pos + 1
             pos += 1
     for line in raw[win.end:win.right]:
         if lines[i] != line.rstrip("\r\n"):
@@ -152,7 +158,7 @@ def _replacement(raw, win, response):
 
 def _repair_steps(original, patch, unwrap, force_model):
     """Yield model requests, receive each reply, and return the validated splice."""
-    raw = original.splitlines(keepends=True)
+    raw = split_lines_keep_ends(original)
     windows = _plan(raw, patch)
     if not windows or (len(windows) == 1 and windows[0].left == 0 and windows[0].right == len(raw)):
         return (yield original, patch, False)
@@ -160,7 +166,7 @@ def _repair_steps(original, patch, unwrap, force_model):
     cursor = 0
     for win in windows:
         region = "".join(raw[win.left:win.right])
-        clean = None if force_model or len(windows) == 1 else apply_patch_to_content(region, win.hunk, marker_wins=False)
+        clean = None if force_model or len(windows) == 1 else apply_patch_to_content(region, win.patch, marker_wins=False)
         updated = clean if clean is not None else (yield region, win.patch, True)
         edit = _replacement(raw, win, updated)
         if edit is None and clean is None:
@@ -213,7 +219,7 @@ def pending_window(section, decision):
     """
     if section.literal or any(nl for _, _, nl in decision.ops):
         return None
-    raw = section.original.splitlines(keepends=True)
+    raw = split_lines_keep_ends(section.original)
     windows = _plan(raw, decision.raw)
     if not windows or len(windows) != 1:
         return None
@@ -239,7 +245,7 @@ def verify_pending(section, decision, win, response=None, *, reuse=False):
     from . import core
     from .applydiff import _Hunk, _replay_hunks
 
-    raw = section.original.splitlines(keepends=True)
+    raw = split_lines_keep_ends(section.original)
     region = "".join(raw[win.start:win.end])
     current = iter(raw[win.start:win.end])
     ops = []
@@ -250,7 +256,7 @@ def verify_pending(section, decision, win, response=None, *, reuse=False):
                 raise core._RejectedRepair("Changed deletion", "deletion_mismatch")
             text = source
         ops.append((kind, text, marker))
-    expected = _replay_hunks(region, [_Hunk(0, ops)], False, exact_positions=True)
+    expected = _replay_hunks(region, [_Hunk(0, ops)], False)
     if not reuse:
         if not isinstance(response, str):
             raise core._RejectedRepair("No usable reply", "empty_reply")

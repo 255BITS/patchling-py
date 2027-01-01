@@ -60,7 +60,7 @@ def test_smartapply_think_then_modify():
     diff_text = '''diff --git a/hello.py b/hello.py
 --- a/hello.py
 +++ b/hello.py
-@@ -1,2 +1,5 @@
+@@ -1,2 +1,4 @@
  def hello():
 -    print("Hello")
 +

@@ -206,3 +206,15 @@ def test_grouped_edits_require_every_anchor_and_all_other_rows():
         assert attempt(original.replace(extra, extra + "_changed"), patch) is None
     assert attempt(original, patch + "\\ No newline at end of file\n") is None
     assert attempt(original[:-20], patch) is None
+
+
+@pytest.mark.parametrize("added, fits", [("new(request)", True), ("new(event)", False)])
+def test_a_tolerated_context_row_never_hides_a_renamed_name(added, fits):
+    # The file calls the same value event_fn above the edit and event below it.
+    original = ("def handle(request, event_fn, registry):\n    first()\n    second()\n    old()\n"
+                "    third()\n    fourth()\n    last(event)\n")
+    patch = ("--- a/a.txt\n+++ b/a.txt\n@@ -1,7 +1,7 @@\n def handle(request, event, registry):\n     first()\n     second()\n"
+             f"-    old()\n+    {added}\n     third()\n     fourth()\n     last(event)\n")
+    for anchored in (False, True):
+        match = _try_cli_match("a.txt", original, patch, anchored_context=anchored)
+        assert (match and match[1]) == (original.replace("old()", added) if fits else None)

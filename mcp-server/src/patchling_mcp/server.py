@@ -84,8 +84,9 @@ def create_server(root_fd):
         Use null for a new in-memory file. If a hunk does not match locally, the server sends the affected
         file and patch to its configured model. Set local_only to true to forbid that. A mismatch then
         changes nothing and returns an error with its code, path, reason and source_line. For each file in
-        the patch, methods is exact, adapted (some context differed, so review the edit), anchored (some
-        hunks were already in place), satisfied (already applied) or model.
+        the patch, methods is exact, line_number (an insertion without context, so check its place), adapted
+        (some context or names differed, so review the edit), anchored (some hunks were already in place),
+        satisfied (already applied) or model.
         """
         return await run(edit, diff, paths, files, None, local_only)
 

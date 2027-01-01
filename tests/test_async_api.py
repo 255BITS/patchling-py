@@ -529,3 +529,12 @@ async def test_independent_generation_and_repair_effort(transport, monkeypatch, 
         assert patchling.smartapply_detailed(FUZZY, ORIGINAL, **repair).files == {"app.py": fixed}
         assert await patchling.asmartapply(FUZZY, ORIGINAL, **repair) == {"app.py": fixed}
     assert sent == [("gpt-6.3-astra", "xhigh")] * 2 + [("gpt-6-luna", "none")] * 3
+
+
+@pytest.mark.parametrize("anchored_context", [False, True])
+async def test_edit_of_a_file_outside_the_map_makes_no_request(monkeypatch, anchored_context):
+    monkeypatch.setattr(core, "AsyncOpenAI", lambda **options: pytest.fail("requested a model"))
+    patch = "--- a/gone.py\n+++ b/gone.py\n@@ -1 +1 @@\n-a\n+b\n"
+    with pytest.raises(patchling.SmartApplyError) as refused:
+        await patchling.asmartapply(patch, {"here.py": "a\n"}, api_key="test", anchored_context=anchored_context)
+    assert (refused.value.code, refused.value.path) == ("missing_file", "gone.py")
