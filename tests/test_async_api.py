@@ -113,7 +113,7 @@ async def test_whole_file_repair_keeps_whitespace(
     assert result.files == {"app.py": after}
     target = tmp_path / "app.py"
     target.write_bytes(before.encode())
-    args = SimpleNamespace(beep=False, max_tokens=256)
+    args = SimpleNamespace(beep=False, max_tokens=256, local_first=True)
     assert core.smart_apply_patch(tmp_path, patch, "", args).ok
     assert target.read_bytes() == after.encode()
 

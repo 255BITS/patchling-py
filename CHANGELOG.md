@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **Changed default:** `patchling --apply` and `patchling-apply` merge with local matching and no longer call a model. If one edit does not fit, nothing is written and the message names the file and hunk. Add `--repair` to let a model repair such edits. `--local-first` does the same. Add `--model-first` for the previous default.
+- This merge refuses a hunk whose old lines occur more than once if its line number is none of those places. `--repair` and `--smart-match` still take the nearest place and now say so.
+- `patchling --apply` saves a refused proposal as `diff.patch`, or under the next free name such as `diff-2.patch`, so that it can be repaired without paying for another generation. Both commands say when a chosen repair model is not used because repairs are off.
+
 ## 0.9.10 — 2027-01-01
 
 **Patches can no longer write into a `.git` directory.** Version 0.9.9 allowed it. `apply_diff`, `smartapply`, `save_files` and both commands now refuse such a path, also through a directory link. Files such as `.gitignore` and `.github/workflows/ci.yml` still work.

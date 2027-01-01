@@ -23,7 +23,7 @@ def test_cli_respects_omitted_model_terminator(tmp_path, monkeypatch, terminal, 
     target.write_bytes(("old" + terminal).encode())
     patch = HEADER + "@@ -1 +1 @@\n-old\n+new\n" + marker
     monkeypatch.setattr(core, "call_llm_for_apply", lambda *args, **kwargs: "new")
-    options = SimpleNamespace(max_tokens=128, beep=False)
+    options = SimpleNamespace(max_tokens=128, beep=False, model_first=True)
     assert core.smart_apply_patch(tmp_path, patch, "", options).ok
     assert target.read_bytes() == ("new" + expected).encode()
 
@@ -123,7 +123,7 @@ def test_cli_preserves_eof_and_fences_with_crlf_source(tmp_path, monkeypatch, en
         return region.replace("'old'", '"new"')
 
     monkeypatch.setattr(core, "call_llm_for_apply", apply)
-    options = SimpleNamespace(applymodel="unit-model", max_tokens=1000, beep=False)
+    options = SimpleNamespace(applymodel="unit-model", max_tokens=1000, beep=False, local_first=True)
     result = core.smart_apply_patch(tmp_path, HEADER + fuzzy("red"), "", options)
     assert result.ok
     assert target.read_bytes() == source.replace("'old'", '"new"').encode()
@@ -183,7 +183,7 @@ def test_cli_verifies_spliced_file_before_writing(tmp_path, monkeypatch):
 
     monkeypatch.setattr(core, "call_llm_for_apply", apply)
     monkeypatch.setattr(core, "llm_output_respects_diff", refuse)
-    options = SimpleNamespace(applymodel="unit-model", max_tokens=1000, beep=False)
+    options = SimpleNamespace(applymodel="unit-model", max_tokens=1000, beep=False, local_first=True)
     result = core.smart_apply_patch(tmp_path, patch, "", options)
     assert not result.ok and "additions and deletions" in result.failures["settings.ini"]
     assert target.read_text() == source

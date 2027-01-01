@@ -14,7 +14,7 @@ DELETE = "--- a/f\n+++ /dev/null\n@@ -1 +0,0 @@\n-old\n"
 CREATE = "--- /dev/null\n+++ b/f\n@@ -0,0 +1 @@\n+new\n"
 MODIFY = "--- a/f\n+++ b/f\n@@ -1 +1 @@\n-old\n+new\n"
 GIT_DELETE = "diff --git a/f b/f\ndeleted file mode 100644\nindex 1234567..0000000\n"
-ARGS = SimpleNamespace(beep=False, max_tokens=1000)
+ARGS = SimpleNamespace(beep=False, max_tokens=1000, model_first=True)
 
 
 @pytest.fixture(autouse=True)
