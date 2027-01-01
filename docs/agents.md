@@ -23,7 +23,7 @@ Run the second command only if the first one prints `"ok": true`. For a failure,
 
 **A repeated insertion is refused, not skipped.** If a hunk only adds lines, has context on one side, and the lines are already there, the reason is `ambiguous_match`. Look at the file. If the edit is there, stop. If the file needs the lines twice, add context on both sides. The MCP server, Patchling 0.9.9 and `patchling-apply` without `--anchored-context` do not notice this and add the lines again, so search the file first when you use them.
 
-**Keep `--check` or `--local-only` on every call.** Without them, Patchling 0.9.9 and earlier can send files to a paid model. Later versions do so only if you add `--repair`, `--local-first`, `--model-first`, `--dumb` or `--repair-pending`. See [the application methods](patchling-apply.md#pick-the-application-method).
+**Keep `--check` or `--local-only` on every call.** Without them, Patchling 0.9.10 and earlier can send files to a paid model. Later versions do so only if you add `--repair`, `--local-first`, `--model-first`, `--dumb` or `--repair-pending`. See [the application methods](patchling-apply.md#pick-the-application-method).
 
 ## Skill
 

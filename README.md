@@ -6,7 +6,7 @@ Generate a unified diff from a goal, review it, and apply it to a dictionary of 
 
 ## Try a patch without a key
 
-On Python 3.10 or newer, run `python -m pip install --upgrade patchling`. This guide covers 0.9.9. Check your installation with `patchling --version`.
+On Python 3.10 or newer, run `python -m pip install --upgrade patchling`. This guide covers 0.9.10. Check your installation with `patchling --version`.
 
 This exact edit runs locally. The original dictionary stays available for comparison.
 
@@ -77,7 +77,7 @@ same error code in all three. The [executor contract](https://github.com/255BITS
 | **Strict.** Offline, differs by language | `applyDiff(files, diff)` returns `{ changed, files }` | `apply_diff(directory, diff)` **writes to disk**, returns `bool` | `apply_diff(diff, &files)` returns `Result` |
 | **Smart.** Looser local repairs | `smartapply(diff, files)` calls a **paid model** if no local match | `smartapply(diff, files)` calls a **paid model** if no local match | `smartapply(diff, &files)` never calls a model |
 
-Errors carry the shared `code` in versions after Python 0.9.9 and JavaScript 0.3.6.
+Errors carry the shared `code` since Python 0.9.10 and JavaScript 0.3.7.
 
 ## Review changes from the terminal
 
@@ -91,7 +91,7 @@ git apply --check diff.patch
 
 Read `diff.patch`. To apply exactly what Git checked, use `git apply diff.patch`. If Git rejects it, try [`patchling-apply diff.patch`](https://gptdiff.255labs.xyz/patchling-apply/). It finds edits that moved or whose context changed a little, calls no model and needs no key. If one edit does not fit, it writes nothing and names the file and hunk. Add `--check --smart-match` to test a patch without writing.
 
-**To let a model repair what does not fit, add `--repair`.** It can send file text to your provider and cost money. `--model-first` sends every ordinary edit to a model, even one that fits. That was the default up to version 0.9.9, so with an older version use `patchling-apply --local-only diff.patch` to stay local.
+**To let a model repair what does not fit, add `--repair`.** It can send file text to your provider and cost money. `--model-first` sends every ordinary edit to a model, even one that fits. That was the default up to version 0.9.10, so with an older version use `patchling-apply --local-only diff.patch` to stay local.
 
 `patchling "goal" --apply` generates a fresh proposal with a model and writes it to disk in one step. It merges the same way and takes the same `--repair` and `--model-first`. It can create new files and edit existing files from your original selection. Version 0.9.6 can also change other existing files. Check the proposed targets separately.
 

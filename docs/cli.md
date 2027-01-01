@@ -49,7 +49,7 @@ After review, `git apply diff.patch` applies an exact Git-compatible patch. [`pa
 | `--repair` | The same matching, but of several [equal places](patchling-apply.md#equal-places) it takes the nearest. Then a model repairs the edits that do not fit. Each finished file is written, even if another one fails | Only for edits that do not fit |
 | `--model-first` | A model merges every ordinary edit, even one that fits. Deletions and SEARCH/REPLACE edits stay local | At least one for each edited file |
 
-`--local-first` is the earlier name for `--repair` and still works. Patchling 0.9.9 and earlier behave like `--model-first` when no flag is given. They do not have `--repair`, so use `--local-first` there.
+`--local-first` is the earlier name for `--repair` and still works. Patchling 0.9.10 and earlier behave like `--model-first` when no flag is given. They do not have `--repair`, so use `--local-first` there.
 
 If an edit does not fit, the command exits with `1` and names the file and hunk. It keeps the proposal in `diff.patch`, or where `--save-diff` put it. If `diff.patch` exists, it uses `diff-2.patch` and so on. The same happens if a selected file changed during generation or if the proposal names a missing file.
 
@@ -131,7 +131,7 @@ OpenAI offers [discounted model tokens on eligible requests](https://developers.
 
 ## Direct Claude
 
-With `--anthropic`, generation, corrections and repair use the Claude Messages API at `https://api.anthropic.com`. The key comes from `CLAUDE_API_KEY`, or `ANTHROPIC_API_KEY` if that is empty. The CLI ignores Patchling and GPTDIFF key, model and base URL settings for that invocation. Each role defaults to `claude-sonnet-5-6`. This flag is newer than 0.9.9, so check `patchling --help` for it. Install the client first:
+With `--anthropic`, generation, corrections and repair use the Claude Messages API at `https://api.anthropic.com`. The key comes from `CLAUDE_API_KEY`, or `ANTHROPIC_API_KEY` if that is empty. The CLI ignores Patchling and GPTDIFF key, model and base URL settings for that invocation. Each role defaults to `claude-sonnet-5-6`. This flag requires 0.9.10 or newer. Check `patchling --help` for it. Install the client first:
 
 ```bash
 pip install 'patchling[anthropic]'
@@ -435,7 +435,7 @@ This preview sends eligible source files to the [OpenAI Decisions API](https://d
 
 `PATCHLING_LLM_API_KEY` and `PATCHLING_LLM_BASE_URL` configure generation and filtering. The CLI apply step can use separate credentials and a separate endpoint with `PATCHLING_SMARTAPPLY_API_KEY` and `PATCHLING_SMARTAPPLY_BASE_URL`. See [configuration and model precedence](installation.md#configuration).
 
-Generation, CLI repair and filtering each default to `tencent/hy4-flash` in Patchling 0.9.9. To use the same alternative model for generation and CLI repair, set both model variables or pass both options.
+Generation, CLI repair and filtering each default to `tencent/hy4-flash` in Patchling 0.9.10. To use the same alternative model for generation and CLI repair, set both model variables or pass both options.
 
 ```bash
 patchling "Update the timeout" settings.py --model qwen/qwen4-35b-a3b \

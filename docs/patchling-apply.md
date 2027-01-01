@@ -2,7 +2,7 @@
 
 Use `patchling-apply` (legacy name `gptpatch`) with a proposal you already reviewed. It matches the patch against your files and writes the result. **It calls no model and needs no key unless you add `--repair`, `--model-first`, `--dumb` or `--repair-pending`.** If one edit does not fit, it writes nothing, exits with `1` and names the file and hunk.
 
-**Check your version first.** In Patchling 0.9.9 and earlier, running it without a mode sends file contents to a model and writes the result immediately. If `patchling-apply --help` does not list `--repair`, use `--check` and `--local-only`, which never call a model. Patchling 0.9.7 and later have both.
+**Check your version first.** In Patchling 0.9.10 and earlier, running it without a mode sends file contents to a model and writes the result immediately. If `patchling-apply --help` does not list `--repair`, use `--check` and `--local-only`, which never call a model. Patchling 0.9.7 and later have both.
 
 ## Pick the application method
 

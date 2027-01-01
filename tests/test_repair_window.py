@@ -3,9 +3,11 @@ from types import SimpleNamespace
 import pytest
 
 from patchling import core
+from patchling.repair_window import removes_final_newline
 
 
 HEADER = "--- a/settings.ini\n+++ b/settings.ini\n"
+EOF = "\\ No newline at end of file"
 
 
 @pytest.mark.parametrize(("terminal", "marker", "expected"), [
@@ -13,6 +15,8 @@ HEADER = "--- a/settings.ini\n+++ b/settings.ini\n"
     ("\r\n", "", "\r\n"),
     ("", "", ""),
     ("\n", "\\ No newline at end of file\n", ""),
+    # A marked old row contradicts the file, so the markers ask for no change.
+    ("\n", " tail\n\\ No newline at end of file\n", "\n"),
 ])
 def test_cli_respects_omitted_model_terminator(tmp_path, monkeypatch, terminal, marker, expected):
     target = tmp_path / "settings.ini"
@@ -123,6 +127,31 @@ def test_cli_preserves_eof_and_fences_with_crlf_source(tmp_path, monkeypatch, en
     result = core.smart_apply_patch(tmp_path, HEADER + fuzzy("red"), "", options)
     assert result.ok
     assert target.read_bytes() == source.replace("'old'", '"new"').encode()
+
+
+@pytest.mark.parametrize("context, old, new, removed", [
+    ("", "", "\n" + EOF, True), ("", "\n" + EOF, "\n" + EOF, False), ("", "\n" + EOF, "", False),
+    # Git never marks an earlier row, so that one says nothing about the file.
+    ("\n" + EOF, "", "\n" + EOF, True),
+])
+def test_repair_removes_the_final_newline_only_if_the_patch_asks_for_it(monkeypatch, context, old, new, removed):
+    lines = source_lines()
+    lines[-2:] = ["[red]", "mode = 'old'"]
+    source = "\n".join(lines) + "\n"
+    monkeypatch.setattr(core, "call_llm_for_apply", lambda _path, region, *_a, **_kw: region.replace("'old'", '"new"'))
+    patch = HEADER + fuzzy("red").replace("[red]", "[red]" + context).replace('"old"', '"old"' + old) + new
+    expected = source.replace("'old'", '"new"')
+    assert core.smartapply(patch, {"settings.ini": source}) == {"settings.ini": expected[:-1] if removed else expected}
+
+
+@pytest.mark.parametrize("rows, removed", [
+    (["-a", "+b", EOF], True), (["-a", EOF, "+b", EOF], False), (["-a", EOF, "+a", EOF], True),
+    ([" k", EOF, "-a", "+b", EOF], True), (["-a", EOF], False), ([" a", EOF], False), (["+b", EOF, "-a", EOF], False),
+    (["-a", "+b"], False), (["-a", EOF, "+b"], False),
+])
+def test_rows_that_remove_the_final_newline(rows, removed):
+    patch = "\n".join(["@@ -1 +1 @@", *rows])
+    assert removes_final_newline(patch) is removes_final_newline(HEADER + patch + "\n") is removed
 
 
 def test_stray_diff_marker_is_refused(monkeypatch):
