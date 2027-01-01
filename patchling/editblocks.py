@@ -278,17 +278,27 @@ def read_edit_blocks(text: str, single_file=False, *, patches=None, complete=Fal
 
 
 _COMMENT = re.compile(r"//|#|--|;|%|/\*|\*|<!--|\{/\*|\(\*")
-_ELLIPSIS = re.compile(r"(?:\.{3}|\u2026)(?![A-Za-z0-9_$\[{])")
+_BARE_ELLIPSIS = re.compile(r"(?:\.{3}|\u2026)[ \t\r\n]*")
+# `# ... and then retry` continues the sentence of an earlier comment.
+_ELLIPSIS = re.compile(r"(?:\.{3}|\u2026)(?![A-Za-z0-9_$\[{])(?![ \t]+(?:and|or|but|then|so|to)\b)", re.I | re.A)
 _ELISION = frozenset("""
     the rest remainder remaining of this your file code class function functions method methods
-    content contents lines is are remain remains stay stays keep unchanged same as before here omitted
-    for brevity existing previous other and
+    content contents lines component script style styles html css template module page section import imports
+    test tests implementation logic is are remain remains stay stays keep unchanged unmodified untouched
+    same as before here omitted for brevity existing previous other and
 """.split())
-_TELLING = re.compile(r"\.{3}|\u2026|\b(?:rest|remainder|unchanged|same|omitted)\b", re.I | re.A)
+_TELLING = re.compile(
+    r"\.{3}|\u2026|\b(?:rest|remainder|unchanged|unmodified|untouched|same|omitted|existing)\b", re.I | re.A)
 
 
-def _is_elision(line):
-    """A comment in place of code, such as `// ... existing code ...` or `# rest of the file unchanged`."""
+def _is_elision(row):
+    """A comment in place of code, such as `// ... existing code ...` or `# rest of the file unchanged`.
+
+    A bare ellipsis counts only at the left margin. Further in, it is a statement in Python.
+    """
+    if _BARE_ELLIPSIS.fullmatch(row):
+        return True
+    line = row.strip(BLANK)
     if not _COMMENT.match(line):
         return False
     body = line.lstrip("-/#;%*<!{( \t")
@@ -304,11 +314,9 @@ def _elides_file(original, edits):
 
     A comment that the file already has is no evidence.
     """
-    def rows(text):
-        return [line.strip(BLANK) for line in _LINES.findall(text)]
-
-    found = {row for edit in edits if edit.search is None for row in rows(edit.replacement) if _is_elision(row)}
-    return bool(found) and not found.issubset(rows(original))
+    found = {row.strip(BLANK) for edit in edits if edit.search is None
+             for row in _LINES.findall(edit.replacement) if _is_elision(row)}
+    return bool(found) and not found.issubset(row.strip(BLANK) for row in _LINES.findall(original))
 
 
 def _copies(lines, search):

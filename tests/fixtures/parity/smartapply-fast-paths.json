@@ -460,6 +460,138 @@
       "original": "x=1\n}\n}\nend\n",
       "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -1,4 +1,5 @@\n x=1\n }\n+}\n }\n end\n",
       "expected": "x=1\n}\n}\n}\nend\n"
+    },
+    {
+      "id": "a-keyword-keeps-the-old-name",
+      "original": "def fetch(url, timeout_s):\n    session = make_session()\n    reply = session.get(url, timeout=timeout_s)\n    check(reply)\n    return reply\n",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -1,5 +1,6 @@\n def fetch(url, timeout):\n     session = make_session()\n     reply = session.get(url, timeout=timeout)\n+    log(url, timeout)\n     check(reply)\n     return reply\n",
+      "expected": "def fetch(url, timeout_s):\n    session = make_session()\n    reply = session.get(url, timeout=timeout_s)\n    log(url, timeout_s)\n    check(reply)\n    return reply\n"
+    },
+    {
+      "id": "an-object-key-keeps-the-old-name",
+      "original": "async function save(account) {\n  const saved = await db.insert({ user: account.id });\n  await audit({ user: account.id });\n  return saved;\n}\n",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -1,5 +1,6 @@\n async function save(user) {\n   const saved = await db.insert({ user: user.id });\n   await audit({ user: user.id });\n+  await notify(user.id);\n   return saved;\n }\n",
+      "expected": "async function save(account) {\n  const saved = await db.insert({ user: account.id });\n  await audit({ user: account.id });\n  await notify(account.id);\n  return saved;\n}\n"
+    },
+    {
+      "id": "a-property-keeps-the-old-name",
+      "original": "function area(box) {\n  const w = opts.rect.width * box.scale;\n  const h = opts.rect.height * box.scale;\n  return w * h;\n}\n",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -1,5 +1,5 @@\n function area(rect) {\n   const w = opts.rect.width * rect.scale;\n   const h = opts.rect.height * rect.scale;\n-  return w * h;\n+  return w * h * rect.ratio;\n }\n",
+      "expected": "function area(box) {\n  const w = opts.rect.width * box.scale;\n  const h = opts.rect.height * box.scale;\n  return w * h * box.ratio;\n}\n"
+    },
+    {
+      "id": "another-class-keeps-a-part-of-the-old-name",
+      "original": ".card-heading {\n  font-size: 2rem;\n}\n.card .title-row {\n  margin: 0;\n}\n.card-heading span {\n  color: red;\n}\n",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -4,6 +4,9 @@\n .card .title-row {\n   margin: 0;\n }\n+.card-title b {\n+  color: blue;\n+}\n .card-title span {\n   color: red;\n }\n",
+      "expected": ".card-heading {\n  font-size: 2rem;\n}\n.card .title-row {\n  margin: 0;\n}\n.card-heading b {\n  color: blue;\n}\n.card-heading span {\n  color: red;\n}\n"
+    },
+    {
+      "id": "an-attribute-keeps-the-old-name",
+      "original": "class Watch:\n    def __init__(self, items=None, options=None):\n        self.entries = items\n        if options is None:\n            options = []\n        self.options = options\n",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -1,6 +1,7 @@\n class Watch:\n     def __init__(self, entries=None, options=None):\n         self.entries = entries\n+        self.count = len(entries)\n         if options is None:\n             options = []\n         self.options = options\n",
+      "expected": "class Watch:\n    def __init__(self, items=None, options=None):\n        self.entries = items\n        self.count = len(items)\n        if options is None:\n            options = []\n        self.options = options\n"
+    },
+    {
+      "id": "every-key-of-an-object-keeps-its-name",
+      "original": "function wire(result: Decision) {\n  return {\n    decision: result.choice,\n    weight: result.weight,\n  };\n}\n",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -1,6 +1,7 @@\n function wire(decision: Decision) {\n   return {\n     decision: decision.choice,\n     weight: decision.weight,\n+    source: decision.source,\n   };\n }\n",
+      "expected": "function wire(result: Decision) {\n  return {\n    decision: result.choice,\n    weight: result.weight,\n    source: result.source,\n  };\n}\n"
+    },
+    {
+      "id": "a-string-keeps-the-old-name",
+      "original": "def save(account):\n    row[\"user\"] = account\n    write(row)\n",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -1,3 +1,4 @@\n def save(user):\n     row[\"user\"] = user\n+    check(user, row[\"user\"])\n     write(row)\n",
+      "expected": "def save(account):\n    row[\"user\"] = account\n    check(account, row[\"user\"])\n    write(row)\n"
+    },
+    {
+      "id": "one-use-with-the-old-and-the-new-name-is-refused",
+      "original": "def run(limit, size):\n    start(limit)\n    fetch(size)\n    stop()\n",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -1,4 +1,5 @@\n def run(limit, size):\n     start(limit)\n     fetch(limit)\n+    log(limit)\n     stop()\n",
+      "expected": null
+    },
+    {
+      "id": "a-rename-inside-one-function",
+      "original": "def first(uid):\n    log('first')\n    load(uid)\n    check(uid)\n    return uid\n\ndef second(user_id):\n    return user_id\n",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -2,3 +2,4 @@\n     log('first')\n     load(user_id)\n+    audit(user_id)\n     check(user_id)\n",
+      "expected": "def first(uid):\n    log('first')\n    load(uid)\n    audit(uid)\n    check(uid)\n    return uid\n\ndef second(user_id):\n    return user_id\n"
+    },
+    {
+      "id": "a-context-row-far-above-shows-no-name",
+      "original": "def a(result):\n    check(result)\n    stop()\n\ndef b(res):\n    first(res)\n    second(res)\n    check(res)\n\n    start()\n    finish(res)\n",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -8,3 +8,4 @@\n     check(result)\n \n+    log(result)\n     start()\n",
+      "expected": "def a(result):\n    check(result)\n    stop()\n\ndef b(res):\n    first(res)\n    second(res)\n    check(res)\n\n    log(res)\n    start()\n    finish(res)\n"
+    },
+    {
+      "id": "a-row-with-other-words-is-no-renamed-row",
+      "original": "if err != nil {\n\tt.Fatal(\"Failed to create table in source database:\", err)\n}\nnext()\nif err2 != nil {\n\tt.Fatal(\"Failed to check the destination table count:\", err2)\n}\n",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -5,3 +5,4 @@\n if err != nil {\n \tt.Fatal(\"Failed to check the destination table count:\", err)\n }\n+closeAll()\n",
+      "expected": null
+    },
+    {
+      "id": "a-line-number-that-names-the-renamed-target",
+      "original": "def small(doc):\n    if doc:\n        page = add(\n            kind=\"page\",\n            parent=root,\n            body=text,\n        )\n    return page\n\n\ndef large(doc):\n    page = add(\n        kind=\"page\",\n        parent=top,\n        body=text,\n    )\n    return page\n",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -12,4 +12,5 @@\n         kind=\"page\",\n         parent=root,\n+        title=name,\n         body=text,\n     )\n",
+      "expected": null
+    },
+    {
+      "id": "a-line-number-that-names-the-renamed-target-with-less-context",
+      "original": "def small(doc):\n    if doc:\n        page = add(\n            kind=\"page\",\n            parent=root,\n            body=text,\n        )\n    return page\n\n\ndef large(doc):\n    page = add(\n        kind=\"page\",\n        parent=top,\n        body=text,\n    )\n    return page\n",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -13,2 +13,3 @@\n         parent=root,\n+        title=name,\n         body=text,\n",
+      "expected": null
+    },
+    {
+      "id": "a-function-between-two-others-is-not-repeated",
+      "original": "import os\n\n\ndef a():\n    return 1\n\n\ndef b():\n    return 2\n\n\ndef c():\n    return 3\n",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -4,6 +4,10 @@ import os\n def a():\n     return 1\n \n \n+def b():\n+    return 2\n+\n+\n def c():\n     return 3\n",
+      "expected": null,
+      "code": "ambiguous"
+    },
+    {
+      "id": "a-yaml-section-between-two-others-is-not-repeated",
+      "original": "on:\n  push:\n\npermissions:\n  contents: read\n\njobs:\n  test:\n",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -1,5 +1,8 @@\n on:\n   push:\n \n+permissions:\n+  contents: read\n+\n jobs:\n   test:\n",
+      "expected": null,
+      "code": "ambiguous"
+    },
+    {
+      "id": "a-js-function-between-two-others-is-not-repeated",
+      "original": "function a() {\n  return 1;\n}\n\nfunction b() {\n  return 2;\n}\n\nfunction c() {\n  return 3;\n}\n",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -1,7 +1,11 @@\n function a() {\n   return 1;\n }\n \n+function b() {\n+  return 2;\n+}\n+\n function c() {\n   return 3;\n }\n",
+      "expected": null,
+      "code": "ambiguous"
+    },
+    {
+      "id": "a-css-rule-between-two-others-is-not-repeated",
+      "original": ".a {\n  color: red;\n}\n\n.b {\n  color: blue;\n}\n\n.c {\n  color: green;\n}\n",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -1,7 +1,11 @@\n .a {\n   color: red;\n }\n \n+.b {\n+  color: blue;\n+}\n+\n .c {\n   color: green;\n }\n",
+      "expected": null,
+      "code": "ambiguous"
+    },
+    {
+      "id": "an-insertion-between-drifted-rows-is-not-repeated",
+      "original": "start(1)\n\n# one\none()\n\n# two\ntwo(2)\n\n# three\nthree(3)\nend()\n",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -1,6 +1,9 @@\n start()\n \n # one\n one()\n \n+# two\n+two(2)\n+\n # three\n three()\n end()\n",
+      "expected": null,
+      "code": "ambiguous"
+    },
+    {
+      "id": "a-replacement-between-its-context-is-not-repeated",
+      "original": "a()\nnew()\nc()\n",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -1,3 +1,3 @@\n a()\n-old()\n+new()\n c()\n",
+      "expected": null,
+      "code": "ambiguous"
+    },
+    {
+      "id": "a-result-elsewhere-does-not-block-a-hunk-that-fits",
+      "original": "a()\nnew()\nc()\n\na()\nold()\nc()\n\ndef f(uid):\n    go(uid)\n    end()\n",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -5,3 +5,3 @@\n a()\n-old()\n+new()\n c()\n@@ -9,3 +9,4 @@\n def f(user_id):\n     go(user_id)\n+    log(user_id)\n     end()\n",
+      "expected": "a()\nnew()\nc()\n\na()\nnew()\nc()\n\ndef f(uid):\n    go(uid)\n    log(uid)\n    end()\n"
+    },
+    {
+      "id": "a-carriage-return-starts-no-hunk",
+      "original": "check()\nline 11\n",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@\n+new\n check()\r@@\n line 11\n",
+      "expected": null
     }
   ]
 }

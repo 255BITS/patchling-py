@@ -156,7 +156,8 @@ def _run_cli(args, report=None):
                 return 1
             print(f"{exc} Trying smart apply, which may call a model.")
         except (ValueError, SmartApplyError) as exc:
-            print(f"Patch refused. {explained(exc)} No files written.")
+            applied = " The patch is already applied." if args.check and already_applied(project_dir, diff_text) else ""
+            print(f"Patch refused. {explained(exc)}{applied} No files written.")
             return 1
         except OSError as exc:
             print(f"Local application failed. {exc}")

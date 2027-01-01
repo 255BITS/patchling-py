@@ -101,7 +101,7 @@ To let a model repair it, run the command again with --repair. A repair can send
 
 Compare the named line with the patch before you decide. The [recovery guide](recovery.md#read-the-receipt) says what to do for common reasons such as the one in brackets. If the message suggests `--anchored-context`, the patch fits without a model. If it says `The patch is already applied.`, there is nothing to do. The exit status is still `1`. With `--anchored-context` an applied patch succeeds without changes, unless it repeats an insertion as described next.
 
-**An insertion that is already there is refused.** If a hunk only adds lines, has context on one side, and the lines are in place, no mode adds them again or asks a model. Look at the file. If the edit is there, leave it out. If the file needs the lines twice, add unchanged lines on both sides. Patchling 0.9.10 and earlier add the lines again unless you pass `--anchored-context`. A hunk without any unchanged lines is added again in every version, unless you pass `--anchored-context`.
+**An edit that is already there is refused.** If the lines that a hunk adds are in place between or beside its context, no mode adds them again or asks a model. Look at the file. If the edit is there, leave it out. If the file needs the lines twice, show the first copy as unchanged lines. Patchling 0.9.10 and earlier add the lines again unless you pass `--anchored-context`. A hunk without any unchanged lines is added again in every version, unless you pass `--anchored-context`.
 
 ### Equal places
 
@@ -120,7 +120,7 @@ A hunk without any unchanged or removed lines goes where its line number says, e
 
 ### Incomplete patches
 
-A proposal that stops in the middle of an edit is refused as a whole. Patchling notices a diff fence that is never closed, and a last hunk that is shorter than its header says and has no change left, or that ends in a `+` or `-` line and does not lack the same number of old and new lines. It also refuses a whole-file block for an existing file that holds a comment such as `# ... rest of the file unchanged ...`. Ask for the proposal again, with a higher output limit if the model reached it. [What is not noticed](https://github.com/255BITS/patchling/blob/main/docs/executor-contract.md#incomplete-replies) is in the contract.
+A proposal that stops in the middle of an edit is refused as a whole. Patchling notices a diff fence that is never closed, and a last hunk that is shorter than its header says and has no change left, or that ends in a `+` or `-` line and does not lack the same number of old and new lines. A complete patch whose header counts one added line too many looks the same and is refused too. So is a whole-file block for an existing file that holds a line such as `...` or `# rest of the script stays the same`. Ask for the proposal again, with a higher output limit if the model reached it. [What is not noticed](https://github.com/255BITS/patchling/blob/main/docs/executor-contract.md#incomplete-replies) is in the contract.
 
 ### Options
 

@@ -88,6 +88,13 @@ def test_repetitive_hunk_reaches_the_model_quickly(monkeypatch):
         smartapply(patch, {"f": "a\n" * 20_000})
 
 
+def test_a_reply_that_scatters_the_added_rows():
+    source, added = ([f"{name}(ctx, v{i})" for i in range(1000)] for name in ("call", "use"))
+    patch = _patch([f" {line}" for line in ["stale()", *source[1:]]] + [f"+{line}" for line in added])
+    reply = "".join(f"{new}\n{old}\n" for new, old in zip(added, source))
+    assert llm_output_respects_diff("\n".join(source) + "\n", reply, patch)
+
+
 def test_many_edit_blocks():
     lines = [f"v{i}" for i in range(20_000)]
     patch = "f\n" + "".join(

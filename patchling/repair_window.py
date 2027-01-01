@@ -3,10 +3,13 @@
 import asyncio
 import re
 from collections import defaultdict
+from collections.abc import Callable
 from dataclasses import dataclass
 from itertools import islice
 
-from .applydiff import _AMBIGUOUS, _JS_BLANK, _parse_hunks, _split_lines, apply_patch_to_content
+from .applydiff import (
+    _AMBIGUOUS, _JS_BLANK, _Index, _parse_hunks, _split_lines, apply_patch_to_content, row_check,
+)
 from .editblocks import split_lines_keep_ends
 
 _RADIUS = 60
@@ -21,6 +24,7 @@ class _Window:
     right: int
     ops: list
     patch: str
+    allows: Callable
 
 
 def _anchor_key(line):
@@ -62,6 +66,7 @@ def _plan(raw, patch):
     for i, key in enumerate(keys):
         positions[key].append(i)
     windows = []
+    index = _Index(lines)
     cursor = 0
     for hunk in re.split(r"(?=^@@)", patch, flags=re.MULTILINE):
         if not hunk.startswith("@@"):
@@ -86,7 +91,7 @@ def _plan(raw, patch):
         section = original_header[2:].partition("@@")[2]
         header = f"@@ -{row},{end-start} +{row},{new_count} @@{section}"
         local_patch = "\n".join([header, *body])
-        windows.append(_Window(start, end, left, right, ops, local_patch))
+        windows.append(_Window(start, end, left, right, ops, local_patch, row_check(index, ops)))
     return windows
 
 
@@ -116,12 +121,12 @@ def _replacement(raw, win, response):
         if lines[i] != line.rstrip("\r\n"):
             return None
         i += 1
-    pos = win.start
+    pos = run = win.start
     result = []
-    for kind, text in win.ops:
+    for k, (kind, _) in enumerate(win.ops):
         if kind == "add":
             added = lines[i]
-            if _anchor_key(added) != _anchor_key(text):
+            if not win.allows(k, added, run, _anchor_key):
                 return None
             neighbor = raw[max(win.start, pos - 1)]
             ending = neighbor[len(neighbor.rstrip("\r\n")):]
@@ -138,6 +143,7 @@ def _replacement(raw, win, response):
                     return None
                 result.append(raw[pos])
                 i += 1
+                run = pos + 1
             pos += 1
     for line in raw[win.end:win.right]:
         if lines[i] != line.rstrip("\r\n"):

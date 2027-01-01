@@ -605,7 +605,7 @@ def test_chat_budget_reserves_uncertain_answers_then_uses_input_order(monkeypatc
 
 @pytest.mark.parametrize("flags, code, message", [
     ([], 1, "does not match the current file. The patch is already applied. No files written."),
-    (["--smart-match"], 1, "no local smart match. The patch is already applied. No files written."),
+    (["--smart-match"], 1, "The added lines may already be there. The patch is already applied. No files written."),
     (["--smart-match", "--anchored-context"], 0, "Patch is already applied. No changes needed."),
     (["--smart-match", "--anchored-context", "--diagnostics"], 0, "Patch is already applied. No changes needed."),
 ])

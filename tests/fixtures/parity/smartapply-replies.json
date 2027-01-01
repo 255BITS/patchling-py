@@ -1,0 +1,42 @@
+{
+  "description": "Model replies that smartapply writes or refuses. Each diff needs a model. The injected model returns the reply, or the part of it that belongs to an excerpt.",
+  "cases": [
+    {
+      "id": "a-name-that-the-file-does-not-settle",
+      "original": "def run(limit, size):\n    start(limit)\n    fetch(size)\n    stop()\n",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -1,4 +1,5 @@\n def run(limit, size):\n     start(limit)\n     fetch(limit)\n+    log(limit)\n     stop()\n",
+      "accepts": [
+        "def run(limit, size):\n    start(limit)\n    fetch(size)\n    log(limit)\n    stop()\n",
+        "def run(limit, size):\n    start(limit)\n    fetch(size)\n    log(size)\n    stop()\n"
+      ],
+      "rejects": [
+        "def run(limit, size):\n    start(limit)\n    fetch(size)\n    log(other)\n    stop()\n",
+        "def run(limit, size):\n    start(limit)\n    fetch(size)\n    stop()\n"
+      ]
+    },
+    {
+      "id": "a-changed-row-with-a-renamed-name",
+      "original": "def load(uid):\n    row = db.get(uid, retry=3)\n    return row\n",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -1,3 +1,4 @@\n def load(user_id):\n-    row = db.get(user_id, retry=3)\n+    row = db.get(user_id, retry=5)\n+    check(user_id)\n     return row\n",
+      "accepts": [
+        "def load(uid):\n    row = db.get(uid, retry=5)\n    check(uid)\n    return row\n"
+      ],
+      "rejects": [
+        "def load(uid):\n    row = db.get(user_id, retry=5)\n    check(user_id)\n    return row\n",
+        "def load(uid):\n    row = db.get(uid, retry=5)\n    check(user_id)\n    return row\n",
+        "def load(uid):\n    row = db.get(uid, retry=5)\n    check(key)\n    return row\n"
+      ]
+    },
+    {
+      "id": "a-renamed-name-in-an-excerpt",
+      "original": "row0()\nrow1()\nrow2()\nrow3()\nrow4()\nrow5()\nrow6()\nrow7()\nrow8()\nrow9()\nrow10()\nrow11()\nrow12()\nrow13()\nrow14()\nrow15()\nrow16()\nrow17()\nrow18()\nrow19()\nrow20()\nrow21()\nrow22()\nrow23()\nrow24()\nrow25()\nrow26()\nrow27()\nrow28()\nrow29()\nrow30()\nrow31()\nrow32()\nrow33()\nrow34()\nrow35()\nrow36()\nrow37()\nrow38()\nrow39()\nrow40()\nrow41()\nrow42()\nrow43()\nrow44()\nrow45()\nrow46()\nrow47()\nrow48()\nrow49()\nrow50()\nrow51()\nrow52()\nrow53()\nrow54()\nrow55()\nrow56()\nrow57()\nrow58()\nrow59()\nrow60()\nrow61()\nrow62()\nrow63()\nrow64()\nrow65()\nrow66()\nrow67()\nrow68()\nrow69()\nrow70()\nrow71()\nrow72()\nrow73()\nrow74()\nrow75()\nrow76()\nrow77()\nrow78()\nrow79()\ndef load(uid):\n    row = db.get(uid, retry=3)\n    return row\nend0()\nend1()\nend2()\nend3()\nend4()\nend5()\nend6()\nend7()\nend8()\nend9()\nend10()\nend11()\nend12()\nend13()\nend14()\nend15()\nend16()\nend17()\nend18()\nend19()\nend20()\nend21()\nend22()\nend23()\nend24()\nend25()\nend26()\nend27()\nend28()\nend29()\nend30()\nend31()\nend32()\nend33()\nend34()\nend35()\nend36()\nend37()\nend38()\nend39()\nend40()\nend41()\nend42()\nend43()\nend44()\nend45()\nend46()\nend47()\nend48()\nend49()\nend50()\nend51()\nend52()\nend53()\nend54()\nend55()\nend56()\nend57()\nend58()\nend59()\nend60()\nend61()\nend62()\nend63()\nend64()\nend65()\nend66()\nend67()\nend68()\nend69()\nend70()\nend71()\nend72()\nend73()\nend74()\nend75()\nend76()\nend77()\nend78()\nend79()\n",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -81,3 +81,4 @@\n def load(user_id):\n-    row = db.get(user_id, retry=3)\n+    row = db.get(user_id, retry=5)\n+    check(user_id)\n     return row\n",
+      "accepts": [
+        "row0()\nrow1()\nrow2()\nrow3()\nrow4()\nrow5()\nrow6()\nrow7()\nrow8()\nrow9()\nrow10()\nrow11()\nrow12()\nrow13()\nrow14()\nrow15()\nrow16()\nrow17()\nrow18()\nrow19()\nrow20()\nrow21()\nrow22()\nrow23()\nrow24()\nrow25()\nrow26()\nrow27()\nrow28()\nrow29()\nrow30()\nrow31()\nrow32()\nrow33()\nrow34()\nrow35()\nrow36()\nrow37()\nrow38()\nrow39()\nrow40()\nrow41()\nrow42()\nrow43()\nrow44()\nrow45()\nrow46()\nrow47()\nrow48()\nrow49()\nrow50()\nrow51()\nrow52()\nrow53()\nrow54()\nrow55()\nrow56()\nrow57()\nrow58()\nrow59()\nrow60()\nrow61()\nrow62()\nrow63()\nrow64()\nrow65()\nrow66()\nrow67()\nrow68()\nrow69()\nrow70()\nrow71()\nrow72()\nrow73()\nrow74()\nrow75()\nrow76()\nrow77()\nrow78()\nrow79()\ndef load(uid):\n    row = db.get(uid, retry=5)\n    check(uid)\n    return row\nend0()\nend1()\nend2()\nend3()\nend4()\nend5()\nend6()\nend7()\nend8()\nend9()\nend10()\nend11()\nend12()\nend13()\nend14()\nend15()\nend16()\nend17()\nend18()\nend19()\nend20()\nend21()\nend22()\nend23()\nend24()\nend25()\nend26()\nend27()\nend28()\nend29()\nend30()\nend31()\nend32()\nend33()\nend34()\nend35()\nend36()\nend37()\nend38()\nend39()\nend40()\nend41()\nend42()\nend43()\nend44()\nend45()\nend46()\nend47()\nend48()\nend49()\nend50()\nend51()\nend52()\nend53()\nend54()\nend55()\nend56()\nend57()\nend58()\nend59()\nend60()\nend61()\nend62()\nend63()\nend64()\nend65()\nend66()\nend67()\nend68()\nend69()\nend70()\nend71()\nend72()\nend73()\nend74()\nend75()\nend76()\nend77()\nend78()\nend79()\n"
+      ],
+      "rejects": [
+        "row0()\nrow1()\nrow2()\nrow3()\nrow4()\nrow5()\nrow6()\nrow7()\nrow8()\nrow9()\nrow10()\nrow11()\nrow12()\nrow13()\nrow14()\nrow15()\nrow16()\nrow17()\nrow18()\nrow19()\nrow20()\nrow21()\nrow22()\nrow23()\nrow24()\nrow25()\nrow26()\nrow27()\nrow28()\nrow29()\nrow30()\nrow31()\nrow32()\nrow33()\nrow34()\nrow35()\nrow36()\nrow37()\nrow38()\nrow39()\nrow40()\nrow41()\nrow42()\nrow43()\nrow44()\nrow45()\nrow46()\nrow47()\nrow48()\nrow49()\nrow50()\nrow51()\nrow52()\nrow53()\nrow54()\nrow55()\nrow56()\nrow57()\nrow58()\nrow59()\nrow60()\nrow61()\nrow62()\nrow63()\nrow64()\nrow65()\nrow66()\nrow67()\nrow68()\nrow69()\nrow70()\nrow71()\nrow72()\nrow73()\nrow74()\nrow75()\nrow76()\nrow77()\nrow78()\nrow79()\ndef load(uid):\n    row = db.get(uid, retry=5)\n    check(user_id)\n    return row\nend0()\nend1()\nend2()\nend3()\nend4()\nend5()\nend6()\nend7()\nend8()\nend9()\nend10()\nend11()\nend12()\nend13()\nend14()\nend15()\nend16()\nend17()\nend18()\nend19()\nend20()\nend21()\nend22()\nend23()\nend24()\nend25()\nend26()\nend27()\nend28()\nend29()\nend30()\nend31()\nend32()\nend33()\nend34()\nend35()\nend36()\nend37()\nend38()\nend39()\nend40()\nend41()\nend42()\nend43()\nend44()\nend45()\nend46()\nend47()\nend48()\nend49()\nend50()\nend51()\nend52()\nend53()\nend54()\nend55()\nend56()\nend57()\nend58()\nend59()\nend60()\nend61()\nend62()\nend63()\nend64()\nend65()\nend66()\nend67()\nend68()\nend69()\nend70()\nend71()\nend72()\nend73()\nend74()\nend75()\nend76()\nend77()\nend78()\nend79()\n"
+      ]
+    }
+  ]
+}

@@ -12,7 +12,7 @@ from contextlib import suppress
 from datetime import datetime
 from functools import cache, cached_property
 from heapq import merge
-from itertools import islice
+from itertools import groupby, islice
 from operator import add
 from pathlib import Path
 from typing import NamedTuple
@@ -217,8 +217,9 @@ def _refuse_cut_off(text):
 
     Counts alone do not show it, since models miscount often. But then they miss
     the same number of old and new rows, because the context is wrong. Lost
-    changes make these numbers differ, or leave only context. A new file has no
-    old rows to compare. A deletion has to match the whole file.
+    changes make these numbers differ, or leave only context. A hunk for a new or
+    empty file (`-0,0`) has no old rows to compare. A deletion has to match the
+    whole file.
     """
     lines = _content_lines(text, _literal_cr(text))
     while lines and lines[-1] in ("", "\r"):  # A row with a space is context.
@@ -227,8 +228,9 @@ def _refuse_cut_off(text):
         return
     start = next((i for i in reversed(range(len(lines))) if lines[i].startswith("@@")), 0)
     header = _HUNK_HEADER_RE.match(lines[start])
-    if (not header or header[1] is None or header[3] is None or header[2] == "0"
+    if (not header or header[1] is None or header[3] is None
             or any(len(n or "") > 32 for n in header.groups())
+            or header[2] == "0" and not int(header[1])
             or start and _DELETE_HEADER.fullmatch(lines[start - 1])):
         return
     rows, change = [row for row in lines[start + 1:] if not row.startswith("\\")], ("-", "+")
@@ -1242,16 +1244,6 @@ def _lines_match(diff_line, file_line):
     )
 
 
-def _apply_ident_map(text, mapping):
-    if not mapping:
-        return text
-
-    def repl(match):
-        return mapping.get(match.group(0), match.group(0))
-
-    return _IDENT_RE.sub(repl, text)
-
-
 # ECMAScript whitespace. The rename threshold in the JS runtime is measured
 # over UTF-16 code units, including both units of each astral character.
 _JS_BLANK = "\t\n\v\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
@@ -1310,7 +1302,7 @@ class _Rows:
             if self.rows[i - offset:i - offset + len(block)] == block:
                 yield i - offset
 
-    def best_match(self, key, low, high, floor, *, backwards=False, inclusive=False, autojunk=False):
+    def best_match(self, key, low, high, floor, *, backwards=False, inclusive=False):
         """The first row in scan order whose similarity to a key is the highest and above the floor.
 
         An equal row scores 1, the maximum. For the others, SequenceMatcher is
@@ -1338,7 +1330,7 @@ class _Rows:
         for bound, order, row in sorted(bounds):
             if (bound, order) >= best:
                 break
-            score = difflib.SequenceMatcher(None, key, row, autojunk=autojunk).ratio()
+            score = difflib.SequenceMatcher(None, key, row, autojunk=False).ratio()
             best = min(best, (-score, order))
         return None if math.isinf(best[1]) else abs(best[1])
 
@@ -1382,48 +1374,6 @@ class _Index(_Labels):
     @cached_property
     def keys(self):
         return _Rows(map(_rename_key, self.lines))
-
-
-def _ident_map_for_lines(lines, keys, ops):
-    """Map drifted diff identifiers onto the names the file actually uses.
-
-    A context line pairs with a file line only when they are the best match
-    and contain the same number of identifiers, so
-    `database.get(user_id)` can teach `user_id` → `uid` without rewriting
-    unrelated lines. Conflicting mappings are dropped.
-
-    `keys` has the trivial key of each line.
-    """
-    mapping = {}
-    conflicts = set()
-    for kind, text in ops:
-        if kind != "context" or _is_ellipsis(text):
-            continue
-        best_i = keys.best_match(_trivial_key(text), 0, len(lines), _IDENT_PAIR_MIN, autojunk=True)
-        if best_i is None:
-            continue
-        diff_ids = _IDENT_RE.findall(text)
-        file_ids = _IDENT_RE.findall(lines[best_i])
-        if len(diff_ids) != len(file_ids):
-            continue
-        for src, dst in zip(diff_ids, file_ids):
-            if src == dst:
-                continue
-            prev = mapping.get(src)
-            if prev is None:
-                mapping[src] = dst
-            elif prev != dst:
-                conflicts.add(src)
-    for src in conflicts:
-        mapping.pop(src, None)
-    # A context guess must not undo a rename the +/- rows explicitly request.
-    if mapping:
-        removed = {name for kind, text in ops if kind == "del" for name in _IDENT_RE.findall(text)}
-        added = {name for kind, text in ops if kind == "add" for name in _IDENT_RE.findall(text)}
-        for src, dst in list(mapping.items()):
-            if dst in removed and dst not in added and src not in removed:
-                del mapping[src]
-    return mapping
 
 
 def _body_op(pline):
@@ -1687,7 +1637,41 @@ _ALREADY_THERE = "already_there"
 def _refuse_repeated(index, ops, start):
     """A model cannot tell either whether the added rows are wanted once more."""
     if any(kind != "add" for kind, _, _ in ops) and repeated(index.raw, ops, start):
-        raise PatchError("The added lines may already be there", "ambiguous", reason=_ALREADY_THERE)
+        raise _already_there()
+
+
+def _already_there():
+    return PatchError("The added lines may already be there", "ambiguous", reason=_ALREADY_THERE)
+
+
+def _already_applied(index, ops):
+    """Whether the file holds the whole result of a hunk, but not its old rows.
+
+    A hunk which removes rows needs context above and below its changes. Without it,
+    its result says little.
+    """
+    def found(other):
+        block = [_edit_body(text) for kind, text, _ in ops if kind != other]
+        return next(index.bodies.blocks(block), None) is not None
+
+    if any(kind == "del" for kind, _, _ in ops):
+        held = all(kind == "context" and _has_text(text) for kind, text, _ in (ops[0], ops[-1]))
+    else:
+        held = any(kind == "context" for kind, _, _ in ops)
+    return (held and any(kind == "add" and _has_text(text) for kind, text, _ in ops)
+            and found("del") and not found("add"))
+
+
+def _added_between(index, ops, top, end):
+    """Whether an insertion of several rows is between its own context, or beside it."""
+    runs = [[text for _, text, _ in run] for kind, run in groupby(ops, lambda op: op[0]) if kind == "add"]
+
+    def there(run):
+        first = next(index.bodies.blocks(list(map(_edit_body, run)), max(0, top - len(run))), None)
+        return first is not None and first <= end
+
+    return (all(kind != "del" for kind, _, _ in ops)
+            and all(len(run) > 1 and any(map(_has_text, run)) and there(run) for run in runs))
 
 
 def _find_block(index, hunk, cursor, unterminated, marker_wins=False, nearest=False):
@@ -2038,6 +2022,7 @@ def _apply_unified(original_content, patch, *, exact_positions, edge_context=Fal
                     and _find_block(index, hunk, cursor, unterminated) != pos):
                 return None
         elif edge_context:
+            quoted = [tuple(op) for op in ops]
             pos = _unique_edge_position(index, ops, cursor)
             if pos is None and anchored_context:
                 pos = _anchored_context_position(index, ops, cursor)
@@ -2045,6 +2030,9 @@ def _apply_unified(original_content, patch, *, exact_positions, edge_context=Fal
                 old = sum(kind != "add" for kind, _, _ in ops)
                 span = changed_rows(ops, pos, pos + old)
                 pos = pos if narrow_sites(index, [(pos, pos + old)], hunk.label, hunk.at_end, lambda _: span) else None
+            # The added rows are written as they are, so they must not use a name from before a rename.
+            if pos is not None and _current_names(index, quoted, _rows_from(quoted, pos)):
+                return None
         else:
             pos = _find_block(index, hunk, cursor, unterminated, marker_wins, nearest)
         return pos
@@ -2186,14 +2174,20 @@ def _count_fits(index, old):
     return fits
 
 
+# A row with more new names than this is other code, not renamed code.
+_MAX_RENAMED = 2
+
+
 # The three functions below place a drifted hunk. They return the file row of each
 # operation and the change of indentation, or None. The row of an added line is the
 # one it goes above. A stale context row has None.
 
 def _renamed_site(index, hunk, cursor):
-    """Find a hunk whose context differs only by consistently renamed names.
+    """Find a hunk whose context differs only by renamed names.
 
-    One with separate changes has to use such a name in an added row.
+    A name has one new name, but can also stay in some places, such as a key. The
+    fewest new names win. A hunk with separate changes has to use such a name in an
+    added row.
     """
     ops = hunk.ops
     old = [(kind, text) for kind, text, _ in ops if kind != "add"]
@@ -2205,16 +2199,16 @@ def _renamed_site(index, hunk, cursor):
     found = []
 
     def renaming(start):
-        """The one renaming that turns every stale context row into the row of the file, or None."""
+        """The new names that turn every stale context row into the row of the file, or None."""
         names, sources = {}, {}
         for i, (kind, text) in enumerate(old):
             # A stale row which still exists elsewhere was moved or copied, not renamed.
             if bodies.rows[start + i] != wanted[i] and (kind == "del" or wanted[i] in bodies.positions):
                 return None
             for word, name in zip(_IDENT_RE.findall(text), _IDENT_RE.findall(index.lines[start + i])):
-                if names.setdefault(word, name) != name or sources.setdefault(name, word) != word:
+                if sources.setdefault(name, word) != word or name != word and names.setdefault(word, name) != name:
                     return None
-        return names
+        return names if len(names) <= _MAX_RENAMED else None
 
     for start in sorted(_count_fits(index, old)):
         if (start < cursor or start + len(old) > len(index.lines)
@@ -2226,8 +2220,8 @@ def _renamed_site(index, hunk, cursor):
         shift = _indent_shift([(text, index.lines[start + i]) for i, (_, text) in enumerate(old)])
         if shift:
             found.append((start, start + len(old), shift, names))
-        if len(found) > 1 and hunk.label is None:
-            return None
+    fewest = min((len(names) for *_, names in found), default=0)
+    found = [site for site in found if len(site[3]) == fewest]
     if hunk.label is not None:
         found = narrow_sites(index, found, hunk.label, hunk.at_end, lambda site: changed_rows(ops, *site[:2]))
     if len(found) != 1:
@@ -2235,7 +2229,7 @@ def _renamed_site(index, hunk, cursor):
     at, _, shift, names = found[0]
     changed = [i for i, (kind, _, _) in enumerate(ops) if kind != "context"]
     if len(changed) <= changed[-1] - changed[0] and not any(
-            names.get(word, word) != word for kind, text, _ in ops if kind == "add" for word in _IDENT_RE.findall(text)):
+            word in names for kind, text, _ in ops if kind == "add" for word in _IDENT_RE.findall(text)):
         return None
     rows = []
     for kind, _, _ in ops:
@@ -2259,6 +2253,29 @@ def _changed_elsewhere(index, ops, start):
                    for row, (kind, text) in enumerate(old, at))
 
     return any(count > here and abs(at - start) >= len(old) and resembles(at) for at, count in fits.items())
+
+
+def _named_elsewhere(index, hunk, rows):
+    """Whether the line number names another place where every old row resembles the one there.
+
+    At least one of them has to differ only in its names. Then the rows that fit can be
+    another copy, and the target has changed. A line number never selects a place here.
+    """
+    old = [text for kind, text, _ in hunk.ops if kind != "add"]
+    if hunk.label is not None or not old:
+        return False
+    change = next(k for k, op in enumerate(hunk.ops) if op[0] != "context")
+    start = rows[change] - change
+    wanted, keys = list(map(_rename_key, old)), index.keys.rows
+
+    def resembles(at):
+        end = at + len(old)
+        return (0 <= at and end <= len(keys) and all(map(_similar, wanted, keys[at:end]))
+                and any(_has_text(text) and _shape(text) == _shape(line)
+                        for text, line in zip(old, index.lines[at:end])))
+
+    # Models miscount lines by about this much.
+    return any(abs(at - start) > len(old) and resembles(at) for at in range(hunk.hint - 3, hunk.hint + 4))
 
 
 def _similar(left, right):
@@ -2388,58 +2405,179 @@ def _insertion_site(index, hunk, cursor):
     return rows, lambda text: text
 
 
-def _pair_stale_context(index, ops, placed):
-    """Pair stale context with the file rows beside those already matched."""
+def _pair_context(index, ops, placed):
+    """Pair the old rows with file rows, from the changes outwards.
+
+    A row which was matched far from its neighbours belongs to other code. It is
+    paired again or left out.
+    """
     keys = index.keys
-    rows = list(placed)
-    old = [k for k, op in enumerate(ops) if op[0] != "add"]
+    rows = [None if op[0] == "context" else row for op, row in zip(ops, placed)]
     for step in (1, -1):
         at, reach = None, 3
-        for k in old[::step]:
-            if rows[k] is None and at is not None and _has_text(ops[k][1]):
+        for k in range(len(ops))[::step]:
+            kind, text = ops[k][:2]
+            if kind != "context":
+                at, reach = placed[k] + (-1 if step < 0 else kind == "del"), 3
+                continue
+            if at is None:
+                continue
+            if rows[k] is None and placed[k] is not None and abs(placed[k] - at) <= reach:
+                rows[k] = placed[k]
+            if rows[k] is None and 0 <= at < len(keys.rows) and _has_text(text):
                 low, high = (at, at + reach + 1) if step > 0 else (at - reach, at + 1)
-                rows[k] = keys.best_match(_rename_key(ops[k][1]), max(0, low), min(high, len(keys.rows)),
+                rows[k] = keys.best_match(_rename_key(text), max(0, low), min(high, len(keys.rows)),
                                           _IDENT_PAIR_MIN, backwards=step < 0)
-            if rows[k] is not None:
-                at, reach = rows[k] + step, 3
-            else:
+            if rows[k] is None:
                 reach += 1
+            else:
+                at, reach = rows[k] + step, 3
     return rows
 
 
-def _renamed_names(index, ops, placed):
-    """Map the names in the added rows that the file has renamed since the diff was made.
+_LEAD = re.compile(r"(?:\.|->|::|-)\Z")
+_KEY = re.compile(r"[ \t]*:(?!:)")
+_TAIL = re.compile(r"=(?![=>])|-")
 
-    The file rows which hold the old rows are the evidence. None if it does not
-    settle a name which both the old and the added rows use.
+
+def _uses(text):
+    """The words of a row, each as (word, use). The use adds the signs that tell how it is used.
+
+    It can be a member (`.word`), a key or keyword argument (`word:`, `word=`), beside a
+    dash or a whole string. A rename can leave one of these uses alone.
     """
-    added, removed, context = ({word for kind, text, _ in ops if kind == side for word in _IDENT_RE.findall(text)}
-                               for side in ("add", "del", "context"))
-    unsettled = (added & context) - removed
-    if not unsettled:
+    found = []
+    for match in _IDENT_RE.finditer(text):
+        word, (start, end) = match[0], match.span()
+        before = text[start - 1:start]
+        quoted = before != "" and before in "\"'`" and text[end:end + 1] == before
+        lead = None if quoted else _LEAD.search(text[max(0, start - 2):start])
+        tail = ":" if _KEY.match(text, end + quoted) else (_TAIL.match(text, end) or [""])[0]
+        found.append((word, ('"' if quoted else lead[0] if lead else "") + word + tail))
+    return found
+
+
+def _current_names(index, ops, placed):
+    """The names that the added rows need where the file has renamed some since the diff was made.
+
+    The file rows which hold the old rows are the evidence, for each use of a name on its
+    own. A use without an entry keeps its name. One name is certain. With none or several,
+    the evidence does not settle it.
+    """
+    lines = index.lines
+    uses = [_uses(op[1]) for op in ops]
+    added, removed = ([use for op, row in zip(ops, uses) if op[0] == kind for use in row] for kind in ("add", "del"))
+    old = {word for op, row in zip(ops, uses) if op[0] != "add" for word, _ in row}
+
+    def there(row):
+        return lines[row] if row is not None and 0 <= row < len(lines) else None
+
+    # A removed row that is still in the file shows its own names.
+    literal = {use for op, row, at in zip(ops, uses, placed)
+               if op[0] == "del" and _edit_body(op[1]) == _edit_body(there(at) or "") for _, use in row}
+    wanted = {use: word for word, use in added if word in old and use not in literal}
+    if not wanted:
         return {}
-    kept, targets = set(), defaultdict(set)
-    for (kind, text, _), row in zip(ops, _pair_stale_context(index, ops, placed)):
-        if kind == "add" or row is None:
+    seen = {}
+
+    def note(use, word, name):
+        seen.setdefault(use, (word, set()))[1].add(name)
+
+    rows = _pair_context(index, ops, placed)
+    for op, before, row in zip(ops, uses, rows):
+        if op[0] == "add" or there(row) is None:
             continue
-        old, new = _IDENT_RE.findall(text), _IDENT_RE.findall(index.lines[row])
-        for i, word in enumerate(old):
-            if word in new if len(old) != len(new) else word == new[i]:
-                kept.add(word)
-            elif len(old) == len(new):
-                targets[word].add(new[i])
-    at = [row for row in placed if row is not None]  # In ascending order.
-    nearby = {word for line in index.lines[max(0, at[0] - 40):at[-1] + 40] for word in _IDENT_RE.findall(line)}
+        after = _uses(lines[row])
+        keys = {use for _, use in after}
+        for i, (word, use) in enumerate(before):
+            if len(before) == len(after):
+                note(use, word, after[i][0])
+            elif use in keys:
+                note(use, word, word)
+    at = [row for row in rows if row is not None]
+    first = max(0, min(at))
+    last = max(first, *at)
+    inside = [use for line in lines[first:last + 1] for use in _uses(line)]
+    sides = [list(map(_uses, side)) for side in (lines[max(0, first - 40):first][::-1], lines[last + 1:last + 41])]
+    near = inside + [use for side in sides for row in side for use in row]
+    near_words, near_uses = {word for word, _ in near}, {use for _, use in near}
+    removed_words, added_words = ({word for word, _ in side} for side in (removed, added))
+
+    def spreads(use, name):
+        """Whether the next use of either name, above and below, shows the new one.
+
+        Other code nearby can still use the old name.
+        """
+        following = [next((row for row in side if any(key == use or word == name for word, key in row)), None)
+                     for side in sides]
+        found = [row for row in following if row is not None]
+        return bool(found) and all(key != use for row in (inside, *found) for _, key in row)
+
     names = {}
-    for word in unsettled - kept:
-        found = targets[word]
-        # The changed rows ask for this name themselves.
-        if len(found) == 1 and found <= removed - added or word in nearby and not found:
+    for use, word in wanted.items():
+        own = use in seen
+        found = seen[use][1] if own else {name for other, targets in seen.values() if other == word for name in targets}
+        nearby = use in near_uses if own else word in near_words
+        name = next(iter(found)) if len(found) == 1 else None
+        # The changed rows can ask for the new name themselves.
+        if name == word or name in removed_words - added_words or nearby and not found:
             continue
-        if word in nearby or len(found) != 1:
-            return None
-        names[word], = found
+        if name is not None and (not nearby or own and spreads(use, name)):
+            names[use] = {name}
+        else:
+            names[use] = found | {word} if nearby else found
     return names
+
+
+def _rows_from(ops, row):
+    """The file row of each operation if its old rows begin at `row`. An added row has that of the next old one."""
+    rows = []
+    for op in ops:
+        rows.append(row)
+        row += op[0] != "add"
+    return rows
+
+
+def _rename_uses(text, names):
+    """Write the new names, which are all certain, into an added row."""
+    uses = iter(_uses(text))
+
+    def current(_):
+        word, use = next(uses)
+        return next(iter(names.get(use, (word,))))
+
+    return _IDENT_RE.sub(current, text)
+
+
+# A reply with a hunk at more offsets than this is only compared as it is written.
+_MAX_OFFSETS = 8
+
+
+def row_check(index, ops):
+    """Return a function that checks a row of a model's reply against an added row of one hunk.
+
+    It takes the number of the operation, the row of the reply, the file row where the
+    run of changes with that operation begins, and the form in which to compare rows.
+    """
+    above, runs, known = _rows_from(ops, 0), [], {}
+    for k, op in enumerate(ops):
+        runs.append(runs[k - 1] if k and op[0] != "context" and ops[k - 1][0] != "context" else k)
+
+    def allows(k, line, start, key):
+        top, text = start - above[runs[k]], ops[k][1]
+        same = key(text) == key(line)
+        if top not in known:
+            if len(known) == _MAX_OFFSETS:
+                return same
+            placed = [None if op[0] == "context" else top + row for op, row in zip(ops, above)]
+            known[top] = _current_names(index, ops, placed)
+        names, old, new = known[top], _uses(text), _IDENT_RE.findall(line)
+        if len(old) != len(new):
+            return same
+        return (all(name in names.get(use, (word,)) for (word, use), name in zip(old, new))
+                and (same or key(_IDENT_RE.sub("\0", text)) == key(_IDENT_RE.sub("\0", line))))
+
+    return allows
 
 
 def apply_drifted(original_content: str, patch: str) -> str | None:
@@ -2463,10 +2601,14 @@ def apply_drifted(original_content: str, patch: str) -> str | None:
         kinds = {kind for kind, _, _ in hunk.ops}
         if kinds == {"context"}:
             continue
+        if _already_applied(index, hunk.ops):
+            raise _already_there()
         locate = _replacement_site if "del" in kinds else _insertion_site
         site = _renamed_site(index, hunk, cursor) or locate(index, hunk, cursor)
-        names = None if site is None else _renamed_names(index, hunk.ops, site[0])
-        if names is None:
+        if site is None or _named_elsewhere(index, hunk, site[0]):
+            return None
+        names = _current_names(index, hunk.ops, site[0])
+        if any(len(known) != 1 for known in names.values()):
             return None
         # Keep the file's own rows between the changes, never the stale context.
         rows, shift = site
@@ -2486,11 +2628,13 @@ def apply_drifted(original_content: str, patch: str) -> str | None:
             text = shift(text)
             if text is None:
                 return None
-            ops.append([kind, _apply_ident_map(text, names), False])
+            ops.append([kind, _rename_uses(text, names), False])
         if hunk.label is not None and not narrow_sites(index, [(start, cursor)], hunk.label, hunk.at_end):
             return None
         held = [row for op, row in zip(hunk.ops, rows) if op[0] == "context" and row is not None]
         top, end = min([start, *held[:1]]), max([cursor, *(row + 1 for row in held[-1:])])
+        if _added_between(index, hunk.ops, top, end):
+            raise _already_there()
         above, below = ([("context", line, False) for line in lines[i:j]] for i, j in ((top, start), (cursor, end)))
         _refuse_repeated(index, [*above, *ops, *below], top)
         placed.append(_Hunk(start, ops))
@@ -2586,8 +2730,9 @@ def llm_output_respects_diff(original: str | None, updated: str | None, patch: s
     """Check a model rewrite against a parseable diff's +/- line allowances.
 
     Surviving lines keep their text and relative order. Fuzzy matching only
-    applies to lines the diff adds or deletes. Malformed hunks still use the
-    separate collapse guard.
+    applies to lines the diff adds or deletes. An added line follows a renamed name
+    as far as the old lines around it show the new one. Malformed hunks still use
+    the separate collapse guard.
     """
     if updated is None:
         return False
@@ -2605,20 +2750,53 @@ def llm_output_respects_diff(original: str | None, updated: str | None, patch: s
         return _content_lines(clean, literal_cr) == new
 
     deletions = Counter(_model_deletions(hunks, old))
-    added_lines = []
-    keys = _Rows(map(_trivial_key, old))
-    for _hint, ops in hunks:
-        ident_map = _ident_map_for_lines(old, keys, ops)
-        added_lines.extend(_apply_ident_map(text, ident_map) for kind, text in ops if kind == "add")
-    additions = Counter(map(_change_key, added_lines))
+    return _is_plus_minus_edit(old, new, deletions, [ops for _hint, ops in hunks])
+
+
+def _is_plus_minus_edit(old, new, deletions, hunks):
+    """Whether `new` is `old` without the deletions and with the added rows of the hunks.
+
+    An added row can have the names that the file uses now, and must have them where
+    that is certain.
+    """
+    index = _Index(old)
+    # Added rows by their text and by their shape, the next one last.
+    additions, waiting = [], defaultdict(list)
+
+    def forms(text):
+        return _change_key(text), "shape " + _change_key(_IDENT_RE.sub("\0", text))
+
+    for ops in hunks:
+        allows = row_check(index, ops)
+        additions.extend((allows, k, text) for k, (kind, text) in enumerate(ops) if kind == "add")
+    for number in reversed(range(len(additions))):
+        for form in forms(additions[number][2]):
+            waiting[form].append(number)
+    unused = set(range(len(additions)))
+
+    def take_added(line, start):
+        for form in forms(line):
+            rows = waiting[form]
+            while rows and rows[-1] not in unused:
+                rows.pop()
+            for number in reversed(rows):
+                if number in unused:
+                    allows, k, _ = additions[number]
+                    if allows(k, line, start, _change_key):
+                        unused.remove(number)
+                        return True
+        return False
 
     i = j = 0
+    start = None  # The row of the file where this run of changes begins.
     while i < len(old) or j < len(new):
         if i < len(old) and j < len(new) and old[i] == new[j]:
             i += 1
             j += 1
-        elif j < len(new) and additions[key := _change_key(new[j])] > 0:
-            additions[key] -= 1
+            start = None
+            continue
+        start = i if start is None else start
+        if j < len(new) and take_added(new[j], start):
             j += 1
         elif i < len(old) and deletions[old[i]] > 0:
             deletions[old[i]] -= 1
@@ -2629,13 +2807,12 @@ def llm_output_respects_diff(original: str | None, updated: str | None, patch: s
     # re-addition can have matched as a surviving line in the loop above.
     if any(deletions.values()):
         present = Counter(old)
-        for line in added_lines:
-            key = _change_key(line)
-            if deletions[line] and present[line] and additions[key]:
+        for number, (_, _, line) in enumerate(additions):
+            if number in unused and deletions[line] and present[line]:
                 present[line] -= 1
                 deletions[line] -= 1
-                additions[key] -= 1
-    return not any(deletions.values()) and not any(additions.values())
+                unused.remove(number)
+    return not unused and not any(deletions.values())
 
 
 def output_collapsed(original: str | None, updated: str | None, patch: str | None) -> bool:
