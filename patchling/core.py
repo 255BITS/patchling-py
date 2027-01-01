@@ -27,6 +27,7 @@ import contextvars
 from pkgutil import get_data
 from concurrent.futures import ThreadPoolExecutor
 from threading import Lock
+import shlex
 import shutil
 import base64
 import mimetypes
@@ -37,6 +38,7 @@ from ._diagnostics import cli_diagnostics, diagnostic_logger
 from . import _apply_options, _background, _claude, _completion
 from ._errors import PatchError
 from ._hunks import check_groups, plan_section, reason_code
+from ._journal import Refusal
 from ._lazy import bind_exports, lazy_names
 from ._completion import IncompleteCompletionError
 from .editblocks import is_parsed_edit_block, read_edit_blocks, replay_edit_blocks
@@ -2584,8 +2586,11 @@ def _run_cli(args, report=None):
             transport["call_llm"] = _claude.generate
         if getattr(args, "openai_background", False):
             window = getattr(args, "openai_completion_window", None)
-            transport["call_llm"] = (partial(_background.generate, completion_window=window)
-                                     if window else _background.generate)
+            generate = _background.generate
+            if checkpoint is not None:
+                from ._jobs import BackgroundCheckpoint
+                generate = BackgroundCheckpoint(checkpoint, args, original_project_files, report["filter"]).generate
+            transport["call_llm"] = partial(generate, completion_window=window) if window else generate
         if checkpoint is not None:
             transport.setdefault("call_llm", partial(call_llm, max_retries=0, _single_request=True))
         try:
@@ -2603,6 +2608,8 @@ def _run_cli(args, report=None):
                     _cli_logger=cli_logger,
                     **transport,
                 )
+        except Refusal:
+            raise
         except _background.SubmissionServerError as exc:
             if report is not None:
                 report.update(generation_error="background_submission", generation_http_status=exc.status,
@@ -2615,6 +2622,8 @@ def _run_cli(args, report=None):
                 report["generation_error"] = "background_pending"
             print("OpenAI accepted the background request. The result is still unknown. "
                   "No proposal saved or applied. A new generation can incur another charge.")
+            if checkpoint is not None:
+                print(f"Read it later with {shlex.join(['patchling-apply', '--reconnect', args.recovery_dir])}.")
             return 1
         except _claude.RequestError as exc:
             if report is not None:
@@ -2665,6 +2674,8 @@ def _run_cli(args, report=None):
 
         exit_status = 0
         if not diff_text.strip():
+            if checkpoint is not None:
+                checkpoint.finish_background("failed")
             print("No diff returned. No proposal saved or applied.")
             print("Check the goal and selected files before trying again.")
             if full_text and not getattr(args, "diagnostics", False):

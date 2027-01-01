@@ -290,13 +290,27 @@ class _ReplyMeter:
             meter.record(response)
 
 
-def _prepare(journal, state, diff, original_files, *, fresh):
+def check_correction(proposal, previous, files):
+    """Refuse a correction that repeats the first proposal or leaves the files it was given."""
+    if not proposal.strip() or proposal.strip() == previous.strip():
+        raise Refusal("repeated_or_empty_correction")
+    try:
+        groups = _patch_groups(proposal, anchored=True, files=files)
+    except ValueError as exc:
+        raise Refusal("invalid_correction") from exc
+    if not groups or any(path not in files for path, _ in groups):
+        raise Refusal("correction_out_of_scope")
+
+
+def _prepare(journal, state, diff, original_files, original_hashes, *, fresh):
     groups = _patch_groups(diff, anchored=True, files=_ProjectFiles(journal.root))
     if not groups:
         raise Refusal("empty_patch")
     paths = [path for path, _ in groups]
     journal.reserve(paths)
-    _disk_targets(journal.root, paths, original_files=original_files)
+    hashed = original_hashes is not None
+    originals = original_hashes if hashed else original_files
+    _disk_targets(journal.root, paths, original_files=originals)
     entries = state["files"]
     # A corrective diff can touch just a subset of the first pass. The
     # other completed files are still part of the validated project.
@@ -310,7 +324,7 @@ def _prepare(journal, state, diff, original_files, *, fresh):
     work = []
     for path, sections in groups:
         before = read_target(journal.root, path)
-        if original_files is not None and before != original_files.get(path):
+        if originals is not None and (digest(before) if hashed else before) != originals.get(path):
             raise Refusal("stale_write")
         if fresh:
             sha = journal.snapshot(before)
@@ -348,8 +362,12 @@ def _repair_settings(journal, args, *, generating):
         )
 
 
-def prepare(journal, args, *, diff=None, original_files=None, generation=None, filtering=None):
-    """Bind each target to its input bytes before any publication or paid repair."""
+def prepare(journal, args, *, diff=None, original_files=None, generation=None, filtering=None,
+            original_hashes=None):
+    """Bind each target to its input bytes before any publication or paid repair.
+
+    `original_hashes` takes the place of `original_files` when only the SHA-256 of each input was kept.
+    """
     fresh = diff is not None
     if not fresh:
         state = journal.data["rounds"][-1]
@@ -364,7 +382,7 @@ def prepare(journal, args, *, diff=None, original_files=None, generation=None, f
             state["preflight_error"] = "preflight_interrupted"
             journal.save()
     try:
-        work = _prepare(journal, state, diff, original_files, fresh=fresh)
+        work = _prepare(journal, state, diff, original_files, original_hashes, fresh=fresh)
         if not args.check and (fresh or args.repair_pending and any(not item.done for item in work)):
             _repair_settings(journal, args, generating=generation is not None)
     except (Refusal, PatchError, UnsafePathError, OSError, RuntimeError, UnicodeError) as exc:

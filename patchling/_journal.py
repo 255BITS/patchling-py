@@ -112,7 +112,10 @@ class Journal:
         self._key = None
 
     @contextmanager
-    def open(self):
+    def open(self, *, status=False):
+        """Lock and verify the checkpoint. With `status`, only read its last saved manifest."""
+        if status and not (self.resume and self.check):
+            raise ValueError("A status read must be read-only.")
         marker = self.path / ".patchling-recovery"
         if not self.resume:
             self.path.mkdir(mode=0o700)
@@ -125,12 +128,15 @@ class Journal:
         # The kernel releases this lock on a crash. Check mode never creates
         # the marker or rewrites the manifest.
         with marker.open("rb") as lock:
-            self._lock(lock)
+            # A run holds the lock for as long as it polls. Its manifest is
+            # replaced as a whole, so a status read does not need the lock.
+            if not status:
+                self._lock(lock)
             self._marker = os.fstat(lock.fileno())
             if lock.read(3) != b"1\n":
                 raise Refusal("invalid_manifest")
             if self.resume:
-                self._load()
+                self._load(status=status)
             yield self
 
     def _lock(self, lock):
@@ -164,7 +170,7 @@ class Journal:
     def _seal(self, data):
         return hmac.new(self._key, self._binding + _encode(data), hashlib.sha256).hexdigest()
 
-    def _load(self):
+    def _load(self, *, status=False):
         try:
             _private(self._manifest)
             self._previous = self._manifest.read_bytes()
@@ -175,7 +181,8 @@ class Journal:
                     or stored["version"] != 1 or not (stored["rounds"] or stored.get("author"))):
                 raise Refusal("invalid_manifest")
             self.data = stored
-            self.verify_inputs()
+            if not status:
+                self.verify_inputs()
         except Refusal:
             raise
         except (KeyError, ValueError, TypeError, AttributeError, OSError, RecursionError) as exc:
@@ -222,10 +229,25 @@ class Journal:
                     **{key: sum(r["usage"][key] for r in requests) for key in (
                         "prompt_tokens", "completion_tokens", "total_tokens", "replies", "with_usage")})
 
+    def finish_background(self, status):
+        """Drop the private response ID together with the outcome that makes it useless."""
+        job = self.data.get("background")
+        if job and job["status"] != "completed":
+            job.pop("response_id", None)
+            job["status"] = status
+
     def add_round(self, text, generation=None, filtering=None):
         self._verify_dir()
         name = "correction.patch" if self.data["rounds"] else "proposal.patch"
-        publish(self.path / name, text.encode())
+        try:
+            publish(self.path / name, text.encode())
+        except FileExistsError:
+            # A reconnect can stop after saving the proposal and before the
+            # manifest. The next one reads the same bytes, or refuses.
+            if not self.resume:
+                raise
+            self._read(name, digest(text))
+        self.finish_background("completed")
         state = dict(proposal_sha256=digest(text), generation=generation, filter=filtering, files={})
         self.data.pop("author", None)
         self.data["rounds"].append(state)
