@@ -828,14 +828,19 @@ def generate_diff(
     on_token: Callable[[str], None] | None = None,
     on_usage: Callable[[dict[str, int]], None] | None = None,
     call_llm: Callable[..., Any] | None = None,
+    openai_background: Mapping[str, Any] | None = None,
 ) -> str:
     """Generate a git diff, with an optional provider request timeout in seconds.
 
     reasoning_effort controls generation only, for example "xhigh" on GPT-6.3 Astra.
     prepend is instruction text for the system prompt. An existing local file
     path is accepted with a DeprecationWarning for one release. HTTP(S) URLs
-    are literal text.
+    are literal text. openai_background submits one direct OpenAI proposal and polls
+    it. Its on_accepted function gets the private response ID before the first poll.
     """
+    if openai_background is not None:
+        call_llm = _background.transport(openai_background, api_key=api_key, base_url=base_url, model=model,
+                                         timeout=timeout, call_llm=call_llm, on_token=on_token)
     prepend, encoded_images, legacy_file = _generation_files(prepend, images)
     system_prompt, model, budget = _generation_inputs(model, prepend, anthropic_budget_tokens, legacy_file)
     _, diff_text, _, _, _ = call_llm_for_diff(
@@ -2616,8 +2621,8 @@ def _run_cli(args, report=None):
                 report.update(generation_error=exc.kind, generation_http_status=exc.status_code)
             print(f"{exc} No proposal saved or applied.")
             return 1
-        except (_claude.DeadlineError, _lazy("APITimeoutError"), _lazy("httpx").TimeoutException,
-                _lazy("requests").exceptions.Timeout):
+        except (_claude.DeadlineError, _background.SubmissionTimeoutError, _lazy("APITimeoutError"),
+                _lazy("httpx").TimeoutException, _lazy("requests").exceptions.Timeout):
             # Callers can distinguish a lost reply from a rejected request
             # without parsing diagnostics or exposing a provider exception.
             if report is not None:

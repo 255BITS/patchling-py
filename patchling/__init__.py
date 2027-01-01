@@ -13,6 +13,7 @@ from ._lazy import lazy_names
 from .env import DEFAULT_BASE_URL, DEFAULT_MODEL, get_env, set_env
 
 if TYPE_CHECKING:
+    from ._background import BackgroundError, reconnect_openai_diff
     from .core import (
         SmartApplyDetailedResult,
         IncompleteCompletionError,
@@ -62,6 +63,7 @@ if TYPE_CHECKING:
 else:
     # The model code loads on first use. Offline callers never wait for it.
     _EXPORTS = {
+        **{name: f"._background:{name}" for name in ("BackgroundError", "reconnect_openai_diff")},
         **{name: f".core:{name}" for name in """
             SmartApplyDetailedResult IncompleteCompletionError SmartApplyError SmartApplyFileResult
             agenerate_diff asmartapply build_environment call_llm call_llm_for_diff color_code_diff
@@ -118,6 +120,7 @@ __all__ = [
     "FilterRelevantResult",
     "RelevanceCache",
     "RelevanceDecision",
+    "BackgroundError",
     "SmartApplyDetailedResult",
     "IncompleteCompletionError",
     "SmartApplyError",
@@ -130,6 +133,7 @@ __all__ = [
     "apply_diff",
     "apply_anchored",
     "plan_anchored",
+    "reconnect_openai_diff",
     "AnchoredPlan",
     "HunkDecision",
     "PatchError",
