@@ -66,7 +66,7 @@ print(diff)
 - `timeout` is in seconds per request. Generation retries HTTP 429 and 5xx up to three times with exponential backoff starting at 1.5 seconds. A numeric `Retry-After` can override the delay up to 30 seconds.
 - `on_token` receives raw text deltas for an OpenAI-compatible stream. Anthropic requests are non-streaming. Use the returned diff for edits because partial text can arrive before an error.
 - `on_usage` receives a dictionary with `prompt_tokens`, `completion_tokens` and `total_tokens` after generation. Missing counts can be zero.
-- `call_llm` injects a transport. It receives keyword arguments for `api_key`, `base_url`, `model`, `messages`, `max_tokens`, `temperature` and `budget_tokens`, plus `reasoning_effort`, `timeout` and `on_token` when supplied. Return a chat completion object or dictionary with `choices[0].message.content` and optional `usage`. See the [offline example](https://github.com/255BITS/patchling-py/blob/main/examples/usage_example.py).
+- `call_llm` injects a transport. It receives keyword arguments for `api_key`, `base_url`, `model`, `messages`, `max_tokens`, `temperature` and `budget_tokens`, plus `reasoning_effort`, `timeout` and `on_token` when supplied. `api_key` is `None` unless you pass one, since a key from the environment goes only to the built-in client. Return a chat completion object or dictionary with `choices[0].message.content` and optional `usage`. See the [offline example](https://github.com/255BITS/patchling-py/blob/main/examples/usage_example.py).
 
 ## Swap runtimes
 

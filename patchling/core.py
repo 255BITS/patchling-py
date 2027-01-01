@@ -455,7 +455,8 @@ def call_llm(
     max_retries: int = 3,
     _single_request: bool = False,
 ) -> Any:
-    api_key = _provider_key(api_key)
+    """Request one chat completion. `PATCHLING_LLM_API_KEY` is used if `api_key` is None."""
+    api_key = _provider_key(resolve_api_key(api_key))
     if _uses_anthropic_messages(base_url):
         request = _anthropic_request(api_key, model, messages, max_tokens, temperature, budget_tokens, timeout)
 
@@ -622,13 +623,14 @@ def call_llm_for_diff(
 ) -> tuple[str, str, int, int, int]:
     if call_llm is None:
         from .core import call_llm
+        api_key = resolve_api_key(api_key)  # Only for the built-in client.
 
     start_time = time.monotonic()
     base_url = resolve_base_url(base_url)
     request = _diff_request(system_prompt, user_prompt, files_content, model, base_url, images,
                             temperature, max_tokens, budget_tokens, on_token, timeout, _cli_logger,
                             reasoning_effort=reasoning_effort)
-    response = call_llm(api_key=resolve_api_key(api_key), base_url=base_url, **request)
+    response = call_llm(api_key=api_key, base_url=base_url, **request)
     return _parse_diff_response(response, start_time, on_usage, _cli_logger, _cli_cache)
 
 
@@ -898,7 +900,6 @@ async def agenerate_diff(
     prepend, encoded_images, legacy_file = await asyncio.to_thread(_generation_files, prepend, images)
     system_prompt, model, budget = _generation_inputs(model, prepend, anthropic_budget_tokens, legacy_file)
     start_time = time.monotonic()
-    api_key = resolve_api_key(api_key)
     base_url = resolve_base_url(base_url)
     request = await asyncio.to_thread(
         _diff_request, system_prompt, goal, environment, model, base_url,
@@ -906,7 +907,7 @@ async def agenerate_diff(
         reasoning_effort=reasoning_effort,
     )
     if call_llm is None:
-        async with _async_completion(api_key, base_url, max_retries=3) as complete:
+        async with _async_completion(resolve_api_key(api_key), base_url, max_retries=3) as complete:
             response = await complete(**request)
     else:
         response = await call_llm(api_key=api_key, base_url=base_url, **request)
