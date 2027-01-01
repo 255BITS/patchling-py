@@ -65,6 +65,8 @@ HEADER = "--- a/f.js\n+++ b/f.js\n"
     pytest.param("let speed = 1;\nlet lives = 3;\nfunction jump() {\n  hero.y -= 2;\n}\n",
                  HEADER + "@@ -2,3 +2,4 @@\n let lives = 4; // three\n+let score = 0;\n function jump() {\n   hero.y -= 2;\n",
                  "let speed = 1;\nlet lives = 3;\nlet score = 0;\nfunction jump() {\n  hero.y -= 2;\n}\n", id="insertion-above-same-row"),
+    pytest.param("fn f() {\n    g();\n}\n// one\n// two\n// three\n// four\n// five\n// six\n// seven\n// eight\n// nine\n// ten\n// old\n",
+                 HEADER + "@@ -2,4 +2,4 @@\n     g();\n }\n \n-// old\n+// new\n", "fn f() {\n    g();\n}\n// one\n// two\n// three\n// four\n// five\n// six\n// seven\n// eight\n// nine\n// ten\n// new\n", id="top-level"),
     pytest.param("x\na\ny\nx\na\ny\nx\na\ny\n", HEADER + "@@ -4,3 +4,3 @@\n x\n-a\n+b\n y\n@@ -1,3 +1,3 @@\n x\n-a\n+c\n y\n", "no_match", id="out-of-order"),
     pytest.param("a\n", "`f.js`\n```diff\n@@ -1 +1 @@\n-a\n+b\n```\n", "b\n", id="hunk-below-a-path"),
     pytest.param("a\n", "```diff\n@@ -1 +1 @@\n-a\n+b\n```\n", "invalid_patch", id="hunk-without-a-path"),
