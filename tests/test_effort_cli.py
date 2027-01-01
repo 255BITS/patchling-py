@@ -45,7 +45,7 @@ def test_filter_generation_and_apply_do_not_share_effort(monkeypatch, wire, tmp_
         monkeypatch.setenv("PATCHLING_" + name, "https://other.test/v1")
     monkeypatch.setenv("PATCHLING_SMARTAPPLY_API_KEY", "other")
     monkeypatch.setattr(sys, "argv", [
-        "patchling", "edit", "a.txt", "--openai", "--apply", "--nobeep", "--max_tokens", "8000",
+        "patchling", "edit", "a.txt", "--openai", "--apply", "--model-first", "--nobeep", "--max_tokens", "8000",
         "--filter-relevant", "--filter-model", "gpt-6-luna", "--filter-reasoning-effort", "none",
         "--model", "gpt-6.3-astra", "--reasoning-effort", "xhigh",
         "--applymodel", "gpt-6-luna", "--apply-reasoning-effort", "low",
@@ -62,7 +62,7 @@ def test_filter_generation_and_apply_do_not_share_effort(monkeypatch, wire, tmp_
 
 
 def test_default_nanogpt_generation_and_apply_are_unchanged(monkeypatch, wire):
-    monkeypatch.setattr(sys, "argv", ["patchling", "edit", "a.txt", "--apply", "--nobeep"])
+    monkeypatch.setattr(sys, "argv", ["patchling", "edit", "a.txt", "--apply", "--model-first", "--nobeep"])
     assert core.main() == 0
     assert len(wire) == 2
     for url, body in wire:
@@ -72,7 +72,7 @@ def test_default_nanogpt_generation_and_apply_are_unchanged(monkeypatch, wire):
 
 
 def test_apply_command_accepts_effort(monkeypatch, wire):
-    monkeypatch.setattr(sys, "argv", ["gptpatch", "--diff", PATCH, "--reasoning-effort", "low"])
+    monkeypatch.setattr(sys, "argv", ["gptpatch", "--diff", PATCH, "--model-first", "--reasoning-effort", "low"])
     assert gptpatch.main() == 0
     assert wire[0][1]["reasoning_effort"] == "low"
 
@@ -108,7 +108,7 @@ def test_openai_defaults_ignore_model_and_provider_overrides(monkeypatch, wire):
         monkeypatch.setenv("PATCHLING_" + name, "vendor/chat")
     monkeypatch.setattr(sys, "argv", ["gptdiff", "edit", "a.txt", "--openai", "--call", "--nobeep"])
     assert core.main() == 0
-    monkeypatch.setattr(sys, "argv", ["patchling-apply", "diff.patch", "--openai", "--nobeep"])
+    monkeypatch.setattr(sys, "argv", ["patchling-apply", "diff.patch", "--openai", "--model-first", "--nobeep"])
     assert gptpatch.main() == 0
     assert len(wire) == 2
     for url, body in wire:

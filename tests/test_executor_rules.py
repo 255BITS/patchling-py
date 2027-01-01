@@ -21,7 +21,7 @@ from patchling import (
     smartapply,
     smartapply_detailed,
 )
-from patchling import core
+from patchling import core, gptpatch
 from patchling.applydiff import UnsafePathError, apply_adapted_identifiers, apply_changes_only, apply_patch_to_content
 
 
@@ -139,6 +139,40 @@ def test_anchored_smartapply_prefers_the_complete_plan():
     exact = smartapply_detailed(edit("f"), {"f": "a\n"}, anchored_context=True)
     assert (exact.files, exact.results[0].status) == ({"f": "b\n"}, "clean")
     assert refusal(edit("f", "@@\n-x = 1\n+y\n"), files, anchored_context=True) == ("ambiguous", "f")
+
+
+EOF = "\\ No newline at end of file\n"
+
+
+@pytest.mark.parametrize("source, old, new", [
+    ("[a]\nx\n[b]\nx", EOF, ""), ("[a]\nx\n[b]\nx", "", EOF), ("[a]\nx\n[b]\nx", EOF, EOF), ("[a]\nx\n[b]\nx\n", "", EOF),
+], ids=["old", "new", "both", "terminated"])
+def test_no_end_marker_outweighs_a_line_number_that_names_a_copy(source, old, new, tmp_path, monkeypatch):
+    def at(line):
+        return edit("f", f"@@ -{line} +{line} @@\n-x\n{old}+y\n{new}")
+
+    def command(line, *flags):
+        (tmp_path / "f").write_bytes(source.encode())
+        proposal = tmp_path / "f.patch"
+        proposal.write_bytes(at(line).encode())
+        monkeypatch.setattr("sys.argv", ["patchling-apply", str(proposal), "--project-dir", str(tmp_path),
+                                         "--local-only", "--smart-match", *flags])
+        return gptpatch.main(), (tmp_path / "f").read_bytes().decode()
+
+    files, expected = {"f": source}, "[a]\nx\n[b]\ny" + ("" if new else "\n")
+    with pytest.raises(AssertionError, match="requested a model"):
+        smartapply(at(2), files)
+    for apply in (smartapply, lambda *args, **kwargs: asyncio.run(asmartapply(*args, **kwargs))):
+        with pytest.raises(SmartApplyError) as refused:
+            apply(at(2), files, anchored_context=True)
+        assert (refused.value.code, refused.value.path) == ("ambiguous", "f")
+    assert command(2) == command(2, "--anchored-context") == (1, source)
+    # The portable functions decide by the marker.
+    assert apply_anchored(at(2), files) == {"f": expected}
+    for options in ({}, {"anchored_context": True}):
+        result = smartapply_detailed(at(4), files, **options)
+        assert (result.files, result.results[0].status) == ({"f": expected}, "clean")
+    assert command(4) == command(4, "--anchored-context") == (0, expected)
 
 
 REFUSED_REPLIES = {

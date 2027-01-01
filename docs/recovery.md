@@ -115,7 +115,8 @@ section, hunk and input. Mismatch hashes cover the expected and actual rows.
 | `matched` or `satisfied` | The hunk matched locally or its entire result was already present. Check `apply.changed` for actual writes. |
 | `context_mismatch` | Inspect the indicated context row. Preserve current values when resolving the edit. |
 | `deletion_mismatch` | The text to remove differs. Review the exact data before changing it. |
-| `ambiguous_match`, `overlapping_hunk` or `no_anchor` | Supply more unique context or correct the hunk order. |
+| `ambiguous_match`, `overlapping_hunk` or `no_anchor` | Supply more unique context or correct the hunk order. Remove a `\ No newline at end of file` line that does not fit the line number. |
+| `missing_file` | Correct the path in the patch, or the project directory. To create the file, use `--- /dev/null` and only `+` rows. |
 | `label_mismatch` | No match belongs to the line named by the `@@` label. Check whether the edit is already in the block below that line. If not, correct the label, or split a hunk that also changes lines outside the block. Without the label the hunk could change another block. |
 | `unverified_gap` | Matching the old rows would skip unproven source text. Include the exact intervening lines as context. |
 | `blocked` with `prior_section` | Finish the earlier section of this path first. |
@@ -152,7 +153,8 @@ complete file map, staged text for pending paths and update hunk decisions.
 
 Recovery never requests a merge by default. A paid attempt requires
 `--repair-pending` on the start or resume command. It cannot be combined
-with `--check` or `--local-only`. For example, to use direct OpenAI for a
+with `--check` or `--local-only`. `--repair` and `--model-first` belong to
+runs without a checkpoint and are refused here. For example, to use direct OpenAI for a
 checkpoint started from a saved patch without provider settings, run
 
 ```bash

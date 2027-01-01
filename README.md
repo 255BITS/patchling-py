@@ -8,7 +8,7 @@ It is for people writing their own agent or editor. Pass it the model's diff and
 
 ## Try it
 
-On Python 3.10 or newer, run `python -m pip install --upgrade patchling`. This guide covers 0.9.9. Check your installation with `patchling --version`.
+On Python 3.10 or newer, run `python -m pip install --upgrade patchling`. This guide covers 0.9.10. Check your installation with `patchling --version`.
 
 This example needs no API key.
 
@@ -51,7 +51,7 @@ Start with the first row. Move to the third if it refuses too many edits and you
 
 The first two rows give the same files or the same error code in all three languages. The [executor contract](https://github.com/255BITS/patchling/blob/main/docs/executor-contract.md) has the exact rules. Rust has a `smartapply(diff, &files)` too, but it is not a step up from `apply_anchored`. It needs exact row counts and repairs only one kind of stale context. Of the 200 recorded patches below it applied 68, against 83 for `apply_anchored`. It can edit the wrong place too.
 
-Errors carry the shared `code` in versions after Python 0.9.9 and JavaScript 0.3.6.
+Errors carry the shared `code` since Python 0.9.10 and JavaScript 0.3.7.
 
 ### What each one promises
 
@@ -133,13 +133,13 @@ patchling "Increase the timeout to 30 seconds" settings.py --call
 git apply --check diff.patch
 ```
 
-Read `diff.patch`. To apply exactly what Git checked, use `git apply diff.patch`. Patchling also supports [`patchling-apply --check diff.patch`](https://gptdiff.255labs.xyz/patchling-apply/) to test Patchling’s local matcher, followed by `patchling-apply --local-only diff.patch` to write without a model. Check `patchling-apply --help` for availability in your installation.
+Read `diff.patch`. To apply exactly what Git checked, use `git apply diff.patch`. If Git rejects it, try [`patchling-apply diff.patch`](https://gptdiff.255labs.xyz/patchling-apply/). It finds edits that moved or whose context changed a little, calls no model and needs no key. If one edit does not fit, it writes nothing and names the file and hunk. Add `--check --smart-match` to test a patch without writing.
 
-Use `patchling "goal" --apply --local-first` or `patchling-apply diff.patch --local-first` to try the library's local matcher per file section. Only unresolved sections can trigger repair requests. Generation still sends your selected files to a model. Successful files are written independently, so check the exit code and review the result.
+**To let a model repair what does not fit, add `--repair`.** It can send file text to your provider and cost money. `--model-first` sends every ordinary edit to a model, even one that fits. That was the default up to version 0.9.10, so with an older version use `patchling-apply --local-only diff.patch` to stay local.
 
-`patchling-apply diff.patch --dumb` tries the whole patch locally first and can fall back to a model. Plain `patchling-apply diff.patch` and `patchling "goal" --apply` use the CLI model path for ordinary unified edits and write directly to disk. The latter generates a fresh proposal. `--apply` can create new files and edit existing files from your original selection. Version 0.9.6 can also change other existing files. Check the proposed targets separately.
+`patchling "goal" --apply` generates a fresh proposal with a model and writes it to disk in one step. It merges the same way and takes the same `--repair` and `--model-first`. It can create new files and edit existing files from your original selection. Version 0.9.6 can also change other existing files. Check the proposed targets separately.
 
-A failing apply exits with status `1` and can leave successful changes on disk. Inspect `git status --short` and `git diff` before retrying. See [CLI options](https://github.com/255BITS/patchling-py/blob/main/docs/cli.md) and [bounded verification](https://github.com/255BITS/patchling-py/blob/main/docs/examples/automation.md). The legacy commands `gptdiff` and `gptpatch` remain available.
+A failing apply exits with status `1`. With a model it can leave successful changes on disk. Inspect `git status --short` and `git diff` before retrying. See [CLI options](https://github.com/255BITS/patchling-py/blob/main/docs/cli.md) and [bounded verification](https://github.com/255BITS/patchling-py/blob/main/docs/examples/automation.md). The legacy commands `gptdiff` and `gptpatch` remain available.
 
 ## Recover a saved proposal
 
@@ -165,8 +165,8 @@ project file. Keep the new checkpoint directory private and outside Git.
 ```bash
 patchling "Increase the timeout to 30 seconds" settings.py --openai --call \
   --model gpt-6.3-astra --reasoning-effort xhigh
-# After reviewing diff.patch, use a different model to apply it.
-patchling-apply diff.patch --openai --model gpt-6-luna --reasoning-effort none
+# After reviewing diff.patch, apply it. A different model repairs only what does not fit.
+patchling-apply diff.patch --repair --openai --model gpt-6-luna --reasoning-effort none
 ```
 
 Both commands can incur charges. See the [CLI guide](docs/cli.md#direct-openai) for a single-command example with independent filtering, generation and patch settings. In Python, pass `**openai_options(...)` to the [operation](docs/api.md#openai_options) that should use OpenAI.
@@ -204,7 +204,7 @@ Patchling JS · NanoGPT transformations · 2026-12-03 UTC
 | `PATCHLING_LLM_BASE_URL` | OpenAI-compatible endpoint | `https://nano-gpt.com/api/v1/` |
 | `PATCHLING_MODEL` | Library generation and repair, CLI generation | `tencent/hy4-flash` |
 | `PATCHLING_FILTER_MODEL` | Relevance checks | `tencent/hy4-flash` |
-| `PATCHLING_SMARTAPPLY_MODEL` | CLI repair only | `tencent/hy4-flash`, independent of `PATCHLING_MODEL` |
+| `PATCHLING_SMARTAPPLY_MODEL` | CLI repair only, with `--repair` or `--model-first` | `tencent/hy4-flash`, independent of `PATCHLING_MODEL` |
 | `PATCHLING_SMARTAPPLY_API_KEY` / `PATCHLING_SMARTAPPLY_BASE_URL` | CLI repair credentials and endpoint | Corresponding `PATCHLING_LLM_*` settings |
 
 For the library, pass `model=`, `api_key=` or `base_url=` to override settings per call. CLI generation accepts `--model`. CLI repair accepts `patchling --applymodel` or `patchling-apply --model`. Legacy `GPTDIFF_` names still work when the corresponding `PATCHLING_` name is absent.

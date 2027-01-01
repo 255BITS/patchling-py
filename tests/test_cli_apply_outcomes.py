@@ -23,7 +23,8 @@ def deletion(path):
 
 
 def options(**overrides):
-    return SimpleNamespace(applymodel=None, max_tokens=None, beep=False, **overrides)
+    """Ask for the model on every edit, unless a test chooses another merge."""
+    return SimpleNamespace(applymodel=None, max_tokens=None, beep=False, **overrides or {"model_first": True})
 
 
 @pytest.fixture(autouse=True)
@@ -275,7 +276,7 @@ def test_apply_json_tracks_parallel_repair_failures_and_partial_usage(
     client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
     monkeypatch.setattr(core, "OpenAI", lambda **kwargs: client)
     patch = "".join(change(name) for name in files)
-    flags = ["--apply-json", "--applymodel", "patch-model"]
+    flags = ["--apply-json", "--model-first", "--applymodel", "patch-model"]
     assert invoke(monkeypatch, tmp_path, "generate", patch, flags) == 1
     out = capsys.readouterr().out
     report = json.loads(out)
@@ -306,7 +307,7 @@ def test_apply_json_identifies_only_rejected_model_rewrites(tmp_path, monkeypatc
 
     monkeypatch.setattr(core, "call_llm_for_apply_with_think_tool_available", complete)
     patch = change("good.txt") + change("other.txt") + change("bad.txt") + deletion("missing.txt")
-    assert invoke(monkeypatch, tmp_path, "generate", patch, ["--apply-json"]) == 1
+    assert invoke(monkeypatch, tmp_path, "generate", patch, ["--apply-json", "--model-first"]) == 1
     out, err = capsys.readouterr()
     report = json.loads(out)
     assert not report["ok"]
@@ -372,7 +373,8 @@ def test_both_clis_return_failure_after_partial_apply(tmp_path, monkeypatch, fak
         return "updated"
 
     monkeypatch.setattr(core, "call_llm_for_apply_with_think_tool_available", complete)
-    assert invoke(monkeypatch, tmp_path, entrypoint, change("good.txt") + change("bad.txt")) == 1
+    diff = change("good.txt") + change("bad.txt")
+    assert invoke(monkeypatch, tmp_path, entrypoint, diff, ["--model-first"]) == 1
     assert (tmp_path / "good.txt").read_text() == "updated\n"
     assert (tmp_path / "bad.txt").read_text() == "old\n"
     if entrypoint == "generate":
@@ -550,7 +552,8 @@ def test_apply_cli_model_flag_overrides_apply_environment(tmp_path, monkeypatch)
         return "updated"
 
     monkeypatch.setattr(core, "call_llm_for_apply_with_think_tool_available", complete)
-    assert invoke(monkeypatch, tmp_path, "apply", change("file.txt"), ["--model", "requested-model"]) == 0
+    assert invoke(monkeypatch, tmp_path, "apply", change("file.txt"),
+                  ["--model-first", "--model", "requested-model"]) == 0
     assert models == ["requested-model"]
 
 
@@ -565,7 +568,7 @@ def test_generate_cli_keeps_diff_and_apply_model_selection_separate(tmp_path, mo
         return "updated"
 
     monkeypatch.setattr(core, "call_llm_for_apply_with_think_tool_available", complete)
-    extra = ["--model", "diff-generation-model"]
+    extra = ["--model-first", "--model", "diff-generation-model"]
     generation_models = []
     if apply_model:
         extra += ["--applymodel", apply_model]
@@ -661,7 +664,7 @@ def test_only_unresolved_hunks_need_repair_in_local_first(tmp_path, monkeypatch,
         return region.replace("key_151 = 0", "key_151 = 2").replace("key_153 = 0", "key_153 = 3")
 
     monkeypatch.setattr(core, "call_llm_for_apply_with_think_tool_available", complete)
-    flags = ["--local-first"] if local_first else []
+    flags = ["--local-first"] if local_first else ["--model-first"]
     assert invoke(monkeypatch, tmp_path, entrypoint, patch, flags) == 0
     assert sent == (["key_151 = 0"] if local_first else ["key_110 = 0", "key_151 = 0", "key_194 = 0"])
     assert path.read_bytes() == expected.encode()
@@ -809,10 +812,10 @@ core.call_llm_for_diff = lambda *a, **k: ("mock response", diff, 1, 1, 2)
 core.load_project_files = lambda *a: [(str(root / "file.txt"), "old\n")]
 core._get_token_encoding = lambda: None
 if entrypoint == "apply":
-    sys.argv = ["patchling-apply", "--diff", diff, "--project-dir", str(root), "--nobeep"]
+    sys.argv = ["patchling-apply", "--diff", diff, "--project-dir", str(root), "--nobeep", "--model-first"]
     main = apply_cli.main
 else:
-    sys.argv = ["patchling", "edit", "--apply", "--nowarn", "--nobeep"]
+    sys.argv = ["patchling", "edit", "--apply", "--nowarn", "--nobeep", "--model-first"]
     main = core.main
 # The installed console scripts use this same sys.exit(main()) contract.
 sys.exit(main())
@@ -833,7 +836,7 @@ def test_apply_module_exits_nonzero_for_explicitly_empty_diff(tmp_path):
     result = subprocess.run([sys.executable, "-m", "patchling.gptpatch", "--diff", "", "--nobeep"],
                             cwd=tmp_path, env=env, capture_output=True, text=True)
     assert result.returncode == 1
-    assert "There were no entries in this diff" in result.stdout
+    assert "Patch refused. No files written." in result.stdout
     assert "Traceback" not in result.stderr
 
 
@@ -848,7 +851,7 @@ def test_cli_repair_default_matches_library(tmp_path, monkeypatch, fake_tiktoken
 
     monkeypatch.setattr(core, "call_llm_for_apply_with_think_tool_available", complete)
     generation_models = []
-    assert invoke(monkeypatch, tmp_path, entrypoint, change("file.txt"),
+    assert invoke(monkeypatch, tmp_path, entrypoint, change("file.txt"), ["--model-first"],
                   generation_models=generation_models) == 0
     assert models == [core.DEFAULT_MODEL]
     if entrypoint == "generate":
@@ -1049,7 +1052,7 @@ def test_anchored_context_in_cli_modes(tmp_path, monkeypatch, entrypoint):
 
 
 @pytest.mark.parametrize("entrypoint,extra", [
-    ("generate", []), ("apply", []), ("apply", ["--dumb"]),
+    ("generate", ["--model-first"]), ("apply", ["--model-first"]), ("apply", ["--dumb"]),
     ("apply", ["--check"]), ("apply", ["--local-only"]),
 ])
 def test_anchored_context_needs_a_local_matcher(tmp_path, monkeypatch, entrypoint, extra):

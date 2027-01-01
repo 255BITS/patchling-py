@@ -9,6 +9,7 @@ from itertools import islice
 from .applydiff import _AMBIGUOUS, _parse_hunks, apply_patch_to_content
 
 _RADIUS = 60
+_MARKER = "\\ No newline at end of file"
 
 
 @dataclass
@@ -89,6 +90,21 @@ def _plan(raw, patch):
     return windows
 
 
+def removes_final_newline(patch):
+    """Whether the last hunk asks for a final line without a line break in a terminated file.
+
+    A marker on the last old row contradicts such a file. It is a mistake and does not ask for that.
+    But a diff repeats a row only to change the line break.
+    """
+    rows = re.split(r"\r\n|\r|\n", patch.rstrip("\r\n"))
+    if rows[-1] != _MARKER:
+        return False
+    repeated = "-" + rows[-2][1:] if len(rows) > 1 and rows[-2].startswith("+") else None
+    while len(rows) > 1 and (rows[-1].startswith("+") or rows[-1] == _MARKER and rows[-2].startswith("+")):
+        rows.pop()
+    return rows[-1] != _MARKER or len(rows) > 1 and rows[-2] == repeated
+
+
 def _replacement(raw, win, response):
     """Verify padding and context; splice original bytes for every retained line."""
     lines = response.splitlines()
@@ -128,8 +144,8 @@ def _replacement(raw, win, response):
             return None
         i += 1
     if (win.end == len(raw) and result and win.ops[-1][0] == "add"
-            and (win.patch.endswith("\\ No newline at end of file")
-                 or (not raw[-1].endswith(("\r", "\n")) and "\n\\ No newline at end of file" not in win.patch))):
+            and (removes_final_newline(win.patch) if raw[-1].endswith(("\r", "\n"))
+                 else win.patch.endswith(_MARKER) or "\n" + _MARKER not in win.patch)):
         result[-1] = result[-1].rstrip("\r\n")
     return "".join(result)
 
@@ -144,7 +160,7 @@ def _repair_steps(original, patch, unwrap, force_model):
     cursor = 0
     for win in windows:
         region = "".join(raw[win.left:win.right])
-        clean = None if force_model or len(windows) == 1 else apply_patch_to_content(region, win.hunk)
+        clean = None if force_model or len(windows) == 1 else apply_patch_to_content(region, win.hunk, marker_wins=False)
         updated = clean if clean is not None else (yield region, win.patch, True)
         edit = _replacement(raw, win, updated)
         if edit is None and clean is None:

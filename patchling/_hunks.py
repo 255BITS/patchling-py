@@ -391,6 +391,14 @@ class _Source(_Labels):
             end += len(below)
         return [[first + 1, end - first]] if end - first > len(old) else []
 
+    def disputed(self, d, old, start, cursor):
+        """The copy that the line number names, if an end-of-file marker selected another one."""
+        named = d.record["ranges"][0][0] - 1 if d.record["ranges"] else start
+        if named == start or named < cursor or not any(marker for _, _, marker in d.ops):
+            return []
+        same = self.lines[named:named + len(old)] == [text for _, text, _ in old]
+        return [[named + 1, len(old)]] if same else []
+
     def has_gap(self, old):
         """Refuse a loose subsequence before a changed-lines-only fallback.
 
@@ -431,7 +439,7 @@ class _Source(_Labels):
                 return
         d.refuse("newline_mismatch")
 
-    def locate(self, d, cursor=0):
+    def locate(self, d, cursor=0, portable=False):
         old, new = _side(d.ops, "add"), _side(d.ops, "del")
         bare = d.label is not None
         if not old:
@@ -461,6 +469,8 @@ class _Source(_Labels):
         d.record["candidates"].extend([i + 1, len(new)] for i, _ in post)
         if len(hits) == 1 and not post:
             d.record["candidates"].extend(self.repeated(d.ops, hits[0][0]))
+        if not portable and len(d.record["candidates"]) == 1:
+            d.record["candidates"].extend(self.disputed(d, old, (hits or post)[0][0], cursor))
         if len(d.record["candidates"]) > 1:
             d.refuse("ambiguous_match")
         elif post:
@@ -474,7 +484,9 @@ class _Source(_Labels):
                 d.refuse("unverified_gap")
 
 
-def plan_section(original, patch, path, section=1, *, blocked=False):
+def plan_section(original, patch, path, section=1, *, blocked=False, portable=False):
+    """Match the hunks of one section. Only the portable functions let an end-of-file
+    marker select a copy if the line number names another one."""
     decisions = list(_read(patch, path, section))
     section_hash, source_hash = digest(patch), digest(original)
     literal = _literal_cr(patch)
@@ -492,7 +504,7 @@ def plan_section(original, patch, path, section=1, *, blocked=False):
             d.refuse("prior_section", blocked=True)
         else:
             counts = d.record["counts"]
-            source.locate(d, cursor)
+            source.locate(d, cursor, portable)
             if d.start is not None:
                 if d.start < cursor:
                     d.record["counts"] = counts
@@ -676,7 +688,7 @@ def _plan_file(preview, path, sections):
             continue
         if original is None:
             raise PatchError("Missing file", "missing_file")
-        section = plan_section(original, patch, path, i, blocked=blocked)
+        section = plan_section(original, patch, path, i, blocked=blocked, portable=True)
         if any(_unanchored(d, not section.original) for d in section.decisions):
             raise PatchError("An insertion needs context")
         ended = False

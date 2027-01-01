@@ -43,7 +43,7 @@ def test_missing_or_cleared_key_never_falls_back_to_another_account(key, monkeyp
 def test_apply_cli_suggests_local_retry(tmp_path, monkeypatch, capsys, fake_tiktoken):
     target = tmp_path / "one.py"
     target.write_text(FILES["one.py"])
-    monkeypatch.setattr(sys, "argv", ["patchling-apply", "--diff", PATCH, "--nobeep",
+    monkeypatch.setattr(sys, "argv", ["patchling-apply", "--diff", PATCH, "--repair", "--nobeep",
                                      "--project-dir", str(tmp_path)])
     assert gptpatch.main() == 1
     out = capsys.readouterr().out

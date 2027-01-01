@@ -12,6 +12,7 @@ from pathlib import Path
 
 from ._journal import Refusal, check_new, direct, publish
 from ._validation import redact, working_directory
+from .env import get_env
 
 
 def _argv(raw):
@@ -54,6 +55,7 @@ def check_options(parser, args, *, generating):
     if any(s is not None and not s.strip() for s in (
             args.diagnostic_excerpts, args.recovery_dir, args.resume, args.validation_cwd)):
         parser.error("Expected a nonempty path.")
+    _check_merge_mode(parser, args)
     if args.resume and args.recovery_dir:
         parser.error("--resume and --recovery-dir are mutually exclusive.")
     if args.check and (args.diagnostic_excerpts or args.recovery_dir or args.validate):
@@ -64,12 +66,10 @@ def check_options(parser, args, *, generating):
         parser.error("--resume requires --check, --local-only or --repair-pending.")
     if not generating and args.dumb and (args.resume or args.recovery_dir or args.diagnostics
                                         or args.diagnostic_excerpts or args.apply_json or args.validate):
-        parser.error("Use --local-first instead of --dumb with reporting, recovery or validation.")
+        parser.error("Use --repair instead of --dumb with reporting, recovery or validation.")
     if args.recovery_dir or args.resume:
-        if not generating and (args.local_only or args.check):
+        if args.local_only or args.check:
             args.smart_match = True
-        else:
-            args.local_first = True
         args.anchored_context = True
     if args.diagnostic_excerpts:
         args.diagnostics = True
@@ -84,9 +84,41 @@ def check_options(parser, args, *, generating):
         parser.error("--validation-timeout must be finite and positive.")
     if args.validation_output_limit is not None and not 0 < args.validation_output_limit <= 65536:
         parser.error("--validation-output-limit must be between 1 and 65536.")
+    args._unused_repair = _unused_repair(args, generating)
     args.validation_cwd = args.validation_cwd or "."
     args.validation_timeout = args.validation_timeout or 60
     args.validation_output_limit = args.validation_output_limit or 4096
+
+
+def _check_merge_mode(parser, args):
+    """Allow one answer to whether, and when, a model may merge an edit."""
+    if args.repair:
+        for name in ("check", "local_only", "model_first", "dumb"):
+            if getattr(args, name, False):
+                parser.error(f"--repair cannot be combined with --{name.replace('_', '-')}.")
+    if args.recovery_dir or args.resume:
+        if args.repair:
+            parser.error("--repair does not work with --recovery-dir or --resume. "
+                         "Use --repair-pending to allow paid repairs there.")
+        if args.model_first:
+            parser.error("--model-first does not work with --recovery-dir or --resume. They always match locally first.")
+    args.local_first = args.local_first or args.repair
+    # An unmatched --dumb patch goes to the model whole.
+    args.model_first = args.model_first or getattr(args, "dumb", False)
+
+
+def _unused_repair(args, generating):
+    """Name the repair settings that the default merge, which has no repairs, will not use."""
+    if (args.check or args.local_only or args.local_first or args.model_first or args.recovery_dir or args.resume
+            or generating and not args.apply):
+        return []
+    settings = {"--applymodel" if generating else "--model": args.applymodel,
+                "--apply-reasoning-effort" if generating else "--reasoning-effort": args.apply_reasoning_effort}
+    if not generating:
+        settings.update({"--max_tokens": args.max_tokens, "--openai": args.openai, "--anthropic": args.anthropic})
+    if not (args.applymodel or args.openai or args.anthropic):
+        settings["PATCHLING_SMARTAPPLY_MODEL"] = (get_env("PATCHLING_SMARTAPPLY_MODEL") or "").strip()
+    return [name for name, value in settings.items() if value]
 
 
 def _preflight(args):
@@ -126,6 +158,10 @@ def run(args, execute):
     try:
         with redirect_stdout(sys.stderr if machine else sys.stdout):
             _preflight(args)
+            if unused := getattr(args, "_unused_repair", None):
+                verb = "applies" if len(unused) == 1 else "apply"
+                print(f"{' and '.join(unused)} only {verb} to model repairs, which are off. "
+                      "Use --repair to allow them.")
             status = execute(args, report if machine or getattr(args, "recovery_dir", None)
                              or getattr(args, "resume", None) or getattr(args, "validate", None) else None)
             if diagnostic and args.diagnostic_excerpts:
