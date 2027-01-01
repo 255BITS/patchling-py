@@ -191,7 +191,11 @@ diff --git a/b.txt b/b.txt
 +new-b
 ```
 """
-    assert apply_diff(str(project), diff_text) is True
+    # The sketch is an edit as well. It is not left out without a word.
+    assert apply_diff(str(project), diff_text) is False
+    assert (project / "a.txt").read_text() == "old-a\n"
+    sketch = diff_text[diff_text.index("diff --git a/skip.txt"):diff_text.index("```diff")]
+    assert apply_diff(str(project), diff_text.replace(sketch, "")) is True
     assert (project / "a.txt").read_text() == "new-a\n"
     assert (project / "b.txt").read_text() == "new-b\n"
     assert (project / "skip.txt").read_text() == "no\n"

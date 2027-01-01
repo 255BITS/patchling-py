@@ -1152,7 +1152,7 @@ def _run_smartapply(
     def apply_file(path, original, patch):
         _check_smartapply_path(path, files)
         if anchored_context and not raise_errors:  # Otherwise every file was checked above.
-            _check_anchored([(path, [patch])], check_sections)
+            _check_anchored([(path, [patch])], check_sections, files)
         local = _smart_match(path, original, patch, anchored_context)
         if local is not None:
             return local

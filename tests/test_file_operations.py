@@ -112,15 +112,19 @@ def test_cli_rechecks_disk_before_and_after_repair(tmp_path, monkeypatch):
     assert target.read_text() == "user edit during repair\n"
 
 
-def test_cli_patch_file_retains_literal_carriage_returns(tmp_path, monkeypatch):
+@pytest.mark.parametrize(("before", "after"), [
+    (b"old\nend\r\n", b"new\r\nend\r\n"),
+    (b"old\nend\n", b"new\nend\n"),  # Every line of the file ends with LF.
+])
+def test_cli_patch_file_retains_literal_carriage_returns(tmp_path, monkeypatch, before, after):
     target = tmp_path / "f"
-    target.write_bytes(b"old\n")
+    target.write_bytes(before)
     patch_path = tmp_path / "change.diff"
     patch_path.write_bytes(MODIFY.replace("+new\n", "+new\r\n").encode())
     monkeypatch.setattr(sys, "argv", ["patchling-apply", str(patch_path), "--project-dir", str(tmp_path),
                                       "--dumb", "--nobeep"])
     assert gptpatch.main() == 0
-    assert target.read_bytes() == b"new\r\n"
+    assert target.read_bytes() == after
 
 
 @pytest.mark.parametrize("prefixes", ["ab", "ba", "iw", "wi", "ci", "ic", "cw", "wc", "12", "21"])

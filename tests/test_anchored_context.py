@@ -130,10 +130,10 @@ def test_last_hunk_can_match_after_an_independent_change():
     first = "head\nold\nmiddle\nstart\n"
     original = first + original
     patch = patch.replace("@@ -90", "@@ -1,4 +1,5 @@\n head\n-old\n+new\n+also\n middle\n-start\n+begin\n@@ -90")
-    assert _try_cli_match("a.txt", original, patch) is None
-    assert _try_cli_match("a.txt", original, patch, anchored_context=True)[1] == (
-        original.replace(first, "head\nnew\nalso\nmiddle\nbegin\n").replace(OLD, NEW)
-    )
+    expected = original.replace(first, "head\nnew\nalso\nmiddle\nbegin\n").replace(OLD, NEW)
+    # The first hunk fits exactly at its line number.
+    assert _try_cli_match("a.txt", original, patch) == ("adapted", expected)
+    assert _try_cli_match("a.txt", original, patch, anchored_context=True)[1] == expected
     # A previous hunk's cursor is not the start of the file.
     original, patch = boundary_case(-1, left=LEFT[:2])
     patch = patch.replace("@@ -90", "@@ -1 +1 @@\n-prefix\n+updated\n@@ -90")

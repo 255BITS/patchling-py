@@ -21,10 +21,10 @@ from .applydiff import (
     _content_lines,
     _disk_targets,
     _file_operation,
-    _literal_cr,
     _parse_hunks_detailed,
     _patch_groups,
     _ProjectFiles,
+    _reads_cr,
     _Rows,
     apply_exact,
     is_parsed_edit_block,
@@ -133,9 +133,9 @@ def _placed_by_number(source, patch):
     """
     if _file_operation(patch):
         return
-    rows = _Rows(_content_lines(source or "", _literal_cr(patch)))
+    rows = _Rows(_content_lines(source or "", _reads_cr(patch, source)))
     cursor = 0
-    for number, hunk in enumerate(_parse_hunks_detailed(patch, True) or [], 1):
+    for number, hunk in enumerate(_parse_hunks_detailed(patch, True, original=source) or [], 1):
         old = [text for kind, text, _ in hunk.ops if kind != "add"]
         # A label or an end-of-file marker selects a place without the number.
         if hunk.label is not None or any(marked for _, _, marked in hunk.ops):
