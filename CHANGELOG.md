@@ -23,6 +23,7 @@
 - `patchling --apply` saves a refused proposal as `diff.patch`, or under the next free name such as `diff-2.patch`, so that it can be repaired without paying for another generation. Both commands say when a chosen repair model is not used because repairs are off.
 - An interrupted OpenAI background proposal can be read again instead of paid for twice. `patchling --openai-background --apply --recovery-dir DIR` saves its ID before the first poll. `patchling-apply --status DIR` shows the saved state offline, and `patchling-apply --reconnect DIR` [reads the proposal](docs/recovery.md#reconnect-to-an-accepted-proposal) with GET requests only.
 - In Python, pass `openai_background={"on_accepted": save}` to `generate_diff` and read the saved ID with [`reconnect_openai_diff`](docs/api.md#reconnect_openai_diff), as in the JavaScript and Rust packages. Failures raise the new `BackgroundError` with a stable `code`.
+- `--generation-timeout` now limits the whole wait for an OpenAI background proposal. A reply that arrived slowly could extend it before.
 
 ## 0.9.10 — 2027-01-01
 

@@ -104,7 +104,7 @@ def describe(journal):
     if not job:
         raise Refusal("no_background_job")
     info = {key: job[key] for key in ("phase", "status", "started_at", "model", "request_sha256", "completion_window")}
-    info["can_reconnect"] = job["status"] == "accepted"
+    info["can_reconnect"] = journal.can_reconnect()
     if job["status"] == "completed":
         state = journal.data["rounds"][int(job["phase"] == "correction")]
         info["proposal_sha256"] = state["proposal_sha256"]
@@ -139,19 +139,23 @@ def _retrieve(journal, job, timeout):
 
 def _reconnect(journal, args, report):
     job = describe(journal)
-    if "preflight_error" in job:
-        raise Refusal(job["preflight_error"])
-    if job["status"] == "completed":
-        print("The proposal is already in the checkpoint. No request sent.")
-        return
     if not job["can_reconnect"]:
+        if "preflight_error" in job:
+            raise Refusal(job["preflight_error"])
+        if job["status"] == "completed":
+            print("The proposal is already in the checkpoint. No request sent.")
+            return
         print("There is no response to read. Check provider history before starting another paid run.")
         raise Refusal("background_" + job["status"])
     job = journal.data["background"]
+    if job["status"] == "completed":
+        print("The proposal is already in the checkpoint. No request sent. Checking its files again.")
+        _save(journal, args, job)
+        return
     diff, generation = _retrieve(journal, job, args.generation_timeout)
     report[job["phase"]] = generation
-    correction = job["phase"] == "correction"
     try:
+        correction = job["phase"] == "correction"
         if correction:
             files = {path: journal.blob(sha) for path, sha in job["inputs"].items()}
             _recovery.check_correction(diff, journal.proposal(0), files)
@@ -162,14 +166,21 @@ def _reconnect(journal, args, report):
         journal.finish_background("failed")
         journal.save()
         raise
-    name = "correction.patch" if correction else "proposal.patch"
+    _save(journal, args, job, diff=diff, generation=generation, filtering=job["filter"])
+
+
+def _save(journal, args, job, **proposal):
+    """Bind the proposal to the files that its author saw. Without a proposal, use the one in the checkpoint."""
+    name = "correction.patch" if job["phase"] == "correction" else "proposal.patch"
     try:
         # The same checks as for a run that was never interrupted. Only a
         # separate --resume can write project files or run a validator.
-        _recovery.prepare(journal, args, diff=diff, generation=generation, filtering=job["filter"],
-                          original_hashes=job["inputs"])
+        _recovery.prepare(journal, args, original_hashes=job["inputs"], **proposal)
     except Refusal:
-        if "preflight_error" in describe(journal):
+        if journal.can_reconnect():
+            print(f"Saved the proposal as {name} in the checkpoint, but could not save or read its source files. "
+                  "Check the disk, then run the same command again. It will not send a request.")
+        elif "preflight_error" in describe(journal):
             print(f"Saved the proposal as {name} in the checkpoint, but it cannot be resumed. "
                   "Check it against the current files.")
         raise

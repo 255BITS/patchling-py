@@ -2,6 +2,9 @@
 
 import json
 import logging
+import threading
+import time
+from functools import partial
 from types import SimpleNamespace
 
 import httpx
@@ -12,6 +15,7 @@ from patchling import BackgroundError, _background, generate_diff, openai_option
 
 URL = "https://api.openai.com/v1/responses"
 ID = "resp_abc-123"
+CLIENT = httpx.Client
 PATCH = "--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n"
 ACCEPTED = {"id": ID, "status": "queued"}
 MESSAGE = {"type": "message", "role": "assistant", "status": "completed", "phase": "final_answer",
@@ -223,6 +227,10 @@ def test_reconnect_checks_its_settings_before_any_request(wire):
     ({**FINAL, "id": "resp_other"}, "retrieval_failed"),
     (httpx.Response(404, text="sensitive"), "background_unavailable"),
     (httpx.Response(410, text="sensitive"), "background_expired"),
+    ({"id": ID}, "retrieval_failed"),
+    ({**FINAL, "status": "cancelling"}, "retrieval_failed"),
+    ({**FINAL, "status": ["queued"]}, "retrieval_failed"),
+    ({**FINAL, "output": []}, "retrieval_failed"),
     ({**FINAL, "status": "cancelled"}, "incomplete_reply"),
     ({**FINAL, "output": [MESSAGE, {"type": "function_call"}]}, "incomplete_reply"),
 ])
@@ -237,7 +245,10 @@ def test_reconnect_reads_once_and_names_the_failure(wire, reply, code):
 
 @pytest.mark.parametrize("reply, code", [
     (httpx.Response(400, text="sensitive"), "submission_rejected"),
-    (httpx.Response(307, headers={"Location": "https://elsewhere.invalid"}), "submission_rejected"),
+    (httpx.Response(307, headers={"Location": "https://elsewhere.invalid"}), "submission_uncertain"),
+    (httpx.Response(408, text="sensitive"), "submission_uncertain"),
+    (httpx.Response(409, text="sensitive"), "submission_rejected"),
+    (httpx.Response(429, text="sensitive"), "submission_rejected"),
     (httpx.Response(500, text="sensitive"), "background_submission"),
     (httpx.Response(500, json=ACCEPTED), "submission_uncertain"),
     (httpx.Response(200, text="sensitive"), "submission_uncertain"),
@@ -258,3 +269,26 @@ def test_patchling_does_not_log_the_id(wire, caplog):
     reconnect_openai_diff(ID, **direct())
     assert not [record for record in caplog.records
                 if record.name.startswith("patchling") and ID in record.getMessage()]
+
+
+@pytest.mark.parametrize("replies, code", [([], "submission_uncertain"), ([ACCEPTED], "background_pending")])
+def test_the_wait_ends_on_time_when_a_reply_never_does(wire, monkeypatch, replies, code):
+    """The timeouts of httpx restart with every byte, so they cannot end this wait."""
+    release = threading.Event()
+
+    def handle(request):
+        if replies:
+            return httpx.Response(200, json=replies.pop())
+        release.wait(20)
+        return httpx.Response(200, json=FINAL)
+
+    client = partial(CLIENT, transport=httpx.MockTransport(handle))
+    monkeypatch.setattr(_background.httpx, "Client", client)
+    monkeypatch.setattr(_background, "time", SimpleNamespace(monotonic=time.monotonic, sleep=lambda _: None))
+    start = time.monotonic()
+    try:
+        with pytest.raises(BackgroundError) as late:
+            generate({}, timeout=0.5)
+        assert late.value.code == code and 0.4 < time.monotonic() - start < 10
+    finally:
+        release.set()

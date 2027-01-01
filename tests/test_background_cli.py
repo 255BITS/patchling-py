@@ -708,3 +708,147 @@ def test_job_belongs_to_its_project(checkpoint, job, monkeypatch, capsys, tmp_pa
     record = inspect_job(monkeypatch, capsys, "--reconnect", "--project-dir", "elsewhere", code=1)
     assert record["errors"] == [{"reason": "invalid_manifest"}]
     assert [r.method for r in job.requests] == ["POST"]
+
+
+UNREADABLE = [
+    {"id": KEY}, *({**FINAL, "status": status} for status in (None, "cancelling", ["queued"], {}, 1)),
+    *({**FINAL, "output": output} for output in (
+        None, [], {}, [None], [MESSAGE, 0], [{"text": "x"}], [dict(MESSAGE, content=None)], [dict(MESSAGE, role=None)],
+        [dict(MESSAGE, status="in_progress")], [dict(MESSAGE, phase="later")], [dict(MESSAGE, content=[None])],
+        [dict(MESSAGE, content=[{"type": "output_text"}])])),
+    {**FINAL, "error": "sensitive"},
+]
+
+
+@pytest.mark.parametrize("reply", UNREADABLE)
+def test_an_unreadable_reply_never_drops_the_paid_job(checkpoint, job, monkeypatch, capsys, reply):
+    job.replies.extend([ACCEPTED, reply])
+    assert start_job(monkeypatch) == 1
+    out, err = capsys.readouterr()
+    receipt = json.loads(out)
+    assert receipt["background"]["status"] == "accepted" and receipt["recovery"]["unknown"] == 1
+    assert "patchling-apply --reconnect run" in err and "sensitive" not in out + err and KEY not in out + err
+    job.replies.extend([reply, FINAL])
+    record = inspect_job(monkeypatch, capsys, "--reconnect", code=1)
+    assert record["errors"] == [{"reason": "retrieval_failed"}] and record["background"]["can_reconnect"]
+    record = inspect_job(monkeypatch, capsys, "--reconnect")
+    assert record["background"]["status"] == "completed"
+    assert record["recovery"]["generation_tokens"] == 680 and record["recovery"]["unknown"] == 0
+    assert [r.method for r in job.requests] == ["POST", "GET", "GET", "GET"]
+
+
+@pytest.mark.parametrize("change", [
+    {"status": "failed"}, {"status": "cancelled"}, {"status": "incomplete"}, {"error": {"code": "x"}},
+    {"incomplete_details": {"reason": "max_output_tokens"}}, {"output": [{"type": "reasoning"}]},
+    {"output": [MESSAGE, {"type": "function_call"}]}, {"output": [dict(MESSAGE, status="incomplete")]},
+    {"output": [dict(MESSAGE, content=[TEXT, {"type": "refusal"}])]}, {"output": [dict(MESSAGE, phase="commentary")]},
+])
+def test_a_readable_answer_without_a_proposal_is_final(checkpoint, job, monkeypatch, capsys, change):
+    interrupt(job, monkeypatch, capsys)
+    job.replies.append({**FINAL, **change})
+    for _ in range(2):
+        record = inspect_job(monkeypatch, capsys, "--reconnect", code=1)
+        assert record["errors"] == [{"reason": "background_failed"}] and not record["background"]["can_reconnect"]
+    assert KEY not in (checkpoint / "manifest.json").read_text()
+    assert [r.method for r in job.requests] == ["POST", "GET"]
+
+
+@pytest.mark.parametrize("diagnostics", [True, False])
+def test_an_open_correction_names_the_command_that_continues(checkpoint, job, monkeypatch, capsys, diagnostics):
+    command = json.dumps([sys.executable, "-c", "import sys; sys.exit(1)"])
+    flags = ["--apply", "--recovery-dir", "run", "--validate", command, "--corrections", "1",
+             "--generation-timeout", "3", *(["--diagnostics"] if diagnostics else [])]
+    job.replies.extend([dict(FINAL, id="resp_first"), ACCEPTED, httpx.Response(503)])
+    assert run(monkeypatch, *flags) == 1
+    out, err = capsys.readouterr()
+    assert "patchling-apply --reconnect run" in (err if diagnostics else out)
+    assert inspect_job(monkeypatch, capsys)["background"]["can_reconnect"]
+    assert [r.method for r in job.requests] == ["POST", "POST", "GET"]
+
+
+def test_interrupting_the_wait_names_the_command_that_continues(checkpoint, job, monkeypatch, capsys):
+    def stop(_):
+        raise KeyboardInterrupt
+
+    job.replies.append(ACCEPTED)
+    monkeypatch.setattr(_background.time, "sleep", stop)
+    with pytest.raises(KeyboardInterrupt):
+        start_job(monkeypatch)
+    assert "patchling-apply --reconnect run" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("status", [302, 307, 408])
+def test_a_proxy_answer_does_not_prove_that_nothing_was_submitted(checkpoint, job, monkeypatch, capsys, status):
+    job.replies.append(httpx.Response(status, headers={"Location": "https://elsewhere.example"}, text="sensitive"))
+    assert start_job(monkeypatch) == 1
+    assert "sensitive" not in "".join(capsys.readouterr())
+    record = inspect_job(monkeypatch, capsys)
+    assert record["background"]["status"] == "submission_uncertain" and record["recovery"]["unknown"] == 1
+    assert [r.method for r in job.requests] == ["POST"]
+
+
+@pytest.mark.parametrize("edit, reason", [(None, None), ("changed\n", "stale_write")])
+@pytest.mark.parametrize("first_run", [False, True])
+def test_a_full_disk_while_saving_sources_can_be_repeated(
+        checkpoint, job, monkeypatch, capsys, tmp_path, first_run, edit, reason):
+    from patchling import _journal, gptpatch
+
+    publish = _journal.publish
+
+    def full_disk(path, data, **options):
+        if path.suffix == ".txt":
+            raise OSError("disk full")
+        publish(path, data, **options)
+
+    if not first_run:
+        interrupt(job, monkeypatch, capsys)
+    job.replies.extend([ACCEPTED, FINAL] if first_run else [FINAL])
+    with monkeypatch.context() as patch:
+        patch.setattr(_journal, "publish", full_disk)
+        if first_run:
+            assert start_job(patch) == 1
+            out, err = capsys.readouterr()
+            record = json.loads(out)
+        else:
+            record = inspect_job(patch, capsys, "--reconnect", code=1)
+            assert inspect_job(patch, capsys, "--reconnect", code=1)["errors"] == record["errors"]
+    assert record["errors"] == [{"reason": "preflight_interrupted"}]
+    resumed = inspect_job(monkeypatch, capsys, "--resume", "--local-only", "--diagnostics", code=1)
+    assert resumed["errors"] == [{"reason": "background_pending"}]
+    assert inspect_job(monkeypatch, capsys)["background"]["can_reconnect"]
+    if edit:
+        (tmp_path / "a.txt").write_text(edit)
+    sent = len(job.requests)
+    monkeypatch.delenv("OPENAI_API_KEY")  # The proposal is here already. Nothing is read again.
+    record = inspect_job(monkeypatch, capsys, "--reconnect", code=int(bool(reason)))
+    assert [error["reason"] for error in record["errors"]] == ([reason] if reason else [])
+    assert record["recovery"]["generation_tokens"] == 680 and not record["background"]["can_reconnect"]
+    assert len(job.requests) == sent
+    monkeypatch.setattr(sys, "argv", ["patchling-apply", "--resume", "run", "--local-only", "--diagnostics"])
+    assert gptpatch.main() == int(bool(reason))
+    assert (tmp_path / "a.txt").read_text() == (edit or "new\n")
+
+
+def test_a_full_disk_while_saving_sources_of_a_correction(checkpoint, job, monkeypatch, capsys, tmp_path):
+    from patchling import _journal, gptpatch
+
+    correction = PATCH.replace("-old", "-new").replace("+new", "+final")
+    command = json.dumps([sys.executable, "-c", "import sys; sys.exit(1)"])
+    job.replies.append(dict(FINAL, id="resp_first"))
+    interrupt(job, monkeypatch, capsys, "--validate", command, "--corrections", "1")
+    job.replies.append(dict(FINAL, output=[dict(MESSAGE, content=[dict(TEXT, text=f"```diff\n{correction}```")])]))
+
+    def full_disk(journal, text):
+        raise OSError("disk full")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(_journal.Journal, "snapshot", full_disk)
+        record = inspect_job(patch, capsys, "--reconnect", code=1)
+    assert record["errors"] == [{"reason": "preflight_interrupted"}]
+    record = inspect_job(monkeypatch, capsys, "--reconnect")
+    assert record["recovery"]["generations"] == 2 and record["recovery"]["generation_tokens"] == 1360
+    assert [r.method for r in job.requests] == ["POST", "POST", "GET"]
+    monkeypatch.setattr(sys, "argv", ["patchling-apply", "--resume", "run", "--local-only", "--diagnostics",
+                                      "--validate", json.dumps([sys.executable, "-c", "pass"])])
+    assert gptpatch.main() == 0
+    assert (tmp_path / "a.txt").read_text() == "final\n"

@@ -229,6 +229,15 @@ class Journal:
                     **{key: sum(r["usage"][key] for r in requests) for key in (
                         "prompt_tokens", "completion_tokens", "total_tokens", "replies", "with_usage")})
 
+    def can_reconnect(self, *, saved=False):
+        """Whether a reconnect can finish the job. With `saved`, ask the manifest on disk and not this process."""
+        data = json.loads(self._previous or b"{}") if saved else self.data
+        job = data.get("background", {})
+        if job.get("status") == "completed":
+            # The proposal is here. The hashes of its inputs make it safe to check them again.
+            return data["rounds"][-1].get("preflight_error") == "preflight_interrupted"
+        return job.get("status") == "accepted"
+
     def finish_background(self, status):
         """Drop the private response ID together with the outcome that makes it useless."""
         job = self.data.get("background")

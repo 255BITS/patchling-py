@@ -49,7 +49,8 @@ Check the provider's history before explicitly starting another run. An
 If the source changed during generation or `preflight_interrupted` appears,
 the checkpoint keeps the received proposal and usage but cannot establish
 all original inputs. Review `proposal.patch` against the current source
-and start a new offline check. Resume will refuse that unsafe checkpoint.
+and start a new offline check. Resume will refuse that unsafe checkpoint. Only for
+a background proposal can `--reconnect` finish an interrupted check.
 With `--openai` select an author such as `--model gpt-6.3-astra`.
 Recovery permits Luna for merging only.
 
@@ -104,8 +105,8 @@ patchling-apply --status ../run
 | `background.status` | What to do |
 | --- | --- |
 | `accepted` | Run `--reconnect`. If it stops with `recovery_busy`, the first command is still waiting |
-| `completed` | The proposal is in the directory. Review it and resume. If `preflight_error` is set, compare it with the current files yourself |
-| `submission_uncertain` | No ID arrived. OpenAI may still have accepted the request. Check provider history before you spend again |
+| `completed` | The proposal is in the directory. Review it and resume. If `preflight_error` is `preflight_interrupted`, run `--reconnect` again. For any other `preflight_error`, compare the proposal with the current files yourself |
+| `submission_uncertain` | No usable reply arrived. OpenAI may still have accepted the request. Check provider history before you spend again |
 | `failed` or `expired` | There is no usable proposal. A new one needs a new directory and costs money |
 
 For `accepted`, set `OPENAI_API_KEY` for the same account and read the proposal.
@@ -114,10 +115,10 @@ For `accepted`, set `OPENAI_API_KEY` for the same account and read the proposal.
 patchling-apply --reconnect ../run
 ```
 
-It waits up to 30 minutes plus the completion window.
+It waits for at most 30 minutes plus the completion window.
 `--generation-timeout SECONDS` changes that. It only sends GET requests. It
 never submits, repairs or validates anything and never changes project files.
-After a timeout, a refused key or a network error, run it again. Once the
+After a timeout, a refused key, an unreadable reply or a network error, run it again. Once the
 proposal is saved, running it again sends nothing. Review `proposal.patch`
 in the directory, or `correction.patch` for a correction after a failed
 validation. Then check and apply it as usual.
@@ -133,13 +134,14 @@ among the files you selected, reconnect saves the proposal and stops with
 `proposal.patch` against the current files instead.
 
 Both commands print the v2 JSON receipt. `background.can_reconnect` is true
-only for `accepted`. These codes can appear in `errors`.
+when `--reconnect` can still finish the job. These codes can appear in `errors`.
 
 | Code | Meaning |
 | --- | --- |
 | `background_pending` | The wait ended first, or you ran `--resume` before `--reconnect`. Reconnect |
 | `background_unavailable` | OpenAI does not know the ID. Check that the key belongs to the same account. The ID is kept |
-| `retrieval_failed` | The key was refused or the reply was unreadable. The ID is kept |
+| `retrieval_failed` | The key was refused, or the reply did not say clearly how the job ended. The ID is kept |
+| `preflight_interrupted` | The proposal is saved, but its source files could not be read or saved, for example on a full disk. Reconnect. That sends nothing |
 | `missing_provider_key` | Set `OPENAI_API_KEY` |
 | `background_failed`, `background_expired`, `background_submission_uncertain` | See the table above |
 | `empty_proposal` | The reply had no diff |
@@ -147,9 +149,9 @@ only for `accepted`. These codes can appear in `errors`.
 | `checkpoint_write_failed` | The directory could not be written. If this happens before submission, nothing was sent |
 
 The ID is stored only in the private `manifest.json` and is removed once the
-proposal is saved or has failed. The file also holds the model, the start time and
-SHA-256 hashes of the request and the input files. It never holds your API
-key or the prompt. OpenAI keeps the response
+proposal is saved or has failed. The file also holds the model, the start time,
+the names of all files you selected, and SHA-256 hashes of these files and of
+the request. It never holds your API key or the prompt. OpenAI keeps the response
 [only for a limited time](https://developers.openai.com/api/docs/guides/background),
 so reconnect soon. For your own storage in Python, use
 [`reconnect_openai_diff`](api.md#reconnect_openai_diff).

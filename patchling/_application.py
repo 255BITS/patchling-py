@@ -50,7 +50,7 @@ def generation_checkpoint(args, root, report):
                 # any reported usage, including incomplete completions.
                 if report.get("generation"):
                     author.update(report["generation"])
-                    if author["status"] == "in_flight":
+                    if author["status"] == "in_flight" and not journal.can_reconnect():
                         author["status"] = "received"
                 if report.get("generation_error"):
                     author["reason"] = report["generation_error"]
@@ -61,6 +61,9 @@ def generation_checkpoint(args, root, report):
                     report["background"] = describe(journal)
                 if journal.data["rounds"]:
                     report["proposal_sha256"] = journal.data["rounds"][0]["proposal_sha256"]
+            if journal.can_reconnect(saved=True):
+                print("A paid proposal is still open. Read it later with "
+                      f"{shlex.join(['patchling-apply', '--reconnect', args.recovery_dir])}.")
 
 
 NO_CHANGES = "Patch is already applied. No changes needed."
@@ -460,10 +463,10 @@ def apply_proposal(project_dir, diff, args, report, *, original_files=None, prom
     if journal is None and directory:
         journal = Journal(directory, root, resume=bool(args.resume), check=args.check)
     with journal.open() if journal and not checkpoint else nullcontext():
-        if args.resume and journal.data.get("background", {}).get("status") == "accepted":
+        if args.resume and journal.can_reconnect():
             if args.diagnostics:
                 report.update(background=describe(journal), recovery=journal.usage())
-            print("OpenAI accepted a proposal that is not in the checkpoint yet. Read it first with "
+            print("A paid proposal is not ready in this checkpoint yet. Read it first with "
                   f"{shlex.join(['patchling-apply', '--reconnect', args.resume])}.")
             raise Refusal("background_pending")
         if args.resume and not journal.data["rounds"]:

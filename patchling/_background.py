@@ -3,12 +3,13 @@
 import inspect
 import math
 import re
+import threading
 import time
 from collections.abc import Mapping
 from functools import partial
 from typing import TYPE_CHECKING
 
-from ._completion import IncompleteCompletionError, completion
+from ._completion import IncompleteCompletionError, completion, field, prompt_cache_counts, token_counts
 from ._lazy import lazy_names
 
 if TYPE_CHECKING:
@@ -52,6 +53,17 @@ class SubmissionTimeoutError(SubmissionUncertainError):
     """The POST got no reply in time."""
 
 
+class UnreadableReplyError(BackgroundError):
+    """The reply does not say how the job ended, so a later read can still succeed. Keep the ID."""
+
+    def __init__(self, response=None):
+        usage = field(response, "usage")
+        self.token_usage = token_counts(usage)
+        self.prompt_cache = prompt_cache_counts(usage, self.token_usage[0])
+        super().__init__("Could not read the reply from OpenAI Responses. The proposal may still be available.",
+                         "retrieval_failed")
+
+
 class SubmissionServerError(BackgroundError):
     """The initial POST returned a server error without a response resource."""
 
@@ -74,7 +86,8 @@ def _submitted(reply):
         if isinstance(data, dict) and not any(isinstance(obj, dict) and fields.intersection(obj)
                                               for obj in (data, data.get("error"))):
             raise SubmissionServerError(reply)
-    rejected = reply.status_code < 500 and not reply.is_success
+    # A timeout or a redirect can come from a proxy that already passed the request on.
+    rejected = 400 <= reply.status_code < 500 and reply.status_code != 408
     return _decode(reply, "submission_rejected" if rejected else "submission_uncertain")
 
 
@@ -93,29 +106,39 @@ def _input(content):
 
 
 def _completed(data):
+    """Return the final text. Only an answer that OpenAI clearly gave may end the job."""
     def reject(reason):
         raise IncompleteCompletionError(reason, response=data)
 
-    if data.get("status") != "completed" or data.get("error") or data.get("incomplete_details"):
+    def expect(readable):
+        if not readable:
+            raise UnreadableReplyError(data)
+
+    ended = data.get("status") in ("failed", "cancelled", "incomplete")
+    expect(ended or data.get("status") == "completed")
+    for name in ("error", "incomplete_details"):
+        if not ended and data.get(name):
+            expect(isinstance(data[name], dict))
+            ended = True
+    if ended:
         reject("OpenAI did not complete the proposal. Check the generation limit and provider status.")
     output = data.get("output")
-    if not isinstance(output, list):
-        reject("Missing assistant output in the background response.")
+    expect(isinstance(output, list) and output)
     parts = []
     for item in output:
-        if not isinstance(item, dict):
-            reject("Invalid item in the background response.")
-        if item.get("type") == "reasoning":
+        expect(isinstance(item, dict) and isinstance(item.get("type"), str))
+        if item["type"] == "reasoning":
             continue
-        if (item.get("type") != "message" or item.get("role") != "assistant"
-                or item.get("phase") not in (None, "final_answer", "commentary")
-                or not isinstance(item.get("content"), list)
-                or item.get("status") != "completed"):
+        if item["type"] != "message" or item.get("status") == "incomplete":
             reject("Expected completed assistant text in the background response.")
+        expect(item.get("status") == "completed" and item.get("role") == "assistant"
+               and item.get("phase") in (None, "final_answer", "commentary")
+               and isinstance(item.get("content"), list))
         for block in item["content"]:
-            if (not isinstance(block, dict) or block.get("type") != "output_text"
-                    or not isinstance(block.get("text"), str)):
+            expect(isinstance(block, dict) and isinstance(block.get("type"), str))
+            if block["type"] != "output_text":
                 reject("The background response included a refusal or non-text content.")
+            expect(isinstance(block.get("text"), str))
             if item.get("phase") != "commentary":
                 parts.append(block["text"])
     text = "".join(parts)
@@ -126,7 +149,8 @@ def _completed(data):
 
 def _decode(reply, code):
     if not reply.is_success:
-        raise BackgroundError(f"OpenAI Responses returned HTTP {reply.status_code}.", code)
+        warning = " A paid proposal may still be running." if code == "submission_uncertain" else ""
+        raise BackgroundError(f"OpenAI Responses returned HTTP {reply.status_code}.{warning}", code)
     try:
         data = reply.json()
     except ValueError:
@@ -143,7 +167,33 @@ def _response_id(value, code):
     return value
 
 
-def _wait(client, key, deadline, *, window, data=None):
+def _send(client, method, path, seconds, **body):
+    """Send one request and stop waiting for it after `seconds`.
+
+    The timeouts of httpx restart with every byte that arrives, so a slow reply
+    could hold up the caller for any time. The thread closes its own client.
+    """
+    result = []
+
+    def work():
+        try:
+            with client:
+                result.append((client.request(method, path, timeout=min(60, seconds), **body), None))
+        except BaseException as exc:
+            result.append((None, exc))
+
+    worker = threading.Thread(target=work, name="patchling-openai", daemon=True)
+    worker.start()
+    worker.join(min(seconds, threading.TIMEOUT_MAX))
+    if not result:
+        raise _lazy("httpx").ReadTimeout("The reply took too long.")
+    reply, error = result[0]
+    if error is not None:
+        raise error
+    return reply
+
+
+def _wait(api_key, key, deadline, *, window, data=None):
     """Poll one response. Without `data` from its submission, the first read happens at once."""
     # A GET can safely be retried on a dropped connection. Never resubmit
     # the original POST, even if the final result becomes unavailable.
@@ -160,7 +210,7 @@ def _wait(client, key, deadline, *, window, data=None):
             raise PendingResponseError()
         delay = min(queue_interval if data["status"] == "queued" else 10.0, delay * 1.5)
         try:
-            reply = client.get("responses/" + key, timeout=min(60, remaining))
+            reply = _send(_client(api_key), "GET", "responses/" + key, remaining)
         except _lazy("httpx").RequestError:
             continue
         if reply.status_code in (408, 429) or 500 <= reply.status_code < 600:
@@ -222,25 +272,25 @@ def generate(*, api_key, base_url, model, messages, max_tokens=None, reasoning_e
     if completion_window != "soonest":
         body["background_options"] = {"completion_window": completion_window}
         body["service_tier"] = "default"
-    with _client(api_key) as client:
-        if before_submit is not None:
-            before_submit(body, completion_window)
-        deadline = time.monotonic() + seconds
-        try:
-            data = _submitted(client.post("responses", json=body, timeout=min(60, seconds)))
-        except _lazy("httpx").TimeoutException:
-            raise SubmissionTimeoutError() from None
-        except _lazy("httpx").RequestError:
-            raise SubmissionUncertainError() from None
-        key = _response_id(data.get("id"), "submission_uncertain")
-        if on_accepted is not None:
-            # An error here stops the wait. The accepted job is never submitted again.
-            result = on_accepted(key)
-            if inspect.isawaitable(result):
-                getattr(result, "close", lambda: None)()
-                raise BackgroundError("on_accepted returned an awaitable, so the response ID was not saved. "
-                                      "Pass a regular function.", "id_not_saved")
-        return _wait(client, key, deadline, window=completion_window, data=data)
+    client = _client(api_key)  # A wrong network setting fails here, before the submission is recorded.
+    if before_submit is not None:
+        before_submit(body, completion_window)
+    deadline = time.monotonic() + seconds
+    try:
+        data = _submitted(_send(client, "POST", "responses", seconds, json=body))
+    except _lazy("httpx").TimeoutException:
+        raise SubmissionTimeoutError() from None
+    except _lazy("httpx").RequestError:
+        raise SubmissionUncertainError() from None
+    key = _response_id(data.get("id"), "submission_uncertain")
+    if on_accepted is not None:
+        # An error here stops the wait. The accepted job is never submitted again.
+        result = on_accepted(key)
+        if inspect.isawaitable(result):
+            getattr(result, "close", lambda: None)()
+            raise BackgroundError("on_accepted returned an awaitable, so the response ID was not saved. "
+                                  "Pass a regular function.", "id_not_saved")
+    return _wait(api_key, key, deadline, window=completion_window, data=data)
 
 
 def retrieve(response_id, *, api_key, base_url=_URL, timeout=None, completion_window="soonest"):
@@ -248,8 +298,7 @@ def retrieve(response_id, *, api_key, base_url=_URL, timeout=None, completion_wi
     _response_id(response_id, "invalid_response_id")
     _check_provider(api_key, base_url)
     seconds = _seconds(timeout, completion_window)
-    with _client(api_key) as client:
-        return _wait(client, response_id, time.monotonic() + seconds, window=completion_window)
+    return _wait(api_key, response_id, time.monotonic() + seconds, window=completion_window)
 
 
 def transport(options, *, api_key, base_url, model, timeout, call_llm, on_token):

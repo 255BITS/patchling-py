@@ -27,7 +27,6 @@ import contextvars
 from pkgutil import get_data
 from concurrent.futures import ThreadPoolExecutor
 from threading import Lock
-import shlex
 import shutil
 import base64
 import mimetypes
@@ -2654,8 +2653,6 @@ def _run_cli(args, report=None):
                 report["generation_error"] = "background_pending"
             print("OpenAI accepted the background request. The result is still unknown. "
                   "No proposal saved or applied. A new generation can incur another charge.")
-            if checkpoint is not None:
-                print(f"Read it later with {shlex.join(['patchling-apply', '--reconnect', args.recovery_dir])}.")
             return 1
         except _claude.RequestError as exc:
             if report is not None:
@@ -2672,7 +2669,8 @@ def _run_cli(args, report=None):
                   "Provider usage is unknown.")
             return 1
         except Exception as exc:
-            if isinstance(exc, IncompleteCompletionError) and any(exc.token_usage):
+            if (isinstance(exc, (IncompleteCompletionError, _background.UnreadableReplyError))
+                    and any(exc.token_usage)):
                 prompt, completion, total = exc.token_usage
                 if report is not None:
                     report["generation"] = dict(model=args.model, prompt_tokens=prompt,

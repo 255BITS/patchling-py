@@ -97,7 +97,7 @@ first poll. If it raises, Patchling stops waiting and passes the error on.
 It must be a regular function, not an `async` one.
 
 - `openai_background={}` is enough to submit and poll. Add `"completion_window": "2h"` or `"8h"` for the slower [completion windows](cli.md#unattended-proposals).
-- `timeout` limits the whole wait in seconds, for both functions. The default is 30 minutes plus the window.
+- `timeout` limits the whole wait in seconds, for both functions, even if a reply arrives slowly. The default is 30 minutes plus the window.
 - Both functions need `api_key` and the OpenAI `base_url`, as `openai_options` returns them. They never fall back to `PATCHLING_LLM_API_KEY`. `generate_diff` also needs `model`, and cannot combine this option with `call_llm` or `on_token`.
 - The result holds `diff`, `prompt_tokens`, `completion_tokens` and `total_tokens`. An empty `diff` means that the reply had no usable patch. Count the tokens once per generation, not once per read.
 
@@ -115,14 +115,16 @@ A `BackgroundError` has a stable `code`. Its message never contains the ID.
 | `background_pending` | The wait ended first. Reconnect later |
 | `background_unavailable` | OpenAI does not know the ID (HTTP 404). Check that the key belongs to the same account |
 | `background_expired` | The response is gone (HTTP 410) |
-| `retrieval_failed` | The read was refused, or the reply was unreadable or had another ID. Keep the saved ID |
-| `submission_uncertain` | The submission got no usable reply. A paid proposal may be running. Check provider history |
+| `retrieval_failed` | The read was refused, or the reply had another ID, no clear status or no readable output. Keep the saved ID |
+| `submission_uncertain` | The submission got no usable reply, or HTTP 408 or a redirect. A paid proposal may be running. Check provider history |
 | `background_submission` | OpenAI answered the submission with a server error |
 | `submission_rejected` | OpenAI refused the request |
 | `id_not_saved` | `on_accepted` returned a coroutine, so nothing was saved |
 | `invalid_response_id`, `missing_provider_key`, `missing_model`, `unsupported_provider` | Nothing was sent. Correct the argument |
 
-A failed, cancelled or incomplete proposal raises `IncompleteCompletionError`.
+A failed, cancelled or incomplete proposal, or one without usable text, raises
+`IncompleteCompletionError`. Only then, and after `background_expired`, can you
+delete the ID of an unread proposal.
 JavaScript has the same feature as `openAIBackground.onAccepted` and
 `reconnectOpenAIDiff`, Rust as `openai_background_with_checkpoint` and
 `reconnect_openai_background`. There is no asynchronous version in Python.
