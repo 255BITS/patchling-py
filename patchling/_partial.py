@@ -14,11 +14,12 @@ from ._hunks import Decision, _Source
 from .applydiff import (
     _ALREADY_THERE, _AMBIGUOUS, _END_OF_FILE, _HUNK_HEADER_RE, _IDENT_RE, UNCLEAR, _apply_unified, _check_file_operation,
     _content_lines, _drops_newline, _edit_body, _file_operation, _has_text, _Hunk, _hunk_offset, _Index, _indexed, _literal_cr,
-    _refuse_repeated, _replay_hunks, _split_lines, changed_rows, check_arguments, check_header_target, check_memory_path,
-    drift_copies, drop_restated_row, locate_block, loose_hunk, place_drifted, read_hunks, read_reply, repeated,
+    _refuse_repeated, _replay_hunks, _Rows, _split_lines, changed_rows, check_arguments, check_header_target,
+    check_memory_path, drift_copies, drop_restated_row, locate_block, loose_edits, place_drifted, read_hunks, read_reply,
+    repeated,
 )
 from .editblocks import (
-    BLANK, REPLACE, SEARCH, _copies, _elides_file, _locate, framing, header_pair, read_edit_blocks, replay_edit_blocks,
+    BLANK, BlockFile, _copies, _elides_file, _locate, framing, header_pair, read_edit_blocks, starts_patch,
 )
 
 # From strict to loose. The last one is used only on request.
@@ -41,10 +42,10 @@ _REASONS = {
     "malformed_hunk": ("invalid_patch", "The hunk cannot be read."),
     "no_hunk": ("invalid_patch", "No hunk follows the file header."),
     "cut_off": ("invalid_patch", "The reply ends before this edit is complete."),
-    "no_file_header": ("invalid_patch", "No header names the file."),
-    "outside_fence": ("invalid_patch", "The hunk is outside the patch fences."),
+    "no_file_header": ("invalid_patch", "No complete header names the file."),
+    "outside_fence": ("invalid_patch", "The edit is outside the patch or its fences."),
     "unsupported_section": ("invalid_patch", "The file section is invalid, or a rename, copy, link or binary patch."),
-    "unreadable_reply": ("invalid_patch", "The reply mixes formats or has an incomplete edit."),
+    "unreadable_reply": ("invalid_patch", "The reply mixes formats, or has an edit that is incomplete or has no usable form."),
     "elided_file": ("invalid_patch", "The whole-file block leaves out part of the file."),
     "unsafe_path": ("unsafe_path", "The path is unsafe."),
     "missing_file": ("missing_file", "The file is missing."),
@@ -142,13 +143,30 @@ class _Part:
     hunks: list
     items: list
     whole: bool = False
+    label: Any = None
+    """A line above the section that names a file, without a complete header."""
 
 
 @dataclass
 class _State:
-    text: str | None
+    """A file of the map. `rows` and `source` keep it split while SEARCH blocks change it."""
+
+    original: str | None
     items: list = field(default_factory=list)
     moved: bool = False
+    rows: BlockFile | None = None
+    source: _Source | None = None
+
+    def __post_init__(self):
+        self.text = self.original
+
+    @property
+    def text(self):
+        return self.rows.text if self.rows else self._text
+
+    @text.setter
+    def text(self, text):
+        self._text, self.rows, self.source = text, None, None
 
 
 @dataclass(eq=False)
@@ -196,32 +214,57 @@ def apply_partial(diff_text: str, files: Mapping[str, str], *, accept: Iterable[
     texts = _Texts(files)
     only = next(iter(files)) if len(files) == 1 else None
     try:
-        sections, form, salvage = read_reply(diff_text, texts, only is not None)
+        sections, form, cut_off, loose = read_reply(diff_text, texts, only is not None)
     except PatchError:
-        items = [_Item(None, text) for text in _unreadable(diff_text)]
-        for item in items:
+        items = [_loose_item(edit.path, edit.text) for edit in loose_edits(diff_text.removeprefix("\ufeff"), texts)]
+        for item in items or [_Item(None, diff_text)]:
             item.refuse("unreadable_reply")
+            items = items or [item]
         return PartialResult(dict(files), _number(items), diff_text)
 
     ambiguous = set()
-    for named, patch, error, bare in sections if form == "unified" else ():
+    for named, patch, error, bare, _ in sections if form == "unified" else ():
         if named is not None and not error and not bare:
             try:
                 check_header_target(named, [patch], texts)
             except PatchError:
                 ambiguous.add(named)
     states: dict[str, _State] = {}
+
+    def state_of(path):
+        if path not in states:
+            states[path] = _State(texts.get(path))
+        return states[path]
+
+    # No edit outside the patch is applied, but its line numbers follow the others.
+    beside = []
+    for above, edit, follows in loose:
+        if edit.path is None and only is not None and follows not in (None, only):
+            # With one file, an edit without a name would be read as an edit of it.
+            edit.path, edit.head = follows, [f"`{follows}`"]
+        item = _loose_item(edit.path, edit.text)
+        item.refuse("outside_fence")
+        if edit.path is not None and texts.get(edit.path) is not None:
+            state_of(edit.path).items.append(item)
+        beside.append((above, edit, item))
     parts = []
-    for at, (named, patch, error, bare) in enumerate(sections):
-        path = named if named is not None else error.path if error else only
-        last = at == len(sections) - 1 and salvage.cut_off
+    for at, (named, patch, error, bare, label) in enumerate(sections):
+        # A hunk without a header belongs to the only file, unless a line above it names another one.
+        target = named
+        if named is None:
+            target = error.path if error else only if label is None or label.name == only else None
+        path = target
+        if target is None and label and label.name != "/dev/null":
+            path = label.name
+        last = at == len(sections) - 1 and cut_off
         if form == "blocks":
             part = _Part(path, patch, [], [], [_Item(path, patch if named is None else patch[patch.index("\n") + 1:])], True)
         else:
-            part = _split_section(path, patch, bare, form == "envelope")
+            part = _split_section(path, patch, bare, form == "envelope", label)
             part.whole = not part.hunks or not bare and _file_operation(patch) is not None
+        part.label = label if named is None else None
         parts.append(part)
-        reason = ("unsupported_section" if error else "no_file_header" if path is None
+        reason = ("unsupported_section" if error else "no_file_header" if target is None
                   else "unsafe_path" if _unsafe(path, files) else "ambiguous_path" if path in ambiguous
                   else "cut_off" if last and part.whole else None)
         if reason:
@@ -229,15 +272,13 @@ def apply_partial(diff_text: str, files: Mapping[str, str], *, accept: Iterable[
                 item.refuse(reason)
             part.whole = part.whole or bool(error)
             continue
-        state = states.setdefault(path, _State(None))
-        if not state.items:
-            state.text = texts.get(path)
+        state = state_of(path)
         if form == "blocks":
             placed = _apply_block(state, patch, part.items[0], accepted)
         elif part.whole:
             placed = _apply_whole(state, part, patch)
         else:
-            placed = _apply_hunks(state, part, patch, accepted, part.items[-1] if last else None, named is None)
+            placed = _apply_hunks(state, part, patch, accepted, part.items[-1] if last else None, named is None and not label)
         if placed is None:  # The whole file is new.
             for item in state.items:
                 item.row, item.places = None, []
@@ -255,13 +296,7 @@ def apply_partial(diff_text: str, files: Mapping[str, str], *, accept: Iterable[
         result.pop(path, None)
         for item in state.items:
             item.row = None
-    beside = []
-    for before, text in salvage.beside:
-        item = _Item(None, text)
-        item.refuse("outside_fence")
-        beside.append((before, item))
-    hunks = _number(_in_order([item for part in parts for item in part.items], beside))
-    return PartialResult(result, hunks, _refused_patch(parts, [item for _, item in beside], form == "envelope"))
+    return PartialResult(result, _number(_in_order(parts, beside)), _refused_patch(parts, beside, form))
 
 
 def _unsafe(path, files):
@@ -273,7 +308,7 @@ def _unsafe(path, files):
 
 
 def _declared_row(header):
-    match = header and _HUNK_HEADER_RE.match(header)
+    match = header and _HUNK_HEADER_RE.match(_plain_header(header) or "")
     return _hunk_offset(match) if match and match[1] is not None and int(match[1]) < 2**53 else None
 
 
@@ -290,33 +325,28 @@ def _number(items):
     return [item.report for item in items]
 
 
-def _in_order(items, beside):
-    """A hunk outside the fences goes before the hunk that follows it in the reply."""
+def _in_order(parts, beside):
+    """An edit outside the patch goes before the hunk or block that follows it in the reply."""
     found, beside = [], list(beside)
-    hunks = 0
-    for item in items:
-        if item.header is not None and item.header.startswith("@@"):
-            while beside and beside[0][0] <= hunks:
-                found.append(beside.pop(0)[1])
-            hunks += 1
-        found.append(item)
-    return found + [item for _, item in beside]
+    above = 0
+    for part in parts:
+        counted = [bool(item.header) and item.header.startswith("@@") for item in part.items]
+        for item, is_hunk in zip(part.items, counted):
+            while beside and beside[0][0] <= above:
+                found.append(beside.pop(0)[2])
+            found.append(item)
+            above += is_hunk or not any(counted)
+    return found + [item for *_, item in beside]
 
 
-def _unreadable(diff_text):
-    lines = _split_lines(diff_text)
-    starts = [i for i, line in enumerate(lines) if line == SEARCH or line.startswith("@@")]
-    texts = []
-    for start, stop in zip(starts, [*starts[1:], len(lines)]):
-        if lines[start] != SEARCH:
-            texts.append(loose_hunk(lines, start))
-            continue
-        block = lines[start:stop]
-        texts.append("\n".join(block[:block.index(REPLACE) + 1] if REPLACE in block else block))
-    return texts or [diff_text]
+def _loose_item(path, text):
+    if not text.startswith("@@"):
+        return _Item(path, text)
+    header, *body = text.split("\n")
+    return _Item(path, text, header, body)
 
 
-def _split_section(path, patch, bare, envelope):
+def _split_section(path, patch, bare, envelope, label):
     """Split a section into its header lines and its hunks.
 
     Changed rows above the first header line are a hunk as well.
@@ -324,7 +354,9 @@ def _split_section(path, patch, bare, envelope):
     lines = _content_lines(patch, _literal_cr(patch))
     first = next((i for i, line in enumerate(lines) if re.match(r"[ \t]*@@", line)), len(lines))
     pair = next((i for i in range(first) if header_pair(lines[:first], i)), None)
-    start = 0 if bare else first if pair is None else pair + 2
+    start = int(label is not None) if bare else first if pair is None else pair + 2
+    if pair is None and not bare and first < len(lines) and patch.startswith("*** "):
+        start = 1
     # A misspelled header such as "++++ b/x" or a mail signature is no changed row.
     if not any(re.match(r"[-+]" if bare else r"\+(?!\+)|-(?!-)", row) for row in lines[start:first]):
         start = first
@@ -335,8 +367,10 @@ def _split_section(path, patch, bare, envelope):
         header = None if at < first else lines[at].removesuffix("\r")
         body = _without_blank_tail(header, lines[at + (header is not None):stop])
         items.append(_Item(path, "\n".join([*([] if header is None else [header]), *body]), header, body))
-    text = "\n".join(lines)
-    part = _Part(path, text, lines[:start], items, items or [_Item(path, text)])
+    # The parser adds this line to a Git deletion without hunks.
+    added = lines[0].startswith("diff --git ") and lines[1:2] == ["+++ /dev/null"]
+    shown = [lines[0], *lines[2:]] if added else lines
+    part = _Part(path, "\n".join(lines), lines[:start], items, items or [_Item(path, "\n".join(shown))])
     if envelope and not bare and not patch.startswith("***"):
         # Show an Add or Delete File as it stands in the reply, not as the section that it was translated to.
         directive = f"*** {'Add' if _file_operation(patch) == 'create' else 'Delete'} File: {path}"
@@ -457,6 +491,7 @@ def _apply_hunks(state, part, patch, accepted, cut_off, headerless):
     literal = _literal_cr(patch) and ("\r" in patch or "\r" in source and framing(source) is None)
     site = _Sites(source, literal, git)
     placed: list[_Change] = []
+    own: dict[int, _Change] = {}  # The change that each hunk made, or repeats
     floor, highest = 0, -1
     for item in items:
         hunk = item.hunk
@@ -471,8 +506,19 @@ def _apply_hunks(state, part, patch, accepted, cut_off, headerless):
             if any(row and row[0] not in "-+ \\" and row.rstrip(BLANK) != _END_OF_FILE for row in item.body):
                 item.refuse("malformed_hunk")
                 item.hunk = None
+                continue
+            reason = site.lacks([op for op in hunk.ops if op[0] != "add"], placed)
+            if reason:
+                item.refuse(reason)
             else:
                 item.settle("already_there", None)
+            continue
+        # A reply can repeat a hunk. With the same line number, it means the same place.
+        twin = None if bare else next((change for change in placed if change.item.hunk.label is None
+                                       and change.item.hunk.hint == hunk.hint and change.item.hunk.ops == hunk.ops), None)
+        if twin:
+            item.settle("already_there", twin.item.row, twin.item.places)
+            own[id(item)] = twin
             continue
         if headerless and not old:
             item.report.path = None  # They may belong to a new file.
@@ -481,14 +527,20 @@ def _apply_hunks(state, part, patch, accepted, cut_off, headerless):
         # Once a hunk for this file is missing, the numbers of a later section are off.
         numbered = not bare and not state.moved
         found = site.place(hunk if numbered or bare else hunk._replace(label=""),
-                           0 if numbered and hunk.hint < highest else floor, placed)
+                           0 if numbered and hunk.hint < highest else floor)
         if numbered:
             highest = max(highest, hunk.hint)
+        twin = None
+        if isinstance(found, _Place) and found.ops is not None:
+            twin, reason = _conflict(placed, found)
+            if reason:
+                found = _Refusal(reason, () if reason == "overlapping_hunk" else found.places)
         if isinstance(found, _Refusal):
             item.refuse(found.reason, found.places)
             continue
-        if found.ops is None:
-            item.settle("already_there", found.row)
+        if twin or found.ops is None:
+            item.settle("already_there", found.row, found.places if twin else None)
+            own[id(item)] = twin
             continue
         needs = [method for method in METHODS if method in found.needs]
         item.report.method = needs[-1]
@@ -498,7 +550,8 @@ def _apply_hunks(state, part, patch, accepted, cut_off, headerless):
         item.settle("applied", found.row, found.places)
         item.report.names = found.names
         added = sum(op[0] != "del" for op in found.ops)
-        placed.append(_Change(found.start, found.end, added, found.ops, item, found.drifted))
+        own[id(item)] = change = _Change(found.start, found.end, added, found.ops, item, found.drifted)
+        placed.append(change)
         floor = max(floor, found.end)
     # An insertion goes above a change that starts at the same row.
     placed.sort(key=lambda change: (change.start, change.end))
@@ -508,7 +561,7 @@ def _apply_hunks(state, part, patch, accepted, cut_off, headerless):
         if site.unterminated and any(change.drifted and change.end == len(site.lines) for change in placed):
             text = re.sub(r"\n\Z" if literal else r"(?:\r\n|[\r\n])\Z", "", text)
         state.text = mark + text
-        to, own = _row_map(placed), {id(change.item): change for change in placed}
+        to = _row_map(placed)
         for item in items:
             item.move(to, own.get(id(item)))
     state.moved = state.moved or any(
@@ -537,8 +590,29 @@ class _Place:
     drifted: bool = False
 
 
-def _overlaps(placed, start, end):
-    return any(start < other.end and other.start < end for other in placed)
+def _conflict(placed, site):
+    """Compare the place of a hunk with the changes of the earlier ones.
+
+    Return the change that it repeats and the reason why it cannot be applied, or None.
+    """
+    def added(ops):
+        return [text for kind, text, _ in ops if kind == "add"]
+
+    def holds(rows, part):
+        return any(map(_has_text, part)) and any(rows[i:i + len(part)] == part for i in range(len(rows)))
+
+    for other in placed:
+        if site.start > other.end or other.start > site.end:
+            continue
+        if (site.start, site.end, site.ops) == (other.start, other.end, other.ops):
+            return other, None
+        if site.start < other.end and other.start < site.end:
+            return None, "overlapping_hunk"
+        # Next to each other, an insertion can repeat lines of the other change.
+        now, before = added(site.ops), added(other.ops)
+        if site.start == site.end and holds(before, now) or other.start == other.end and holds(now, before):
+            return None, "maybe_already_there"
+    return None, None
 
 
 class _Sites:
@@ -550,12 +624,28 @@ class _Sites:
         self.index = _Index(self.lines)
         self.unterminated = self.anchored.unterminated
 
-    def place(self, hunk, floor, placed):
+    def missing(self, ops):
+        """Say why the old rows are nowhere in the file."""
+        decision = Decision("", ops, {}, label="")
+        self.anchored.diagnose(decision, [op for op in ops if op[0] != "add"])
+        reason = decision.record["reason"]
+        return "no_anchor" if reason == "ambiguous_match" else reason
+
+    def lacks(self, old, placed):
+        """A hunk that changes nothing is there if the file has its rows. Otherwise say why it is not."""
+        block = [text for _, text, _ in old]
+        places = list(self.index.raw.blocks(block))
+        if not places:
+            return self.missing(old)
+        changed = all(any(row < other.end and other.start < row + len(block) for other in placed) for row in places)
+        return "overlapping_hunk" if changed else None
+
+    def place(self, hunk, floor):
         """Hunks are in order, so a place after the last change, `floor`, wins over equal ones above it."""
         index, ops = self.index, hunk.ops
         old = [op for op in ops if op[0] != "add"]
         if not old:
-            return self._insertion(hunk, placed)
+            return self._insertion(hunk)
         exact = list(index.raw.blocks([text for _, text, _ in old]))
         refusal = None
         for cursor in dict.fromkeys((0, floor)):
@@ -565,7 +655,7 @@ class _Sites:
                     _refuse_repeated(index, ops, start)
                 except PatchError:
                     return _Refusal("maybe_already_there", exact)
-                return self._placed(_Place(start, exact, needs={"exact"}), ops, start, placed)
+                return self._placed(_Place(start, exact, needs={"exact"}), ops, start)
             refusal = refusal or reason
             if reason != "ambiguous":
                 break
@@ -585,7 +675,7 @@ class _Sites:
             return _Refusal("maybe_already_there", [post[0][0]])
         if hits:
             start, aligned = hits[0]
-            return self._placed(_Place(start, [start], needs={"context"}), aligned, start, placed)
+            return self._placed(_Place(start, [start], needs={"context"}), aligned, start)
 
         # Without exact rows it is unknown which line an end-of-file marker belongs to.
         if not any(no_newline for _, _, no_newline in ops):
@@ -600,18 +690,14 @@ class _Sites:
             if site is not None:
                 first = next(k for k, op in enumerate(ops) if op[0] != "context")
                 row = site.rows[0] if site.rows[0] is not None else max(0, site.start - first)
-                if _overlaps(placed, site.start, site.end):
-                    return _Refusal("overlapping_hunk")
                 return _Place(row, [max(0, at - site.start + row) for at in site.places], site.start, site.end, site.ops,
                               _drift_methods(ops, site, self.lines), site.names, True)
         copies = drift_copies(index, hunk, floor)
         if copies:
             return _Refusal("ambiguous_match", copies)
-        self.anchored.diagnose(decision, old)
-        reason = decision.record["reason"]
-        return _Refusal("no_anchor" if reason == "ambiguous_match" else reason)
+        return _Refusal(self.missing(ops))
 
-    def _insertion(self, hunk, placed):
+    def _insertion(self, hunk):
         """Without old rows only an empty file, its end or a line number can locate an insertion."""
         lines, ops, bare = self.lines, hunk.ops, hunk.label is not None
         if hunk.hint > len(lines) + 1 or lines and bare and not hunk.at_end:
@@ -620,16 +706,16 @@ class _Sites:
         added = [text for _, text, _ in ops]
         if any(map(_has_text, added)) and added in (lines[row:row + len(ops)], lines[max(0, row - len(ops)):row]):
             return _Refusal("maybe_already_there", [row])
-        return self._placed(_Place(row, [row], needs={"line_number" if lines and not bare else "exact"}), ops, row, placed)
+        return self._placed(_Place(row, [row], needs={"line_number" if lines and not bare else "exact"}), ops, row)
 
-    def _placed(self, place, ops, start, placed):
+    def _placed(self, place, ops, start):
         """Two hunks can share context rows, so only the changed part is written."""
         place.start, place.end = changed_rows(ops, start, start + sum(op[0] != "add" for op in ops))
         changed = [k for k, op in enumerate(ops) if op[0] != "context"]
         drops = _drops_newline(ops, self.unterminated)
         place.ops = [[kind, text, no_newline and (kind != "add" or drops)]
                      for kind, text, no_newline in ops[changed[0]:changed[-1] + 1]]
-        return _Refusal("overlapping_hunk") if _overlaps(placed, place.start, place.end) else place
+        return place
 
 
 def _drift_methods(ops, site, lines):
@@ -675,41 +761,58 @@ def _drift_methods(ops, site, lines):
     return needs
 
 
+def _holds_diff(patch):
+    """Whether a whole-file block holds a diff, although its file is none. The patch has a path, a fence and rows."""
+    path, fence, *text = _split_lines(patch)
+    rows = [row for row in text[:-1] if row.strip(BLANK)]
+    if not rows or re.search(r"\.(?:diff|patch|rej)`$", path, re.I):
+        return False
+    return (re.match(r"[`~]+[ \t]*(?:diff|patch)[ \t]*$", fence) and any(row[0] in "-+@" for row in rows)
+            or rows[0].startswith("@@") or starts_patch(rows, 0)
+            or all(row[0] in "-+ \\@" for row in rows)
+            and any(row[0] == "-" and below[0] == "+" for row, below in zip(rows, rows[1:])))
+
+
 def _apply_block(state, patch, item, accepted):
     """Apply one whole-file or SEARCH/REPLACE block. Return the changes, or None if the whole file is new."""
-    text = state.text
     edit = read_edit_blocks(patch, single_file=True)[0]
 
-    def write(method, row, places=None):
+    def is_accepted(method, places=()):
         item.report.method = method
         if method not in accepted:
-            item.refuse("not_accepted", places or ())
-            return
-        item.settle("applied", row, places)
-        state.text = replay_edit_blocks(text or "", [edit])
+            item.refuse("not_accepted", places)
+        return method in accepted
 
     if not edit.search:
+        text = state.text
         if text == edit.replacement:
             item.settle("already_there", 0)
         elif edit.search is not None and text:
             item.refuse("already_exists")
+        elif edit.search is None and _holds_diff(patch):
+            item.refuse("unsupported_section")
         elif text and _elides_file(text, [edit]):
             item.refuse("elided_file")
-        else:
-            write("exact", 0)
-        return [] if state.text == text else None
-    if text is None:
-        item.refuse("missing_file")
+        elif is_accepted("exact"):
+            item.settle("applied", 0)
+            state.text = edit.replacement
+            return None
         return []
-    lines, added = _split_lines(text), _split_lines(edit.replacement)
-    exact = list(_copies(lines, edit.search))
+    if state.rows is None:
+        if state.text is None:
+            item.refuse("missing_file")
+            return []
+        state.rows = BlockFile(state.text)
+    lines, added = state.rows.lines, _split_lines(edit.replacement)
     try:
         start, replacement = _locate(lines, edit.search, added)
     except PatchError as exc:
-        source = _Source(text, False, True)
+        # The next block that fits nowhere needs the same source, if the file stays as it is.
+        state.source = source = state.source or _Source(state.text, False, True)
         decision = Decision("", _block_ops(edit.search, added), {}, label="")
         _, post, _ = source.sites(decision, 0)
         if exc.code == "ambiguous":
+            exact = list(_copies(lines, edit.search))
             item.refuse("ambiguous_match", exact or _copies(
                 [line.strip(" \t") for line in lines], [line.strip(" \t") for line in edit.search]))
         elif len(post) == 1 and not any(map(_has_text, added)):
@@ -722,19 +825,23 @@ def _apply_block(state, patch, item, accepted):
             item.refuse("no_anchor" if reason == "ambiguous_match" else reason)
         return []
     end = start + len(edit.search)
-    ops = _block_ops(lines[start:end], replacement)
+    old, count = lines[start:end], len(replacement)
+    ops = _block_ops(old, replacement)
     if all(kind == "context" for kind, _, _ in ops):
         item.settle("already_there", start)
         return []
-    index = _Index(lines)
-    if repeated(index.raw, ops, start):
+    # Only the rows around the place can repeat the result.
+    top = max(0, start - count)
+    if repeated(_Rows(lines[top:end + count]), ops, start - top):
         item.refuse("maybe_already_there", [start])
         return []
-    write("exact" if exact else "whitespace", start, exact or [start])
-    if state.text == text:
+    if not is_accepted("exact" if old == edit.search else "whitespace", [start]):
         return []
+    item.settle("applied", start)
+    state.rows.replace(start, replacement, len(edit.search))
+    state.source = None
     first, last = changed_rows(ops, start, end)
-    return [_Change(first, last, last - first + len(replacement) - len(edit.search))]
+    return [_Change(first, last, last - first + count - len(edit.search))]
 
 
 def _block_ops(search, replacement):
@@ -747,43 +854,59 @@ def _block_ops(search, replacement):
     return [[kind, text, False] for kind, rows in runs for text in rows]
 
 
-def _refused_patch(parts, beside, envelope):
+def _refused_patch(parts, beside, form):
     """Write the refused hunks for the returned files.
 
-    Those without a file come first, where no header claims them.
+    Those without a file come first, where no header claims them, and then those with
+    only a label.
     """
-    named, unnamed = [], [item.report.text for item in beside]
+    envelope = form == "envelope"
+    unnamed, labelled, named = [], [], []
     shifts: dict[str | None, int] = {}
+
+    def write(path, item):
+        text, shifts[path] = _write_hunk(item, shifts.get(path, 0))
+        return text
+
     for part in parts:
-        refused = [item for item in part.items if item.refused and item.report.path == part.path]
-        unnamed += [item.report.text for item in part.items if item.report.path != part.path]
+        path, patch, label = part.path, part.patch, part.label
+        refused = [item for item in part.items if item.refused and item.report.path == path]
+        unnamed += [item.report.text for item in part.items if item.report.path != path]
         if not refused:
             continue
-        operation = _file_operation(part.patch) if envelope and not part.patch.startswith("*** ") else None
-        if part.whole and not (envelope and not part.patch.startswith("*** ")):
-            named.append(part.patch)
+        if form == "blocks" and not patch.startswith("`"):  # A block whose file is not in its own text
+            named.append(f"`{path}`\n{patch}" if label is None or label.name == path else f"{label.line}\n{patch}")
             continue
-        if part.whole:
-            texts = [row for item in part.items for row in item.body]
-        else:
-            texts = []
-            for item in refused:
-                text, shifts[part.path] = _write_hunk(item, shifts.get(part.path, 0))
-                texts.append(text)
-        if part.path is None or part.head and not envelope:
+        translated = envelope and not patch.startswith("*** ")
+        if part.whole and not translated:
+            named.append(patch)
+            continue
+        texts = [row for item in part.items for row in item.body] if part.whole else [write(path, item) for item in refused]
+        if path is None or part.head and not envelope:
             header = part.head
         elif envelope:
-            directive = {"create": "Add", "delete": "Delete"}.get(operation if part.whole else None, "Update")
-            header = [f"*** {directive} File: {part.path}"]
+            directive = {"create": "Add", "delete": "Delete"}.get(_file_operation(patch) if part.whole else None, "Update")
+            header = [f"*** {directive} File: {path}"]
         else:
-            header = [f"--- {_header_name('a/' + part.path)}", f"+++ {_header_name('b/' + part.path)}"]
-        (named if header else unnamed).append("\n".join([*header, *texts]))
+            header = [f"--- {_header_name('a/' + path)}", f"+++ {_header_name('b/' + path)}"]
+        (unnamed if not header else labelled if label else named).append("\n".join([*header, *texts]))
+    for _, edit, item in beside:
+        header = [f"*** Update File: {edit.path}"] if envelope and edit.complete and item.header is not None else edit.head
+        text = edit.text if item.header is None else write(edit.path, item)
+        (named if edit.complete else labelled if header else unnamed).append("\n".join([*header, text]))
     cut_off = bool(parts) and parts[-1].items[-1].report.reason == "cut_off"
     if envelope and named:
         named = ["*** Begin Patch", *named, *([] if cut_off else ["*** End Patch"])]
-    patch = "".join(text if text.endswith("\n") else text + "\n" for text in unnamed + named)
+    patch = "".join(text if text.endswith("\n") else text + "\n" for text in [*unnamed, *labelled, *named])
     # An edit that was cut off must not look complete. An open fence tells so.
-    return "```diff\n" + patch if cut_off and not read_reply(patch, {}, True)[2].cut_off else patch
+    return "```diff\n" + patch if cut_off and _looks_complete(patch) else patch
+
+
+def _looks_complete(patch):
+    try:
+        return not read_reply(patch, {}, True)[2]
+    except PatchError:
+        return False  # Nobody can apply it as it is.
 
 
 def _header_name(path):
@@ -796,15 +919,26 @@ def _header_name(path):
 
 def _write_hunk(item, shift):
     """Return the text of a refused hunk, and how many lines the refused hunks up to here add."""
-    hunk, text = item.hunk, item.report.text
+    hunk, header = item.hunk, item.header
+    line = "@@" if header is None else _plain_header(header) or header.strip(BLANK)
+    match = _HUNK_HEADER_RE.match(line)
+
+    def numbered(old, new):
+        ranges = f"@@ -{item.declared + (old > 0)},{old} +{item.declared + shift + (new > 0)},{new} @@"
+        return ranges + line[match.end():]
+
     if not hunk:
-        return ("@@\n" + text if item.header is None else text), shift
+        text = item.report.text
+        if item.declared is None or item.declared == _declared_row(header) and not shift:
+            return ("@@\n" + text if header is None else text), shift
+        # The counts stay as they are, since the rows do not tell them.
+        old, new = (int(match[group] or 1) for group in (2, 4))
+        return "\n".join([numbered(old, new), *item.body]), shift + new - old
     old, new = (sum(op[0] != other for op in hunk.ops) for other in ("add", "del"))
-    line = "@@" if item.header is None else item.header.strip(BLANK)
     if hunk.label is None:
-        start = item.declared + shift
-        ranges = f"@@ -{item.declared + (old > 0)},{old} +{start + (new > 0)},{new} @@"
-        line = ranges + line[_HUNK_HEADER_RE.match(line).end():]
+        line = numbered(old, new)
+    elif header is not None:
+        line = header.strip(BLANK)
     rows = [line]
     for kind, text, no_newline in hunk.ops:
         rows.append({"add": "+", "del": "-", "context": " "}[kind] + text)

@@ -42,6 +42,8 @@ class EditBlock:
     search: list[str] | None
     replacement: str
     patch: str
+    row: int
+    """The line of the reply where the block starts, without the path above it."""
 
 
 def is_parsed_edit_block(patch):
@@ -131,10 +133,38 @@ def _names_file(line):
     text = re.sub(r"[`*]{1,3}\Z", "", line.strip(BLANK))
     if text.endswith(":") or text.startswith("<") or "://" in text:
         return False
+    return names_path(text)
+
+
+def names_path(text):
     extension = _EXTENSION.search(text) is not None
     if " " in text or "\t" in text:
         return "/" in text and extension
     return "/" in text or extension
+
+
+# A line that only names a file, such as `### \`g.js\``, `**File: g.js**` or `In g.js:`.
+_LABEL = re.compile(
+    r"(?:(?:#{1,6}|>|\*|[0-9]+[.)])[ \t]+)*(?:\*\*)?"
+    r"(?:(?:and )?(?:in|file|filename|path|edit|update|patch)\b:?(?:\*\*)?:?[ \t]+)?(?:\*\*)?"
+    r"(?:`([^`]+)`|([^ \t`*:]+))(?:\*\*)?(?:[ \t]*\([^()]*\))?[:,]?(?:\*\*)?", re.I | re.A)
+
+
+def label_name(line, files):
+    """The file that a label above an edit names, or None.
+
+    read_edit_blocks() accepts fewer forms, since there the label selects the file to
+    write. This one tells that an edit belongs to another file.
+    """
+    match = None if line.startswith(("-", "+", " ", "\\", "@")) else _LABEL.fullmatch(line.strip(BLANK))
+    if not match:
+        return None
+    name = (match[2] if match[1] is None else match[1]).removeprefix("./")
+    if files.get(name) is not None:
+        return name
+    if re.search("[\x00-\x1f]|://", name) or match[1] is None and not _ROUTE.fullmatch(name):
+        return None
+    return name if names_path(name) else None
 
 
 def _info_target(info):
@@ -171,7 +201,7 @@ def read_edit_blocks(text: str, single_file=False, *, patches=None, complete=Fal
             return -1
         label = f"`{path}`\n" if path is not None else ""
         edits.append(EditBlock(path, lines[start + 1:divider], "".join(source[divider + 1:pos]),
-                               label + "".join(source[start:pos + 1])))
+                               label + "".join(source[start:pos + 1]), start))
         return pos + 1
 
     i = blanks = 0
@@ -263,7 +293,7 @@ def read_edit_blocks(text: str, single_file=False, *, patches=None, complete=Fal
                         return []
             else:
                 edits.append(EditBlock(path, None, "".join(source[i + 1:end]),
-                                       f"`{path}`\n" + "".join(source[i:end + 1])))
+                                       f"`{path}`\n" + "".join(source[i:end + 1]), i))
         elif edits:
             return []  # Often the rest of a file that holds a fence itself.
         else:  # Only an example without an edit is harmless.
@@ -389,24 +419,42 @@ def replay_edit_blocks(original: str | None, edits: list[EditBlock]) -> str:
         raise PatchError("Expected edit blocks for a single file")
     if original and _elides_file(original, edits):
         raise PatchError("The whole-file block leaves out part of the file")
-    # Keep the split rows between blocks. Splitting a large file for each one is slow.
-    source = _LINES.findall(original or "")
-    lines = [s.rstrip("\r\n") for s in source]
+    file = BlockFile(original or "")
     missing = original is None
     for edit in edits:
         if not edit.search:
             # Empty SEARCH creates a file; it cannot clobber a populated target.
-            if edit.search is not None and source:
+            if edit.search is not None and file.lines:
                 raise PatchError(_NOT_UNIQUE, "already_exists")
-            source = _LINES.findall(edit.replacement)
-            lines = [s.rstrip("\r\n") for s in source]
+            file.split(edit.replacement)
             missing = False
             continue
         if missing:
             raise PatchError(_NOT_UNIQUE, "missing_file")
-        replacement = [s.rstrip("\r\n") for s in _LINES.findall(edit.replacement)]
-        start, replacement = _locate(lines, edit.search, replacement)
-        end = start + len(edit.search)
+        file.replace(*_locate(file.lines, edit.search, split_lines(edit.replacement)), len(edit.search))
+    return file.text
+
+
+def split_lines(text):
+    return [line.rstrip("\r\n") for line in _LINES.findall(text)]
+
+
+class BlockFile:
+    """A file that stays split across its blocks. Splitting a large file for each one is slow."""
+
+    def __init__(self, text):
+        self.split(text)
+
+    def split(self, text):
+        self.source = _LINES.findall(text)
+        self.lines = [s.rstrip("\r\n") for s in self.source]
+
+    @property
+    def text(self):
+        return "".join(self.source)
+
+    def replace(self, start, replacement, count):
+        source, end = self.source, start + count
         ending = _EOL.search(source[start]) or _EOL.search(source[0])
         ending = ending[0] if ending else "\n"
         body = [s + ending for s in replacement]
@@ -416,9 +464,6 @@ def replay_edit_blocks(original: str | None, edits: list[EditBlock]) -> str:
                 body.pop()
                 replacement = replacement[:-1]
         source[start:end] = body
-        lines[start:end] = replacement
+        self.lines[start:end] = replacement
         if any(a.endswith("\r") and b == "\n" for a, b in pairwise(source[max(0, start - 1):start + len(body) + 1])):
-            # Two rows now meet in one CRLF.
-            source = _LINES.findall("".join(source))
-            lines = [s.rstrip("\r\n") for s in source]
-    return "".join(source)
+            self.split(self.text)  # Two rows now meet in one CRLF.

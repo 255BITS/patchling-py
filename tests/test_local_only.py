@@ -54,6 +54,19 @@ def test_local_only_keeps_the_other_files():
     assert [(r.path, r.status, r.code) for r in result.results] == [("a.py", "clean", None), ("b.py", "failed", "ambiguous")]
 
 
+def test_local_only_does_not_edit_a_place_that_the_label_rules_out():
+    with pytest.raises(SmartApplyError, match="label after @@") as error:
+        smartapply("--- a/f\n+++ b/f\n@@ class A:\n-x = 1\n+x = 9\n", {"f": "one\nx = 1\nclass A:\ny = 2\n"}, local_only=True)
+    assert error.value.code == "no_match"
+
+
+@pytest.mark.parametrize("apply", [smartapply, asynchronous])
+def test_local_only_refuses_a_header_without_its_closing_marks(apply):
+    with pytest.raises(SmartApplyError) as error:
+        apply("--- a/a.py\n+++ b/a.py\n@@ -1,1 +1,1\n-gone\n+new\n", FILES, local_only=True)
+    assert (error.value.code, error.value.path) == ("no_match", "a.py")
+
+
 def test_transform_can_generate_with_a_model_and_apply_without_one():
     replies = [STALE, FITS]
 

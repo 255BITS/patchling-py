@@ -5,6 +5,9 @@ The fixture is shared with test/partial.test.js in 255BITS/patchling.
 
 import copy
 import json
+import random
+import re
+import time
 from dataclasses import asdict
 from pathlib import Path
 
@@ -42,12 +45,65 @@ def test_every_header_has_a_report_and_every_refused_hunk_is_in_the_refused_patc
         assert headers("\n".join(hunk.text for hunk in result.hunks)) == headers(case["diff"]), case["id"]
         refused = [hunk for hunk in result.hunks if hunk.status == "refused"]
         assert bool(result.refused_patch) == bool(refused), case["id"]
-        if any(hunk.reason == "outside_fence" for hunk in refused):
-            continue  # Without the fences it is an edit.
-        # The patch is for the returned files, so what did not fit before does not fit now.
+        # Every hunk still names its file. One without a name belongs to the only file.
         again = apply_partial(result.refused_patch, result.files, accept=accept)
-        assert sorted((str(h.path), h.status) for h in again.hunks) == sorted((str(h.path), h.status) for h in refused), case["id"]
-        assert again.files == result.files, case["id"]
+        only = next(iter(result.files)) if len(result.files) == 1 else None
+
+        def paths(hunks):
+            return sorted(str(hunk.path or (None if hunk.reason == "no_file_header" else only)) for hunk in hunks)
+
+        other = [hunk for hunk in refused if hunk.reason in ("outside_fence", "maybe_already_there")]
+        assert paths(again.hunks) == paths(refused), case["id"]
+        # The patch is for the returned files, so what did not fit before does not fit now.
+        # Only an edit that was refused because of its surroundings in the reply can.
+        assert all(hunk.path in paths(other) for hunk in again.hunks if hunk.status != "refused"), case["id"]
+        if not other:
+            assert again.files == result.files, case["id"]
+
+
+def ways(file):
+    return [
+        [f"--- a/{file}", f"+++ b/{file}"], [f"diff --git a/{file} b/{file}", "index 11..22 100644", f"--- a/{file}", f"+++ b/{file}"],
+        [f"--- a/{file}"], [f"+++ b/{file}"], [f"Index: {file}"], [f"*** Update File: {file}"], [f"**{file}**"], [f"### `{file}`"],
+        [f"In {file}:"],
+    ]
+
+
+def test_every_edit_has_a_report_and_changes_only_the_file_that_the_reply_names():
+    pick = random.Random(7).choice
+    rows = [f"let v{i} = {i};" for i in range(8)]
+    text = "\n".join(rows) + "\n"
+    count = {"applied": 0, "already_there": 0, "refused": 0}
+    for _ in range(1500):
+        files = pick([{"f.js": text}, {"f.js": text, "g.js": text}])
+        edits, reply = [], []
+        for _ in range(pick([1, 2, 3])):
+            file, fence = pick(["f.js", "g.js", "other.js"]), pick(["```diff", "```diff", "```patch", "```", None])
+            is_block, body = pick([True, False, False, False]), []
+            for _ in range(pick([1, 2])):
+                i, added = pick(range(8)), f"let new{len(edits)} = 0;"
+                edits.append((file, added))
+                if is_block:
+                    body += ["<<<<<<< SEARCH", rows[i], "=======", added, ">>>>>>> REPLACE"]
+                    continue
+                head = pick(["@@", f"@@ -{i + 1},1 +{i + 1},1 @@", f"@@ -{i + 1} +{i + 1}", None])
+                body += [*([head] if head else []), "-" + rows[i], "+" + added]
+            name, opening = pick(ways(file)), [fence] if fence else []
+            above = pick([["Here is the change.", ""], ["- a note"], [""]])
+            reply += [*above, *pick([[*name, *opening], [*opening, *name]]), *body, *(["```"] if fence else [])]
+        diff = pick(["\n", "\r\n"]).join(reply) + "\n"
+        result = apply_partial(diff, files)
+        again = apply_partial(result.refused_patch, result.files)
+        for file, added in edits:
+            report, = (hunk for hunk in result.hunks if added in hunk.text)
+            for after in (result.files, again.files):
+                assert not any(added in content for name, content in after.items() if name != file), diff
+            assert report.path == file or report.path is None and report.status == "refused", diff
+            assert (added in result.refused_patch) == (report.status == "refused"), diff
+            count[report.status] += 1
+        # Nothing of the reply's framing gets into a file.
+        assert all(re.fullmatch(r"(?:let (?:v|new)\d+ = \d;\n)+", content) for content in result.files.values()), diff
+    assert count["applied"] > 200 and count["refused"] > 200
 
 
 def test_refused_patch_can_be_applied_once_the_file_allows_it():
@@ -93,3 +149,15 @@ def test_many_hunks_for_a_file_with_many_copies_stay_fast():
     diff = F + "".join(f"@@ -{40 * k + 2},1 +{40 * k + 2},1 @@\n-{rows[40 * k + 1]}\n+  changed{k}();\n" for k in range(250))
     hunks = apply_partial(diff, {"f": "\n".join(rows) + "\n"}).hunks
     assert all((hunk.status, hunk.offset, hunk.line) == ("applied", 0, 40 * k + 2) for k, hunk in enumerate(hunks))
+
+
+def test_many_search_blocks_for_a_large_file_stay_fast():
+    rows = [f"  const value{i} = compute({i});" for i in range(10000)]
+    found = [f"  gone{k}();" if k % 2 else rows[40 * k] for k in range(200)]
+    diff = "\n".join(f"f\n<<<<<<< SEARCH\n{row}\n=======\n{row}\n  added({k});\n>>>>>>> REPLACE\n" for k, row in enumerate(found))
+    started = time.perf_counter()
+    result = apply_partial(diff, {"f": "\n".join(rows) + "\n"})
+    assert time.perf_counter() - started < 20
+    assert all(hunk.status == "refused" if k % 2 else (hunk.status, hunk.line) == ("applied", 40 * k + k // 2 + 1)
+               for k, hunk in enumerate(result.hunks))
+    assert len(result.files["f"].split("\n")) == len(rows) + 101
