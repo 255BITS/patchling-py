@@ -8,7 +8,6 @@ from dataclasses import dataclass
 
 from patchling import DEFAULT_MODEL, IncompleteCompletionError, SmartApplyError, apply_anchored, core, plan_anchored
 from patchling.applydiff import (
-    apply_changes_only,
     apply_patch_to_content,
     llm_output_respects_diff,
     output_collapsed,
@@ -30,12 +29,17 @@ class Patch:
     delete: bool
     body: str
     last: bool = False  # Nothing marks its end, so that rows can be missing.
+    index: str = ""  # The Git line with both hashes, if the counts fit too.
 
     def diff(self, fenced=True):
-        """The edit of one file. A closed fence tells the library that it is complete."""
+        """The edit of one file. A closed fence tells the library that it is complete.
+
+        An `index` line tells it that Git wrote the hunks, so that `++ text` adds `+ text`.
+        """
         old = "/dev/null" if self.create else "a/file"
         new = "/dev/null" if self.delete else "b/file"
-        text = f"--- {old}\n+++ {new}\n{self.body}"
+        git = f"diff --git a/file b/file\n{self.index}\n" if self.index else ""
+        text = f"{git}--- {old}\n+++ {new}\n{self.body}"
         return f"```diff\n{text}```\n" if fenced else text
 
 
@@ -67,10 +71,12 @@ def parse(diff, scope):
             i += 1
             continue
         git_header = None
+        index = ""
         if lines[i].startswith(("diff --git ", "a/")):
             git_header = lines[i].removeprefix("diff --git ")
             i += 1
             while i < len(lines) and _METADATA.fullmatch(lines[i]):
+                index = lines[i] if lines[i].startswith("index ") else index
                 i += 1
         if (
             i + 1 >= len(lines)
@@ -108,6 +114,8 @@ def parse(diff, scope):
                 break
             header = _HUNK.fullmatch(line)
             if header:
+                if old_remaining or new_remaining or not header[1]:
+                    index = ""
                 old_remaining = int(header[2] or 1) if header[1] else 0
                 new_remaining = int(header[3] or 1) if header[1] else 0
             elif line[0] in " +-":
@@ -121,7 +129,9 @@ def parse(diff, scope):
         body = "\n".join(lines[start:i]) + "\n"
         if not any(line.startswith(("+", "-")) for line in lines[start:i]):
             raise ValueError(f"No text change in patch for {path!r}")
-        result[path] = Patch(path, create, delete, body)
+        if old_remaining or new_remaining or create or delete:
+            index = ""
+        result[path] = Patch(path, create, delete, body, index=index)
     if not result:
         raise ValueError("No file patches in diff")
     result[path].last = not fenced
@@ -196,6 +206,17 @@ def cut_off(patch, text, mismatch):
     return unfenced if malformed(unfenced) and not malformed(mismatch) else None
 
 
+def adapted(patch, text):
+    """Return the new text if only some context or names differ, or None."""
+    try:
+        match = core._try_local_apply(patch.path, text, patch.body)
+    except SmartApplyError as exc:
+        # The added lines may already be there, for example. A model cannot tell either.
+        reason = "ambiguous_match" if exc.code == "ambiguous" else None
+        raise LocalMismatch(patch.path, exc.code, reason) from None
+    return match and match[1]
+
+
 def apply_one(patch, original, local_only=False):
     """Return the new text, or None for a deletion, and how the patch matched."""
     if patch.create != (original is None):
@@ -218,7 +239,7 @@ def apply_one(patch, original, local_only=False):
             updated, method = planned, found
         if updated is None:
             method = "adapted"
-            updated = apply_changes_only(text, patch.body)
+            updated = adapted(patch, text)
         if updated is None:
             if local_only:
                 raise mismatch

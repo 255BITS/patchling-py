@@ -78,7 +78,7 @@ Pass `"local_only": true` to `apply_patch` to stop before any model request. The
 {"changed": [], "error": {"code": "no_match", "path": "note.txt", "reason": "deletion_mismatch", "source_line": 2}}
 ```
 
-`code` is `no_match`, `ambiguous` or `invalid_patch`. `reason` and `source_line` can be `null`. A diff that stops inside its last hunk has the reason `malformed_hunk`. An edit that is already in place is not an error and leaves `changed` empty. Unselected paths, malformed diffs and conflicting creations or deletions still fail the tool call.
+`code` is `no_match`, `ambiguous` or `invalid_patch`. `reason` and `source_line` can be `null`. A diff that stops inside its last hunk has the reason `malformed_hunk`. So has one that adds only lines starting with `+ `, because that looks like a doubled marker. Keep Git's `index` line to prove that it is not. An edit that is already in place is not an error and leaves `changed` empty. Unselected paths, malformed diffs and conflicting creations or deletions still fail the tool call.
 
 The server accepts unified text diffs with paired file headers, including creations and deletions. It refuses path escapes, symlinks, hard-linked files, Git metadata directories, renames, and mode-only changes. Each call accepts up to 128 paths and 16 MiB of selected UTF-8 text. Before writing, the server checks for intervening edits and stages replacements. Replacements are atomic per file. Use a workspace controlled by the operator.
 
@@ -93,7 +93,7 @@ The server accepts unified text diffs with paired file headers, including creati
 | `satisfied` | The whole patch is already applied |
 | `model` | A model rewrote the file |
 
-**An insertion without context is added again each time.** With context on one side or both, the server reports the second attempt as `satisfied`, or refuses it as `ambiguous`.
+**An insertion without context is added again each time.** With context, the server reports the second attempt as `satisfied`, or refuses it as `ambiguous` without a model request. If its old lines occur a second time in the file, it can still edit that place.
 
 Review the changed files after each call. A `files` call returns the updated text without writing, so it can serve as a preview.
 

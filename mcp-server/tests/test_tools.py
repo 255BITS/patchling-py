@@ -136,7 +136,7 @@ def test_deterministic_fuzzy_and_model_gate(work, monkeypatch):
         "note.txt": "real context\nnew\n"
     }
     monkeypatch.setattr(patches, "apply_patch_to_content", lambda *a: None)
-    monkeypatch.setattr(patches, "apply_changes_only", lambda *a: None)
+    monkeypatch.setattr(patches, "adapted", lambda *a: None)
     with pytest.raises(ToolError, match="PATCHLING_LLM_API_KEY"):
         call("apply_patch", diff=diff, files={"note.txt": "real context\nold\n"})
     monkeypatch.setenv("PATCHLING_LLM_API_KEY", "fixture")
@@ -298,7 +298,7 @@ def test_model_cannot_empty_file_containing_literal_marker(work, monkeypatch):
     root, call = work
     monkeypatch.setenv("PATCHLING_LLM_API_KEY", "fixture")
     monkeypatch.setattr(patches, "apply_patch_to_content", lambda *args: None)
-    monkeypatch.setattr(patches, "apply_changes_only", lambda *args: None)
+    monkeypatch.setattr(patches, "adapted", lambda *args: None)
     monkeypatch.setattr(
         patches.core, "call_llm_for_apply_with_think_tool_available", lambda *a, **kw: ""
     )
@@ -343,7 +343,7 @@ def test_model_preserves_leading_spaces_and_final_newline(work, monkeypatch):
     _, call = work
     monkeypatch.setenv("PATCHLING_LLM_API_KEY", "fixture")
     monkeypatch.setattr(patches, "apply_patch_to_content", lambda *a: None)
-    monkeypatch.setattr(patches, "apply_changes_only", lambda *a: None)
+    monkeypatch.setattr(patches, "adapted", lambda *a: None)
     monkeypatch.setattr(patches.core, "call_llm_for_apply", lambda *a, **kw: "    new\n")
     diff = DIFF.replace("-old", "-    old").replace("+new", "+    new")
     # Route the response through the real reasoning and whitespace cleanup.
@@ -448,12 +448,20 @@ def test_an_insertion_never_joins_a_line(work, hunk, text, method, expected):
     ("@@ -3 +3 @@\n-old\n+new\n", "old\nq\nz\nold\n"),
     ("@@ -1 +1,2 @@\n old\n+new\n", "old\nnew\nz\n"),
     ("@@ -3 +3,2 @@\n+new\n z\n", "old\nnew\nz\n"),
+    # Blank rows let the same hunk fit once more above the rows that it has added.
+    ("@@ -1,6 +1,9 @@\n # log\n \n+## 2\n+- b\n+\n ## 1\n - a\n \n end\n", "# log\n\n## 2\n- b\n\n## 1\n- a2\n\nend\n"),
 ])
-def test_refuses_copies_and_repeated_insertions(work, hunk, text):
+def test_refuses_copies_and_repeated_insertions(work, monkeypatch, hunk, text):
     _, call = work
+    requests = []
+    monkeypatch.setenv("PATCHLING_LLM_API_KEY", "fixture")
+    monkeypatch.setattr(patches.core, "call_llm_for_apply_with_think_tool_available", requests.append)
     diff = DIFF[:DIFF.index("@@")] + hunk
-    assert call("apply_patch", diff=diff, files={"note.txt": text}, local_only=True) == {
-        "changed": [], "error": {"code": "ambiguous", "path": "note.txt", "reason": "ambiguous_match", "source_line": None}}
+    error = {"code": "ambiguous", "path": "note.txt", "reason": "ambiguous_match", "source_line": None}
+    assert call("apply_patch", diff=diff, files={"note.txt": text}, local_only=True) == {"changed": [], "error": error}
+    if "old\nq" not in text:  # A model can find the right copy, but cannot tell whether an insertion is wanted twice.
+        assert call("apply_patch", diff=diff, files={"note.txt": text}) == {"changed": [], "error": error}
+    assert not requests
 
 
 @pytest.mark.parametrize("hunk, files", [
@@ -465,6 +473,21 @@ def test_creation_and_deletion_must_match_completely(work, hunk, files):
     _, call = work
     with pytest.raises(ToolError, match="Creation or deletion hunk does not match"):
         call("apply_patch", diff=hunk, files=files)
+
+
+GIT_INDEX = "diff --git a/note.txt b/note.txt\nindex 7898192..1f9e3b5 100644\n"
+
+
+@pytest.mark.parametrize("diff, fits", [
+    (GIT_INDEX + DIFF.replace("+new", "++ new"), True),
+    # Without that proof of Git, the second marker can be a mistake. So can it with wrong counts.
+    (DIFF.replace("+new", "++ new"), False),
+    (GIT_INDEX + DIFF.replace("+new", "++ new").replace("+1 @@", "+1,2 @@"), False),
+])
+def test_reads_a_doubled_marker_as_git_wrote_it(work, diff, fits):
+    _, call = work
+    result = call("apply_patch", diff=diff, files={"note.txt": "old\n"}, local_only=True)
+    assert result.get("files") == ({"note.txt": "+ new\n"} if fits else None)
 
 
 CUT_OFF = "--- a/note.txt\n+++ b/note.txt\n@@ -1,4 +1,5 @@\n a\n-b\n+B\n"
