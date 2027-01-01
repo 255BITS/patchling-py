@@ -80,7 +80,7 @@ same error code in all three. The [executor contract](https://github.com/255BITS
 | **Strict.** Offline, differs by language | `applyDiff(files, diff)` returns `{ changed, files }` | `apply_diff(directory, diff)` **writes to disk**, returns `bool` | `apply_diff(diff, &files)` returns `Result` |
 | **Smart.** Looser local repairs | `smartapply(diff, files)` calls a **paid model** if no local match | `smartapply(diff, files)` calls a **paid model** if no local match | `smartapply(diff, &files)` never calls a model |
 
-Errors carry the shared `code` in versions after Python 0.9.9 and JavaScript 0.3.6.
+Errors carry the shared `code` since Python 0.9.10 and JavaScript 0.3.7.
 
 ## apply_anchored
 

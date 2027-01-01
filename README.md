@@ -6,7 +6,7 @@ Generate a unified diff from a goal, review it, and apply it to a dictionary of 
 
 ## Try a patch without a key
 
-On Python 3.10 or newer, run `python -m pip install --upgrade patchling`. This guide covers 0.9.9. Check your installation with `patchling --version`.
+On Python 3.10 or newer, run `python -m pip install --upgrade patchling`. This guide covers 0.9.10. Check your installation with `patchling --version`.
 
 This exact edit runs locally. The original dictionary stays available for comparison.
 
@@ -77,7 +77,7 @@ same error code in all three. The [executor contract](https://github.com/255BITS
 | **Strict.** Offline, differs by language | `applyDiff(files, diff)` returns `{ changed, files }` | `apply_diff(directory, diff)` **writes to disk**, returns `bool` | `apply_diff(diff, &files)` returns `Result` |
 | **Smart.** Looser local repairs | `smartapply(diff, files)` calls a **paid model** if no local match | `smartapply(diff, files)` calls a **paid model** if no local match | `smartapply(diff, &files)` never calls a model |
 
-Errors carry the shared `code` in versions after Python 0.9.9 and JavaScript 0.3.6.
+Errors carry the shared `code` since Python 0.9.10 and JavaScript 0.3.7.
 
 ## Review changes from the terminal
 
