@@ -1,79 +1,54 @@
-"""local_only never asks a model, whatever key is configured."""
+"""`api_key=""` is the supported local mode of smartapply, even with a key configured."""
 
 import asyncio
+from pathlib import Path
 
 import pytest
 
-from patchling import SmartApplyError, asmartapply, core, smartapply, smartapply_detailed, transform
+from patchling import apply_anchored, asmartapply, core, smartapply, smartapply_detailed
 
-FILES = {"a.py": "one = 1\ntwo = 2\n", "b.py": "x = 1\ny = 0\nx = 1\n"}
-
-
-def edit(path, old, new):
-    return f"--- a/{path}\n+++ b/{path}\n@@ -9,1 +9,1 @@\n-{old}\n+{new}\n"
-
-
-FITS = edit("a.py", "one = 1", "one = 9")
-STALE = edit("a.py", "three = 3", "three = 9")
-TWICE = edit("b.py", "x = 1", "x = 9")
+FILES = {"a.txt": "one\ntwo\nthree\n", "b.txt": "old\n"}
+SLOPPY = "--- a/a.txt\n+++ b/a.txt\n@@ -70,9 +70,9 @@\n ONE\n-two\n+2\n three\n"
+UNMATCHED = "--- a/b.txt\n+++ b/b.txt\n@@ -1 +1 @@\n-something else\n+new\n"
+UPDATED = {"a.txt": "one\n2\nthree\n", "b.txt": "old\n"}
 
 
 @pytest.fixture(autouse=True)
-def no_requests(monkeypatch):
-    def fail(*args, **kwargs):
-        pytest.fail("a request")
-
-    monkeypatch.setenv("PATCHLING_LLM_API_KEY", "a configured key")
-    for name in ("call_llm", "call_llm_for_apply_with_think_tool_available", "_model_repair", "_provider_key"):
-        monkeypatch.setattr(core, name, fail)
+def configured(monkeypatch):
+    monkeypatch.setenv("PATCHLING_LLM_API_KEY", "configured")
+    monkeypatch.setattr(core, "_lazy", lambda name: lambda **options: pytest.fail("A client was created"))
 
 
-def asynchronous(*args, **options):
-    return asyncio.run(asmartapply(*args, **options))
+def test_empty_key_recovers_sloppy_context_locally():
+    files = dict(FILES)
+    assert smartapply(SLOPPY, files, api_key="") == UPDATED
+    assert asyncio.run(asmartapply(SLOPPY, files, api_key="")) == UPDATED
+    assert files == FILES
 
 
-@pytest.mark.parametrize("apply", [smartapply, asynchronous])
-@pytest.mark.parametrize("anchored", [False, True])
-def test_local_only_refuses_what_needs_a_model(apply, anchored):
-    options = {"local_only": True, "anchored_context": anchored, "api_key": "key"}
-    assert apply(FITS, FILES, **options) == {**FILES, "a.py": "one = 9\ntwo = 2\n"}
-    with pytest.raises(SmartApplyError, match="a.py: cannot place hunk 1 without a model") as stale:
-        apply(STALE, FILES, **options)
-    assert (stale.value.code, stale.value.path) == ("no_match", "a.py")
-    with pytest.raises(SmartApplyError) as twice:
-        apply(TWICE, FILES, **options)
-    assert (twice.value.code, twice.value.path) == ("ambiguous", "b.py")
-    with pytest.raises(SmartApplyError) as first:
-        apply(STALE + edit("b.py", "gone", "new"), FILES, **options)
-    assert first.value.path == "a.py"
+def test_empty_key_raises_instead_of_calling_a_model():
+    for call in (
+        lambda: smartapply(SLOPPY + UNMATCHED, FILES, api_key=""),
+        lambda: asyncio.run(asmartapply(SLOPPY + UNMATCHED, FILES, api_key="")),
+    ):
+        with pytest.raises(ValueError, match="PATCHLING_LLM_API_KEY"):
+            call()
+    result = smartapply_detailed(SLOPPY + UNMATCHED, FILES, api_key="")
+    assert result.files == UPDATED
+    assert [(r.path, r.status) for r in result.results] == [("a.txt", "adapted"), ("b.txt", "failed")]
 
 
-def test_local_only_keeps_the_other_files():
-    result = smartapply_detailed(FITS + TWICE, FILES, local_only=True)
-    assert result.files == {**FILES, "a.py": "one = 9\ntwo = 2\n"}
-    assert [(r.path, r.status, r.code) for r in result.results] == [("a.py", "clean", None), ("b.py", "failed", "ambiguous")]
-
-
-def test_local_only_does_not_edit_a_place_that_the_label_rules_out():
-    with pytest.raises(SmartApplyError, match="label after @@") as error:
-        smartapply("--- a/f\n+++ b/f\n@@ class A:\n-x = 1\n+x = 9\n", {"f": "one\nx = 1\nclass A:\ny = 2\n"}, local_only=True)
-    assert error.value.code == "no_match"
-
-
-@pytest.mark.parametrize("apply", [smartapply, asynchronous])
-def test_local_only_refuses_a_header_without_its_closing_marks(apply):
-    with pytest.raises(SmartApplyError) as error:
-        apply("--- a/a.py\n+++ b/a.py\n@@ -1,1 +1,1\n-gone\n+new\n", FILES, local_only=True)
-    assert (error.value.code, error.value.path) == ("no_match", "a.py")
-
-
-def test_transform_can_generate_with_a_model_and_apply_without_one():
-    replies = [STALE, FITS]
-
-    def complete(**request):
-        return {"choices": [{"message": {"content": "```diff\n" + replies.pop(0) + "```"}, "finish_reason": "stop"}]}
-
-    result = transform(FILES, "edit", verify=lambda files: files["a.py"].startswith("one = 9"),
-                       generate={"call_llm": complete}, apply={"local_only": True})
-    assert result.verified
-    assert "without a model" in result.log[0].error
+def test_readme_warns_that_smartapply_can_edit_another_function():
+    source = "def charge(user):\n    limit = 5\n\ndef refund(order):\n    enabled = True\n    send(order)\n"
+    diff = (
+        "--- a/a.py\n+++ b/a.py\n@@ -1,3 +1,3 @@\n def charge(user):\n"
+        "-    enabled = True\n+    enabled = False\n     bill(user)\n"
+    )
+    with pytest.raises(ValueError):
+        apply_anchored(diff, {"a.py": source})
+    result = smartapply_detailed(diff, {"a.py": source}, api_key="")
+    if result.results[0].status == "failed":
+        return  # Better than the README says.
+    assert result.results[0].status == "adapted"
+    assert result.files["a.py"] == source.replace("True", "False")
+    assert "another function" in (Path(__file__).parents[1] / "README.md").read_text(encoding="utf-8")

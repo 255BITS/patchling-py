@@ -183,6 +183,7 @@ replaying additions on top of a partial preview.
 
 `apply_partial(diff_text, files, *, accept=None) -> PartialResult` applies every
 hunk that fits and reports on each one. It works offline and never changes `files`.
+Available in versions after 0.9.10.
 
 ```python
 from patchling import apply_partial
@@ -231,7 +232,7 @@ lines that only their line number can place.
 checks in `smartapply_detailed` and `asmartapply`. These APIs can still
 adapt identifiers and request repairs.
 
-`local_only=True` never asks a model, in any of the three functions. An edit that
+In versions after 0.9.10, `local_only=True` never asks a model, in any of the three functions. An edit that
 no local step can place raises `SmartApplyError` with the code `no_match` or
 `ambiguous`. In `smartapply_detailed` only its file fails.
 

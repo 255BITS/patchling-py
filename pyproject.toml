@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "patchling"
 dynamic = ["version"]
-description = "Natural-language code transformation as a library: generate unified diffs with LLMs and apply them resiliently with smartapply. Formerly gptdiff."
+description = "Applies the edits a language model wrote to your files, offline, including edits with wrong line numbers and sloppy context. For agents and editors."
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"

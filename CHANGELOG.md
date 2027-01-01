@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The README and the package description now lead with offline patch application and a comparison with alternatives. `smartapply` with an empty `api_key` is documented as a supported local mode.
 - **Changed default:** `patchling --apply` and `patchling-apply` merge with local matching and no longer call a model. If one edit does not fit, nothing is written and the message names the file and hunk. Add `--repair` to let a model repair such edits. `--local-first` does the same. Add `--model-first` for the previous default.
 - This merge refuses a hunk whose old lines occur more than once if its line number is none of those places. `--repair` and `--smart-match` still take the nearest place and now say so.
 - **Added `apply_partial(diff, files)`, which applies each hunk that fits and reports on every one.** It works offline. A report has the status, the method, the line, the distance from the declared line, other possible places, rewritten names and a stable reason. Every edit in the reply has a report, also outside the code fences. One that names another file is never applied to the only file of the map. The refused hunks come back as a patch, ready for a model or a person. `accept` selects the methods, for example `["whitespace"]`. JavaScript has the same function as `applyPartial`. [When to use it](docs/api.md#apply_partial)
