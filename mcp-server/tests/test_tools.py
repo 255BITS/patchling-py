@@ -347,7 +347,6 @@ def test_model_preserves_leading_spaces_and_final_newline(work, monkeypatch):
     monkeypatch.setattr(patches.core, "call_llm_for_apply", lambda *a, **kw: "    new\n")
     diff = DIFF.replace("-old", "-    old").replace("+new", "+    new")
     # Route the response through the real reasoning and whitespace cleanup.
-    monkeypatch.setattr(patches, "standard", lambda *a: (False, None))
     result = call("apply_patch", diff=diff, files={"note.txt": "    old\n"})
     assert result["files"] == {"note.txt": "    new\n"}
 
@@ -428,3 +427,60 @@ def test_result_names_the_match_method(work, hunk, text, method, expected):
 def test_local_only_keeps_every_local_matcher(work, text, diff, expected):
     _, call = work
     assert call("apply_patch", diff=diff, files={"note.txt": text}, local_only=True)["files"] == {"note.txt": expected}
+
+
+@pytest.mark.parametrize("hunk, text, method, expected", [
+    # Git joins these rows if the file lacks a final line break.
+    ("@@ -1,0 +2 @@\n+[prod]\n", "port = 2", "line_number", "port = 2\n[prod]\n"),
+    ("@@ -1,0 +2 @@\n+[prod]\n\\ No newline at end of file\n", "port = 2", "line_number", "port = 2\n[prod]"),
+    ("@@ -1 +1,2 @@\n port = 2\n+[prod]\n", "port = 2", "exact", "port = 2\n[prod]\n"),
+    ("@@ -1,0 +2 @@\n+b\n@@ -2 +3 @@\n-c\n+C\n", "a\nc\n", "line_number", "a\nb\nC\n"),
+    ("@@ -0,0 +1 @@\n+a\n", "", "exact", "a\n"),
+])
+def test_an_insertion_never_joins_a_line(work, hunk, text, method, expected):
+    _, call = work
+    diff = DIFF[:DIFF.index("@@")] + hunk
+    assert call("apply_patch", diff=diff, files={"note.txt": text}, local_only=True) == {
+        "changed": ["note.txt"], "methods": {"note.txt": method}, "files": {"note.txt": expected}}
+
+
+@pytest.mark.parametrize("hunk, text", [
+    ("@@ -3 +3 @@\n-old\n+new\n", "old\nq\nz\nold\n"),
+    ("@@ -1 +1,2 @@\n old\n+new\n", "old\nnew\nz\n"),
+    ("@@ -3 +3,2 @@\n+new\n z\n", "old\nnew\nz\n"),
+])
+def test_refuses_copies_and_repeated_insertions(work, hunk, text):
+    _, call = work
+    diff = DIFF[:DIFF.index("@@")] + hunk
+    assert call("apply_patch", diff=diff, files={"note.txt": text}, local_only=True) == {
+        "changed": [], "error": {"code": "ambiguous", "path": "note.txt", "reason": "ambiguous_match", "source_line": None}}
+
+
+@pytest.mark.parametrize("hunk, files", [
+    ("--- /dev/null\n+++ b/f\n@@ -0,0 +1 @@\n+a\n-b\n", {"f": None}),
+    ("--- a/f\n+++ /dev/null\n@@ -1 +0,0 @@\n-a\n", {"f": "a\nb\n"}),
+    ("--- a/f\n+++ /dev/null\n@@ -1 +0,0 @@\n-a\n\\ No newline at end of file\n", {"f": "a\n"}),
+])
+def test_creation_and_deletion_must_match_completely(work, hunk, files):
+    _, call = work
+    with pytest.raises(ToolError, match="Creation or deletion hunk does not match"):
+        call("apply_patch", diff=hunk, files=files)
+
+
+CUT_OFF = "--- a/note.txt\n+++ b/note.txt\n@@ -1,4 +1,5 @@\n a\n-b\n+B\n"
+
+
+@pytest.mark.parametrize("diff, outcome", [
+    (CUT_OFF, {"code": "invalid_patch", "path": "note.txt", "reason": "malformed_hunk", "source_line": None}),
+    # An end that is there makes the same counts a mere mistake.
+    (f"```diff\n{CUT_OFF}```\n", {"note.txt": "exact"}),
+    (CUT_OFF + "\n--- a/z\n+++ b/z\n@@ -1 +1 @@\n-z\n+Z\n", {"note.txt": "exact", "z": "exact"}),
+])
+def test_refuses_a_diff_that_stops_in_a_hunk(work, diff, outcome):
+    _, call = work
+    result = call("apply_patch", diff=diff, files={"note.txt": "a\nb\nc\nd\n", "z": "z\n"}, local_only=True)
+    if "code" in outcome:
+        assert result == {"changed": [], "error": outcome}
+    else:
+        assert result["methods"] == outcome
+        assert result["files"]["note.txt"] == "a\nB\nc\nd\n"
