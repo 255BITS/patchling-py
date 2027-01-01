@@ -4,9 +4,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from patchling import smartapply, smartapply_detailed
+from patchling import apply_partial, smartapply, smartapply_detailed
 from patchling.applydiff import apply_diff, apply_patch_to_content, parse_diff_per_file
 from patchling.core import SmartApplyError, smart_apply_patch
+from patchling.editblocks import header_pair
 
 
 CASES = json.loads((Path(__file__).parent / "fixtures/parity/edit-blocks.json").read_text())["cases"]
@@ -45,6 +46,30 @@ def test_edit_blocks(case, tmp_path):
     actual = {p.relative_to(tmp_path).as_posix(): p.read_bytes().decode()
               for p in tmp_path.rglob("*") if p.is_file()}
     assert actual == case.get("expected", original)
+
+
+def test_header_pair_at_end_of_input():
+    lines = ["--- a/f\r", "+++ b/f\r"]
+    assert [side[1] for side in header_pair(lines, 0)] == ["a/f", "b/f"]
+    assert header_pair(lines[:1], 0) is None
+    assert header_pair([], 0) is None
+    assert header_pair(lines, -1) is None
+    assert header_pair(lines, len(lines)) is None
+    assert header_pair(lines, len(lines) + 1) is None
+
+
+@pytest.mark.parametrize("command", ["", "python f.py\n"])
+def test_diff_followed_by_an_unlabelled_command_fence(command):
+    reply = (
+        "```diff\n--- a/f.py\n+++ b/f.py\n@@ -1 +1 @@\n-old\n+new\n```\n"
+        f"\nRun:\n```bash\n{command}```\n"
+    )
+    files = {"f.py": "old\n"}
+    assert smartapply(reply, files, local_only=True) == {"f.py": "new\n"}
+    result = apply_partial(reply, files)
+    assert result.files == {"f.py": "new\n"}
+    assert [hunk.status for hunk in result.hunks] == ["applied"]
+    assert files == {"f.py": "old\n"}
 
 
 def test_diff_fence_after_one_word_is_not_a_whole_file_replacement(tmp_path):

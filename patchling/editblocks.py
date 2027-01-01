@@ -63,9 +63,8 @@ def framing(text):
 
 def header_pair(lines, i):
     """Match the two header lines of a file. A CR left by mixed framing is not part of them."""
-    # Fast path: an old header starts with "--" (or the bare "a/" form handled
-    # below); every other line is rejected without slicing or regex work.
-    if not lines[i].removesuffix("\r").startswith(("--", "a/")):
+    # A scan that finds no header can pass len(lines). A pair needs two lines.
+    if i < 0 or i + 1 >= len(lines) or not lines[i].startswith(("--", "a/")):
         return None
     old, new, hunk = ([line.removesuffix("\r") for line in lines[i:i + 3]] + [""] * 3)[:3]
     if old.startswith("a/") and new.startswith("+++ b/") and hunk.startswith("@@"):
