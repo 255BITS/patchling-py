@@ -2992,9 +2992,8 @@ def _apply_unified(original_content, patch, *, exact_positions, edge_context=Fal
         # A new file has one insertion point, whatever its old start line says.
         parsed = [h if any(kind != "add" for kind, _, _ in h.ops) else h._replace(hint=0) for h in parsed]
     literal_cr = _reads_cr(patch, original_content)
-    if exact_positions:
-        rows = _Rows(_content_lines(original_content, literal_cr))
-        parsed = [h._replace(ops=(without_blank_end(rows, h.ops) or (0, h.ops))[1]) for h in parsed]
+    rows = _Rows(_content_lines(original_content, literal_cr))
+    parsed = [h._replace(ops=(without_blank_end(rows, h.ops) or (0, h.ops))[1]) for h in parsed]
     highest = 0
 
     def locate(index, hunk, cursor, unterminated):
