@@ -76,7 +76,7 @@ same error code in all three. The [executor contract](https://github.com/255BITS
 | **Preview.** Same rules, per-hunk reasons | `planAnchored(diff, files)` | `plan_anchored(diff, files)` | `plan_anchored(diff, &files)` |
 | **Partial.** Offline, applies each hunk that fits | `applyPartial(diff, files)` | `apply_partial(diff, files)` | Not available |
 | **Strict.** Offline, differs by language | `applyDiff(files, diff)` returns `{ changed, files }` | `apply_diff(directory, diff)` **writes to disk**, returns `bool` | `apply_diff(diff, &files)` returns `Result` |
-| **Smart.** Looser local repairs | `smartapply(diff, files)` calls a **paid model** if no local match | `smartapply(diff, files)` calls a **paid model** if no local match | `smartapply(diff, &files)` never calls a model |
+| **Smart.** Looser local repairs | `smartapply(diff, files)` calls a **paid model** if no local match, unless `localOnly` is set | `smartapply(diff, files)` calls a **paid model** if no local match, unless `local_only` is set | `smartapply(diff, &files)` never calls a model |
 
 Errors carry the shared `code` since Python 0.9.10 and JavaScript 0.3.7.
 

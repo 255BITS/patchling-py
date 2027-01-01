@@ -79,7 +79,7 @@ same error code in all three. The [executor contract](https://github.com/255BITS
 | **Preview.** Same rules, per-hunk reasons | `planAnchored(diff, files)` | `plan_anchored(diff, files)` | `plan_anchored(diff, &files)` |
 | **Partial.** Offline, applies each hunk that fits | `applyPartial(diff, files)` | `apply_partial(diff, files)` | Not available |
 | **Strict.** Offline, differs by language | `applyDiff(files, diff)` returns `{ changed, files }` | `apply_diff(directory, diff)` **writes to disk**, returns `bool` | `apply_diff(diff, &files)` returns `Result` |
-| **Smart.** Looser local repairs | `smartapply(diff, files)` calls a **paid model** if no local match | `smartapply(diff, files)` calls a **paid model** if no local match | `smartapply(diff, &files)` never calls a model |
+| **Smart.** Looser local repairs | `smartapply(diff, files)` calls a **paid model** if no local match, unless `localOnly` is set | `smartapply(diff, files)` calls a **paid model** if no local match, unless `local_only` is set | `smartapply(diff, &files)` never calls a model |
 
 Errors carry the shared `code` since Python 0.9.10 and JavaScript 0.3.7.
 
@@ -225,11 +225,15 @@ lines that only their line number can place.
 
 ## smartapply
 
-`smartapply(diff_text, files, model=None, api_key=None, base_url=None, max_tokens=None, *, reasoning_effort=None, timeout=None, concurrency=8, anchored_context=False) -> dict[str, str]`
+`smartapply(diff_text, files, model=None, api_key=None, base_url=None, max_tokens=None, *, reasoning_effort=None, timeout=None, concurrency=8, anchored_context=False, local_only=False) -> dict[str, str]`
 
 `anchored_context=True` also enables comment recovery and full postimage
 checks in `smartapply_detailed` and `asmartapply`. These APIs can still
-adapt identifiers and request repairs. Use `apply_anchored` to stay offline.
+adapt identifiers and request repairs.
+
+`local_only=True` never asks a model, in any of the three functions. An edit that
+no local step can place raises `SmartApplyError` with the code `no_match` or
+`ambiguous`. In `smartapply_detailed` only its file fails.
 
 Returns a new dictionary. Untouched files remain in the map. Repeated sections for the same path run in order, each reading the previous result. Different paths may run concurrently, up to `concurrency`, a positive integer.
 

@@ -7,7 +7,7 @@ This is the Python package `patchling`: a library and CLI that generate diffs wi
 - `apply_anchored(diff, files)` and `plan_anchored(diff, files)` are the portable API. They work in memory, never call a model and give the same map or the same error code in all three languages. The rules are in the [executor contract](https://github.com/255BITS/patchling/blob/main/docs/executor-contract.md).
 - `apply_partial(diff, files)` applies each hunk that fits and reports on every one, also offline. JavaScript has the same function. Rust does not.
 - `apply_diff(project_dir, diff)` **writes to disk** and returns a `bool`. JavaScript and Rust functions with that name work in memory.
-- `smartapply(diff, files)` works in memory. It can send files to a paid model when no local match is found.
+- `smartapply(diff, files)` works in memory. It can send files to a paid model when no local match is found, unless `local_only=True`.
 
 The [API reference](docs/api.md#swap-runtimes) has the full comparison and the error codes.
 

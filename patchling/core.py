@@ -38,6 +38,7 @@ from . import _apply_options, _background, _claude, _completion
 from ._errors import PatchError
 from ._hunks import check_groups, check_sections, check_targets, plan_section, reason_code
 from ._lazy import bind_exports, lazy_names
+from ._partial import apply_partial
 from ._completion import IncompleteCompletionError
 from .editblocks import is_parsed_edit_block, read_edit_blocks, replay_edit_blocks
 from .applydiff import (
@@ -994,6 +995,7 @@ def smartapply(
     timeout: float | None = None,
     concurrency: int = _DEFAULT_APPLY_CONCURRENCY,
     anchored_context: bool = False,
+    local_only: bool = False,
 ) -> dict[str, str]:
     """Apply unified diffs or path-labelled Aider edit blocks to file contents.
     
@@ -1015,6 +1017,7 @@ def smartapply(
         timeout: Provider request timeout in seconds for each file
         concurrency: Maximum files processed at once (default 8)
         anchored_context: Try unique comment gaps and complete postimages locally
+        local_only: Never ask a model. Refuse an edit that no local step can place
         base_url: Optional API base URL override
 
     Returns:
@@ -1045,7 +1048,7 @@ def smartapply(
     return _run_smartapply(
         diff_text, files, model, api_key, base_url, max_tokens,
         concurrency=concurrency, timeout=timeout, reasoning_effort=reasoning_effort, raise_errors=True,
-        anchored_context=anchored_context,
+        anchored_context=anchored_context, local_only=local_only,
     ).files
 
 
@@ -1061,6 +1064,7 @@ def smartapply_detailed(
     timeout: float | None = None,
     concurrency: int = _DEFAULT_APPLY_CONCURRENCY,
     anchored_context: bool = False,
+    local_only: bool = False,
 ) -> SmartApplyDetailedResult:
     """Apply every parsed file and return its outcome in diff order.
 
@@ -1069,7 +1073,7 @@ def smartapply_detailed(
     return _run_smartapply(
         diff_text, files, model, api_key, base_url, max_tokens,
         concurrency=concurrency, timeout=timeout, reasoning_effort=reasoning_effort, raise_errors=False,
-        anchored_context=anchored_context,
+        anchored_context=anchored_context, local_only=local_only,
     )
 
 
@@ -1095,6 +1099,15 @@ class _RepairBatch:
             raise _RepairSkipped(self.reason)
 
 
+def _needs_model(path, original, patch):
+    """Why no local step can place a patch. The report on its first refused hunk says most."""
+    hunks = apply_partial(patch, {path: original or ""}).hunks
+    hunk = next((hunk for hunk in hunks if hunk.code in ("no_match", "ambiguous")), None)
+    what = f"hunk {hunk.index}" if hunk else "an edit"
+    return SmartApplyError(f"{path}: cannot place {what} without a model." + (f" {hunk.message}" if hunk else ""),
+                           hunk.code if hunk else "no_match", path)
+
+
 def _run_smartapply(
     diff_text: str,
     files: Mapping[str, str],
@@ -1108,6 +1121,7 @@ def _run_smartapply(
     reasoning_effort: str | None,
     raise_errors: bool,
     anchored_context: bool,
+    local_only: bool,
 ) -> SmartApplyDetailedResult:
     _validate_apply_concurrency(concurrency)
     check_arguments("smartapply", diff_text, files)
@@ -1135,6 +1149,8 @@ def _run_smartapply(
         local = _smart_match(path, original, patch, anchored_context)
         if local is not None:
             return local
+        if local_only:
+            raise _needs_model(path, original, patch)
         updated = _model_repair(
             path, original or "", patch, model, batch=batch, api_key=api_key, base_url=base_url,
             max_tokens=max_tokens, timeout=timeout, reasoning_effort=reasoning_effort,
@@ -1291,7 +1307,7 @@ def _record_applied_file(result, path, status, content):
         result[path] = content
 
 
-def _apply_locally(diff_text, files, anchored_context=False):
+def _apply_locally(diff_text, files, anchored_context=False, local_only=False):
     result = dict(files)
     pending = []
     for path, sections in _smartapply_patches(diff_text, files, anchored_context):
@@ -1300,6 +1316,8 @@ def _apply_locally(diff_text, files, anchored_context=False):
         for index, patch in enumerate(sections):
             local = _smart_match(path, original, patch, anchored_context)
             if local is None:
+                if local_only:
+                    raise _needs_model(path, original, patch)
                 pending.append((path, original or "", sections[index:]))
                 break
             status, content = local
@@ -1321,13 +1339,17 @@ async def asmartapply(
     timeout: float | None = None,
     concurrency: int = _DEFAULT_APPLY_CONCURRENCY,
     anchored_context: bool = False,
+    local_only: bool = False,
 ) -> dict[str, str]:
-    """Apply a diff in memory, awaiting model calls for unresolved files."""
+    """Apply a diff in memory, awaiting model calls for unresolved files.
+
+    `local_only` refuses such a file instead, and makes no request.
+    """
     _validate_apply_concurrency(concurrency)
     check_arguments("asmartapply", diff_text, files)
     if model is None:
         model = resolve_model(None)
-    result, pending = await asyncio.to_thread(_apply_locally, diff_text, files, anchored_context)
+    result, pending = await asyncio.to_thread(_apply_locally, diff_text, files, anchored_context, local_only)
     if not pending:
         return result
 
