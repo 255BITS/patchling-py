@@ -44,11 +44,13 @@ before dispatch. It never retries a lost submission. A complete reply and
 its input snapshots are checkpointed before the optional `--save-diff` copy.
 If saving that copy fails, review `../run/proposal.patch` and resume.
 If `generation_unresolved` appears, no complete proposal was checkpointed.
-Check the provider's history before explicitly starting another run.
+Check the provider's history before explicitly starting another run. An
+[OpenAI background proposal](#reconnect-to-an-accepted-proposal) can be read again.
 If the source changed during generation or `preflight_interrupted` appears,
 the checkpoint keeps the received proposal and usage but cannot establish
 all original inputs. Review `proposal.patch` against the current source
-and start a new offline check. Resume will refuse that unsafe checkpoint.
+and start a new offline check. Resume will refuse that unsafe checkpoint. Only for
+a background proposal can `--reconnect` finish an interrupted check.
 With `--openai` select an author such as `--model gpt-6.3-astra`.
 Recovery permits Luna for merging only.
 
@@ -79,6 +81,80 @@ to `~/.local/state/patchling/recovery.key`. Resume as the same user in the
 same checkout. Moving the directory, losing the key or editing saved files
 can prevent a resume. Keep the key private and retain it while any
 checkpoint is in use. Remove the directory when recovery is complete.
+
+## Reconnect to an accepted proposal
+
+*Needs a version after 0.9.10.* A long OpenAI generation can be read again
+after your terminal closes or the deadline passes. Start it in the background
+with a new recovery directory. **This costs money and applies the edits** if
+it finishes normally.
+
+```bash
+patchling "Update the labels" src/ --openai --model gpt-6.3-astra \
+  --openai-background --apply --recovery-dir ../run --diagnostics
+```
+
+After an interruption, do not run that command again. It would pay for a
+second proposal. Look at the saved state from the same project root instead.
+This needs no key and no network, and also works while the first command waits.
+
+```bash
+patchling-apply --status ../run
+```
+
+| `background.status` | What to do |
+| --- | --- |
+| `accepted` | Run `--reconnect`. If it stops with `recovery_busy`, the first command is still waiting |
+| `completed` | The proposal is in the directory. Review it and resume. If `preflight_error` is `preflight_interrupted`, run `--reconnect` again. For any other `preflight_error`, compare the proposal with the current files yourself |
+| `submission_uncertain` | No usable reply arrived. OpenAI may still have accepted the request. Check provider history before you spend again |
+| `failed` or `expired` | There is no usable proposal. A new one needs a new directory and costs money |
+
+For `accepted`, set `OPENAI_API_KEY` for the same account and read the proposal.
+
+```bash
+patchling-apply --reconnect ../run
+```
+
+It waits for at most 30 minutes plus the completion window.
+`--generation-timeout SECONDS` changes that. It only sends GET requests. It
+never submits, repairs or validates anything and never changes project files.
+After a timeout, a refused key, an unreadable reply or a network error, run it again. Once the
+proposal is saved, running it again sends nothing. Review `proposal.patch`
+in the directory, or `correction.patch` for a correction after a failed
+validation. Then check and apply it as usual.
+
+```bash
+patchling-apply --resume ../run --check --diagnostics
+patchling-apply --resume ../run --local-only --diagnostics
+```
+
+If a file that the proposal edits has changed since the start, or was not
+among the files you selected, reconnect saves the proposal and stops with
+`stale_write` or `unsafe_target`. Resume will refuse it too. Check
+`proposal.patch` against the current files instead.
+
+Both commands print the v2 JSON receipt. `background.can_reconnect` is true
+when `--reconnect` can still finish the job. These codes can appear in `errors`.
+
+| Code | Meaning |
+| --- | --- |
+| `background_pending` | The wait ended first, or you ran `--resume` before `--reconnect`. Reconnect |
+| `background_unavailable` | OpenAI does not know the ID. Check that the key belongs to the same account. The ID is kept |
+| `retrieval_failed` | The key was refused, or the reply did not say clearly how the job ended. The ID is kept |
+| `preflight_interrupted` | The proposal is saved, but its source files could not be read or saved, for example on a full disk. Reconnect. That sends nothing |
+| `missing_provider_key` | Set `OPENAI_API_KEY` |
+| `background_failed`, `background_expired`, `background_submission_uncertain` | See the table above |
+| `empty_proposal` | The reply had no diff |
+| `no_background_job` | This directory was not started with `--openai-background`, or the run came from 0.9.10 or earlier |
+| `checkpoint_write_failed` | The directory could not be written. If this happens before submission, nothing was sent |
+
+The ID is stored only in the private `manifest.json` and is removed once the
+proposal is saved or has failed. The file also holds the model, the start time,
+the names of all files you selected, and SHA-256 hashes of these files and of
+the request. It never holds your API key or the prompt. OpenAI keeps the response
+[only for a limited time](https://developers.openai.com/api/docs/guides/background),
+so reconnect soon. For your own storage in Python, use
+[`reconnect_openai_diff`](api.md#reconnect_openai_diff).
 
 ## Read the receipt
 

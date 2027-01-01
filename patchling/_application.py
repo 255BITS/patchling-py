@@ -9,6 +9,7 @@ from pathlib import Path
 from . import _recovery, core
 from ._diagnostics import cli_diagnostics
 from ._hunks import already_applied, digest, is_ambiguous, match_edit_block, plan_section
+from ._jobs import describe
 from ._journal import Journal, Refusal
 from ._validation import validate
 from .applydiff import (
@@ -48,14 +49,21 @@ def generation_checkpoint(args, root, report):
                 # A lost reply is not permission to submit again. Retain
                 # any reported usage, including incomplete completions.
                 if report.get("generation"):
-                    author.update(report["generation"], status="received")
+                    author.update(report["generation"])
+                    if author["status"] == "in_flight" and not journal.can_reconnect():
+                        author["status"] = "received"
                 if report.get("generation_error"):
                     author["reason"] = report["generation_error"]
                 journal.save()
             if args.diagnostics:
                 report["recovery"] = journal.usage()
+                if "background" in journal.data:
+                    report["background"] = describe(journal)
                 if journal.data["rounds"]:
                     report["proposal_sha256"] = journal.data["rounds"][0]["proposal_sha256"]
+            if journal.can_reconnect(saved=True):
+                print("A paid proposal is still open. Read it later with "
+                      f"{shlex.join(['patchling-apply', '--reconnect', args.recovery_dir])}.")
 
 
 NO_CHANGES = "Patch is already applied. No changes needed."
@@ -439,14 +447,7 @@ def _correct(args, current, previous, diagnostic, system, prompt, images, transp
                  total_tokens=total)
     if cache:
         entry["prompt_tokens_details"] = cache
-    if not proposal.strip() or proposal.strip() == previous.strip():
-        raise Refusal("repeated_or_empty_correction")
-    try:
-        corrections = _patch_groups(proposal, anchored=True, files=current)
-    except ValueError as exc:
-        raise Refusal("invalid_correction") from exc
-    if not corrections or any(path not in current for path, _ in corrections):
-        raise Refusal("correction_out_of_scope")
+    _recovery.check_correction(proposal, previous, current)
     return proposal
 
 
@@ -462,6 +463,12 @@ def apply_proposal(project_dir, diff, args, report, *, original_files=None, prom
     if journal is None and directory:
         journal = Journal(directory, root, resume=bool(args.resume), check=args.check)
     with journal.open() if journal and not checkpoint else nullcontext():
+        if args.resume and journal.can_reconnect():
+            if args.diagnostics:
+                report.update(background=describe(journal), recovery=journal.usage())
+            print("A paid proposal is not ready in this checkpoint yet. Read it first with "
+                  f"{shlex.join(['patchling-apply', '--reconnect', args.resume])}.")
+            raise Refusal("background_pending")
         if args.resume and not journal.data["rounds"]:
             if args.diagnostics:
                 report["recovery"] = journal.usage()
@@ -559,6 +566,8 @@ def apply_proposal(project_dir, diff, args, report, *, original_files=None, prom
             except Refusal as exc:
                 entry.update(status="unknown" if entry["status"] == "in_flight" else "failed", reason=str(exc))
                 if journal:
+                    if entry["status"] == "failed":
+                        journal.finish_background("failed")
                     journal.save()
                     if args.diagnostics:
                         report["recovery"] = journal.usage()

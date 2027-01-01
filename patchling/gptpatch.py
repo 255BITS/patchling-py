@@ -35,6 +35,13 @@ def parse_arguments():
     _add_provider_options(parser)
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--resume", metavar="DIR", help="Revalidate and continue a private recovery checkpoint.")
+    group.add_argument("--status", metavar="DIR",
+                       help="Print the saved state of an OpenAI background proposal as JSON. Sends nothing.")
+    group.add_argument("--reconnect", metavar="DIR",
+                       help="Read an accepted OpenAI background proposal into its checkpoint. Never submits another "
+                            "one and never changes project files.")
+    parser.add_argument("--generation-timeout", type=float, metavar="SECONDS",
+                        help="Longest wait with --reconnect (default 30 minutes plus the completion window).")
     _apply_options.add_options(parser, generating=False)
     group.add_argument(
         "--diff",
@@ -109,6 +116,9 @@ def main():
 def _run_cli(args, report=None):
     import patchling.core as gd
     gd.VERBOSE = args.verbose
+    if args.status is not None or args.reconnect is not None:
+        from ._jobs import command
+        return command(args, report)
     if args.resume:
         diff_text = None
     elif args.diff is not None:

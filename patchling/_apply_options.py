@@ -51,7 +51,27 @@ def add_options(parser, *, generating):
         parser.set_defaults(corrections=0)
 
 
+def _checkpoint_command(parser, args):
+    """--status and --reconnect stand alone. Refuse any option that could apply, repair or validate."""
+    paths = [path for path in (args.status, args.reconnect) if path is not None]
+    if args.generation_timeout is not None and (args.reconnect is None
+                                                or not 0 < args.generation_timeout < math.inf):
+        parser.error("--generation-timeout requires --reconnect and a finite positive number of seconds.")
+    if not paths:
+        return False
+    if not paths[0].strip():
+        parser.error("Expected a nonempty path.")
+    allowed = {"status", "reconnect", "generation_timeout", "project_dir", "diagnostics", "apply_json", "beep"}
+    if any(value != parser.get_default(name) for name, value in vars(args).items() if name not in allowed):
+        parser.error("--status and --reconnect only accept --project-dir, --diagnostics and, for --reconnect, "
+                     "--generation-timeout. Apply the proposal later with --resume.")
+    args.diagnostics = args.apply_json = True
+    return True
+
+
 def check_options(parser, args, *, generating):
+    if not generating and _checkpoint_command(parser, args):
+        return
     if any(s is not None and not s.strip() for s in (
             args.diagnostic_excerpts, args.recovery_dir, args.resume, args.validation_cwd)):
         parser.error("Expected a nonempty path.")

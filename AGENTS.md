@@ -24,6 +24,7 @@ The [API reference](docs/api.md#swap-runtimes) has the full comparison and the e
 | `patchling/repair_window.py` | Source excerpts sent to a repair model |
 | `patchling/gptpatch.py` | The `patchling-apply` command |
 | `patchling/_application.py`, `patchling/_recovery.py` | v2 receipts, checkpoints and resume |
+| `patchling/_background.py`, `patchling/_jobs.py` | OpenAI background proposals, and reading one again with GET requests only |
 | `patchling/relevance.py` | Relevance filter and its cache, described in `CACHE_PROTOCOL.md` |
 | `patchling/integrations/` | Tools for OpenAI Agents, Claude Agent SDK and LangChain |
 | `mcp-server/` | A separate package, `patchling-mcp` |

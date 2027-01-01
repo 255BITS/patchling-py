@@ -172,6 +172,8 @@ patchling-apply diff.patch --repair --openai --model gpt-6-luna --reasoning-effo
 
 Both commands can incur charges. See the [CLI guide](docs/cli.md#direct-openai) for a single-command example with independent filtering, generation and patch settings. In Python, pass `**openai_options(...)` to the [operation](docs/api.md#openai_options) that should use OpenAI.
 
+Versions after 0.9.10 can [read an accepted background proposal again](docs/recovery.md#reconnect-to-an-accepted-proposal) after an interruption, without paying for a second one. In Python, use [`reconnect_openai_diff`](docs/api.md#reconnect_openai_diff).
+
 For scored file selection, add `--openai --filter-relevant --filter-api decisions`. Adjust `--filter-threshold` to trade a smaller prompt for a higher risk of missing a file. The [comparison script](bench/relevance/README.md#compare-openai-file-selection) measures the tradeoff on a labeled corpus.
 
 ## Choosing a Model
