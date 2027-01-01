@@ -317,9 +317,15 @@ def test_header_shaped_lines_inside_a_counted_hunk(work):
 
 
 @pytest.mark.parametrize(("original", "body", "expected"), [
-    ("old\r\n", "-old\r\n+new\n", "new\n"),
-    ("old\n", "-old\n+new\r\n", "new\r\n"),
+    # Every line of the file ends the same way, so the endings of the rows say nothing.
+    ("old\r\n", "-old\r\n+new\n", "new\r\n"),
+    ("old\n", "-old\n+new\r\n", "new\n"),
     ("old\r\n", "-old\n+new\n", "new\r\n"),
+    # In a file with mixed endings they are data.
+    ("old\r\nend\n", "-old\r\n+new\n", "new\nend\n"),
+    ("old\nend\r\n", "-old\n+new\r\n", "new\r\nend\r\n"),
+    # So are they in a row that changes nothing else.
+    ("old\n", "-old\n+old\r\n", "old\r\n"),
 ])
 def test_explicit_and_inherited_line_endings(work, original, body, expected):
     root, call = work

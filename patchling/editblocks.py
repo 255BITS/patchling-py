@@ -6,6 +6,7 @@ from collections import Counter
 from dataclasses import dataclass
 from itertools import pairwise
 import re
+from typing import NamedTuple
 
 from ._errors import PatchError
 
@@ -173,12 +174,73 @@ def _info_target(info):
     return parts[1] if len(parts) == 2 else info if re.search(r"[./]", info) else ""
 
 
-def read_edit_blocks(text: str, single_file=False, *, patches=None, complete=False) -> list[EditBlock] | None:
+# A file that holds a patch can be written as a whole. Anywhere else, diff rows in a file are a mistake.
+_PATCH_FILE = re.compile(r"\.(?:diff|patch|rej)\Z", re.I)
+
+
+def is_patch_file(path):
+    return _PATCH_FILE.search(path) is not None
+
+
+def _is_diff_info(info):
+    """Whether an info string marks a diff. A path may follow."""
+    return re.match(r"(?:diff|patch)(?:[ \t\v\f]|\Z)", info) is not None
+
+
+def _edits_path(rows, path):
+    """Whether the first header pair in the rows of a patch names this path."""
+    pair = next(filter(None, (header_pair(rows, j) for j in range(len(rows)))), ())
+    return any(re.sub("^[ab]/", "", side[1].rstrip(BLANK)) == path for side in pair)
+
+
+def _holds_diff(info, inner):
+    """Whether the text of a fence is a diff, so that it cannot be the content of a file. In a fence for diffs any text is."""
+    rows = [row for row in inner if row.strip(BLANK)]
+    if not rows:
+        return False
+    if _is_diff_info(info) or any(row.startswith("@@") for row in rows[:2]) or starts_patch(rows, 0):
+        return True
+    # A list has markers as well, but with one space.
+    return all(row[0] in "-+ \\@" for row in rows) and (
+        any(a[0] == "-" and b[0] == "+" for a, b in pairwise(rows))
+        or any(row[0] == " " for row in rows) and any(re.match(r"\+(?! [^ ])", row) for row in rows))
+
+
+def writes_diff(original, edit):
+    """Whether a whole-file block would write a diff into a file.
+
+    A patch file may hold one. But if it exists and the block starts with a hunk, that
+    can also be an edit of the patch file.
+    """
+    if edit.search is not None:
+        return False
+    rows = [row.rstrip("\r\n") for row in _LINES.findall(edit.replacement)]
+    if is_patch_file(edit.path):
+        return bool(original) and next((row for row in rows if row.strip(BLANK)), "").startswith("@@")
+    fence = _FENCE.fullmatch((_LINES.findall(edit.patch)[1:2] or [""])[0].rstrip("\r\n"))
+    return _holds_diff(fence[2].strip(BLANK) if fence else "", rows)
+
+
+class FencedPatch(NamedTuple):
+    """A patch in a reply, from the line `row` up to `end`. `path` is the file that the fence itself names."""
+
+    text: str
+    framing: str | None
+    open: bool
+    row: int = 0
+    end: int = 0
+    path: str | None = None
+
+
+def read_edit_blocks(text: str, single_file=False, *, patches=None, complete=False,
+                     fences=None) -> list[EditBlock] | None:
     """Return None for other formats, [] for malformed edits, or blocks in order.
 
     Callers check the paths. Anchored ones pass a list to collect unified
     patches with their framing. Then nothing with an unclear target is ignored, and different
     edit formats cannot be mixed. `complete` tells that the text cannot be cut off.
+    `fences` collects the lines that open a fence with a diff below a path line, or an
+    uncommon one. The value is the path if backticks or the info string set it apart from prose.
     """
     anchored = patches is not None
     if SEARCH not in text and "```" not in text and "~~~" not in text:
@@ -214,7 +276,7 @@ def read_edit_blocks(text: str, single_file=False, *, patches=None, complete=Fal
         if anchored and (starts_patch(lines, i) or line.startswith("@@")):
             if edits or patches or misnamed or _followed_by_edit(lines, i + 1):
                 return []
-            patches.append(("".join(source[i:]), framing(text), True))
+            patches.append(FencedPatch("".join(source[i:]), framing(text), True, i, len(lines)))
             return None
         if not anchored and _LEGACY.match(line):
             return [] if edits or misnamed or not single_file and _followed_by_file(lines, i + 1) else None
@@ -243,30 +305,42 @@ def read_edit_blocks(text: str, single_file=False, *, patches=None, complete=Fal
         while body < end and not lines[body].strip(BLANK):
             body += 1
         quoted = label and above.startswith("`")
+        # Some agents put the path after the language, or use a path as the info string.
+        info_path = _info_target(info)
+        in_header = _filename(info_path) if info_path and "=" not in info_path else None
+        target = in_header or label
         named = info in ("diff", "patch") and not quoted
         inner = lines[i + 1:end]
-        # A one-word introduction (e.g. "Patch") can look like a path.
-        # An explicit diff fence with patch headers takes priority unless
-        # the caller deliberately quoted a whole-file destination.
-        holds_patch = (named or not info and not quoted and not _PLAIN.fullmatch(above)) and any(
+        # A single word or filename above a fenced diff is often introductory
+        # text. Writing the entire patch into that file would discard its source.
+        # So would it with any other file, unless an explicit path names a patch file.
+        first, explicit = lines[body:end], target if quoted or in_header else None
+        if _is_diff_info(info):
+            starts_diff = any(starts_patch(inner, j) or row.startswith("@@") for j, row in enumerate(inner))
+        else:
+            starts_diff = bool(first) and (first[0].startswith("@@") or starts_patch(first, 0))
+        labelled = target and starts_diff and (not is_patch_file(target) or _edits_path(inner, target))
+        holds_patch = labelled or (named or not info and not quoted and not _PLAIN.fullmatch(above)) and any(
             starts_patch(inner, j) or named and row.startswith("@@") for j, row in enumerate(inner))
         if holds_patch or (not anchored and close == "```" and info == "diff" and body < end
                            and _LEGACY.match(lines[body]) and not above.startswith("`")):
             # The reply stopped inside an open fence, so rows may be lost.
             if edits or not complete and end == len(lines) or anchored and _holds_sample(inner):
                 return []
+            if labelled and label and in_header and label != in_header:
+                return []
             if anchored:
                 patch = "".join(source[i + 1:end])
-                patches.append((patch, framing(patch), False))
+                patches.append(FencedPatch(patch, framing(patch), False, i, end + 1, explicit))
+            if fences is not None and (labelled or close != "```"):
+                fences[i] = explicit
             fenced = not anchored
             i = end + 1
             continue
         if anchored and (patches or named and label):
             return []
         path = label
-        info_path = _info_target(info)
         if info_path:
-            in_header = None if "=" in info_path else _filename(info_path)
             if (in_header or anchored) and path and path != in_header:
                 return []
             path = in_header

@@ -46,9 +46,35 @@ def test_readme_warns_that_smartapply_can_edit_another_function():
     )
     with pytest.raises(ValueError):
         apply_anchored(diff, {"a.py": source})
-    result = smartapply_detailed(diff, {"a.py": source}, api_key="")
-    if result.results[0].status == "failed":
-        return  # Better than the README says.
+    refused = smartapply_detailed(diff, {"a.py": source}, api_key="")
+    assert refused.results[0].status == "failed"
+    assert refused.files == {"a.py": source}
+    # The file does not show that this context belongs elsewhere.
+    result = smartapply_detailed(diff.replace("def charge(", "def pay("), {"a.py": source}, api_key="")
     assert result.results[0].status == "adapted"
     assert result.files["a.py"] == source.replace("True", "False")
     assert "another function" in (Path(__file__).parents[1] / "README.md").read_text(encoding="utf-8")
+
+
+HEADER = "--- a/f.js\n+++ b/f.js\n"
+
+
+@pytest.mark.parametrize("original, diff, expected", [
+    pytest.param("class A {\n  die() {\n    this.dead = true;\n  }\n}\n",
+                 HEADER + "@@ -3,3 +3,4 @@\n     this.dead = true;\n   }; // end\n+  hop() {}\n }\n", "no_match", id="insertion-below-changed-row"),
+    pytest.param("let speed = 1;\nlet lives = 3;\nfunction jump() {\n  hero.y -= 2;\n}\n",
+                 HEADER + "@@ -2,3 +2,4 @@\n let lives = 4; // three\n+let score = 0;\n function jump() {\n   hero.y -= 2;\n",
+                 "let speed = 1;\nlet lives = 3;\nlet score = 0;\nfunction jump() {\n  hero.y -= 2;\n}\n", id="insertion-above-same-row"),
+    pytest.param("x\na\ny\nx\na\ny\nx\na\ny\n", HEADER + "@@ -4,3 +4,3 @@\n x\n-a\n+b\n y\n@@ -1,3 +1,3 @@\n x\n-a\n+c\n y\n", "no_match", id="out-of-order"),
+    pytest.param("a\n", "`f.js`\n```diff\n@@ -1 +1 @@\n-a\n+b\n```\n", "b\n", id="hunk-below-a-path"),
+    pytest.param("a\n", "```diff\n@@ -1 +1 @@\n-a\n+b\n```\n", "invalid_patch", id="hunk-without-a-path"),
+    pytest.param("a\r\nb\r\n", "diff --git a/f.js b/f.js\nindex 1234567..89abcde 100644\n" + HEADER + "@@ -1,2 +1,3 @@\n a\n+added\n b\n",
+                 "a\r\nadded\r\nb\r\n", id="crlf-file"),
+])
+def test_local_only_places_or_refuses(original, diff, expected):
+    if expected.replace("_", "").isalpha():
+        with pytest.raises(Exception) as refused:
+            smartapply(diff, {"f.js": original}, local_only=True)
+        assert refused.value.code == expected
+    else:
+        assert smartapply(diff, {"f.js": original}, local_only=True) == {"f.js": expected}
