@@ -186,7 +186,7 @@ def test_deadline_covers_a_reply_that_keeps_streaming(claude, monkeypatch, capsy
 def test_apply_command_sends_merges_to_claude_with_their_own_settings(claude, monkeypatch, capsys, tmp_path):
     (tmp_path / "edit.patch").write_text(PATCH)
     claude.replies.append(sse("```\nnew\n```"))
-    assert run(monkeypatch, "edit.patch", "--anthropic", "--reasoning-effort", "low", "--apply-json",
+    assert run(monkeypatch, "edit.patch", "--anthropic", "--model-first", "--reasoning-effort", "low", "--apply-json",
                module=gptpatch) == 0
     receipt = json.loads(capsys.readouterr().out)
     assert receipt["repair"]["model"] == "claude-sonnet-5-6"

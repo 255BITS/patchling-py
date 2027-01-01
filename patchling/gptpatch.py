@@ -18,7 +18,7 @@ from patchling import _apply_options
 from patchling._diagnostics import cli_diagnostics
 from patchling.applydiff import LocalMatchError, _apply_local
 from patchling.core import (
-    _add_anchored_context_option, _add_local_first_option, _add_provider_options, _check_claude_options,
+    _add_anchored_context_option, _add_merge_options, _add_provider_options, _check_claude_options,
     _claude, _effort, _OPENAI_MODEL,
     smart_apply_patch, color_code_diff,
     _try_cli_match, SmartApplyError,
@@ -29,7 +29,8 @@ def parse_arguments():
 
     parser = argparse.ArgumentParser(
         allow_abbrev=False,
-        description="Apply a reviewed patch. By default ordinary edits are sent to a model. Use --check or --local-only to stay offline."
+        description="Apply a reviewed patch without calling a model. One edit that does not fit stops the whole patch. "
+                    "Use --repair to let a model fix it."
     )
     parser.add_argument('--version', action='version', version=f'%(prog)s {__version__}')
     _add_provider_options(parser)
@@ -58,7 +59,8 @@ def parse_arguments():
         dest="applymodel",
         type=str,
         default=None,
-        help=f"Model for applying the diff (default: $PATCHLING_SMARTAPPLY_MODEL or {DEFAULT_MODEL})."
+        help="Model for --repair, --model-first, --dumb and --repair-pending "
+             f"(default: $PATCHLING_SMARTAPPLY_MODEL or {DEFAULT_MODEL})."
     )
     parser.add_argument(
         "--max_tokens",
@@ -70,20 +72,22 @@ def parse_arguments():
                         help='Reasoning effort for model-assisted patching, e.g. none.')
     parser.add_argument('--verbose', action='store_true', help='Enable verbose output with detailed information')
     mode = parser.add_mutually_exclusive_group()
-    _add_local_first_option(mode)
+    _add_merge_options(parser, mode)
     _add_anchored_context_option(parser)
     mode.add_argument('--check', action='store_true', help='Check the local match without writing or calling a model.')
     mode.add_argument('--local-only', action='store_true', help='Apply locally. Stop on a mismatch without calling a model.')
     parser.add_argument('--smart-match', action='store_true',
-                        help='Use the local matcher from --local-first with --check or --local-only. '
-                             'Can adapt names and relocate edits. Never requests a repair.')
+                        help='Use the default matcher with --check or --local-only, which otherwise need the declared '
+                             'line positions. Can adapt names and relocate edits. Never requests a repair.')
     mode.add_argument('--dumb', action='store_true', help='Try local application first. An unmatched hunk can trigger model calls.')
     args = parser.parse_args()
     _apply_options.check_options(parser, args, generating=False)
     if args.smart_match and not (args.check or args.local_only):
-        parser.error("--smart-match requires --check or --local-only.")
-    if args.anchored_context and not (args.smart_match or args.local_first):
-        parser.error("--anchored-context requires --smart-match or --local-first.")
+        parser.error("--smart-match requires --check or --local-only. Without a mode, "
+                     "patchling-apply already uses this matcher.")
+    if args.anchored_context and (args.model_first or (args.check or args.local_only) and not args.smart_match):
+        parser.error("--anchored-context requires local smart matching. Add --smart-match to --check or --local-only. "
+                     "Leave out --model-first and --dumb.")
     if not args.project_dir.strip():
         parser.error("Empty --project-dir. Use '.' for the current directory.")
     if args.applymodel is not None and not args.applymodel.strip():

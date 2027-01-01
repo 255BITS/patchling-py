@@ -1924,7 +1924,8 @@ def test_cli_apply_uses_the_full_original_file_map(tmp_path, monkeypatch, fake_t
     monkeypatch.setattr(
         sys,
         "argv",
-        ["patchling", "update keep", "--filter-relevant", "--filter-model", "fake", "--apply", "--nobeep", "--nowarn"],
+        ["patchling", "update keep", "--filter-relevant", "--filter-model", "fake", "--apply", "--model-first",
+         "--nobeep", "--nowarn"],
     )
     assert main() == 0
     assert "KEEP_MAP" in captured["files_content"]

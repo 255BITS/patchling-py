@@ -59,7 +59,7 @@ def test_cli_repairs_on_previous_result_and_commits_once(tmp_path, monkeypatch):
         assert path.read_text() == "a\n"
         return "b\n" if "-a\n" in diff else "c\n"
     monkeypatch.setattr(core, "_model_repair", repair)
-    args = SimpleNamespace(beep=False, max_tokens=1000, applymodel='offline')
+    args = SimpleNamespace(beep=False, max_tokens=1000, applymodel='offline', model_first=True)
     assert core.smart_apply_patch(tmp_path, edit("f","a","b") + edit("f","b","c"), "", args).ok
     assert seen == ["a\n", "b\n"]
     assert path.read_text() == "c\n"

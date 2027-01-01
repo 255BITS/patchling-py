@@ -1404,10 +1404,20 @@ def _generation_limit(args):
     return _claude.GENERATION_TOKENS if getattr(args, "anthropic", False) else 30000
 
 
-def _add_local_first_option(parser):
-    parser.add_argument('--local-first', action='store_true',
-                        help='Try local matches per section and per repair window. An unresolved edit '
-                             'can send surrounding source or the whole file to a repair model.')
+def _add_merge_options(parser, mode):
+    """The default merge never calls a model. These flags allow it."""
+    parser.add_argument('--repair', action='store_true',
+                        help='Match locally first, then let a model repair each edit that does not fit. This can send '
+                             'surrounding source or the whole file to a paid provider.')
+    mode.add_argument('--local-first', action='store_true', help='The earlier name for --repair.')
+    mode.add_argument('--model-first', action='store_true',
+                      help='Send every ordinary edit to a model, even one that fits. '
+                           'This was the default up to version 0.9.9.')
+
+
+def _repairs(args):
+    """Whether this run may ask a model to merge an edit."""
+    return any(getattr(args, name, False) for name in ("local_first", "model_first", "repair_pending"))
 
 
 def _add_anchored_context_option(parser):
@@ -1447,8 +1457,10 @@ def parse_arguments():
     parser.add_argument('--version', action='version', version=f'%(prog)s {__version__}')
     parser.add_argument('prompt', type=str, help='Describe the change you want.')
     _add_provider_options(parser)
-    parser.add_argument('--apply', action='store_true', help='Generate a diff and apply it to disk. Takes precedence over --call.')
-    _add_local_first_option(parser)
+    parser.add_argument('--apply', action='store_true',
+                        help='Generate a diff and apply it to disk. One edit that does not fit stops the whole patch '
+                             'unless you add --repair. Takes precedence over --call.')
+    _add_merge_options(parser, parser.add_mutually_exclusive_group())
     _add_anchored_context_option(parser)
     _apply_options.add_options(parser, generating=True)
     parser.add_argument('--prepend', type=str, default=None, help='Prepend instructions from text, a local file, or an HTTP(S) URL')
@@ -1470,7 +1482,7 @@ def parse_arguments():
     parser.add_argument('--openai-completion-window', choices=tuple(_background.WINDOW_SECONDS),
                         help='With --openai-background, request a completion target for one diff. '
                              '2h and 8h select Standard processing on eligible models. Default is soonest.')
-    parser.add_argument('--apply-reasoning-effort', type=_effort, help='Independent reasoning effort for --apply, e.g. none.')
+    parser.add_argument('--apply-reasoning-effort', type=_effort, help='Independent reasoning effort for the --applymodel, e.g. none.')
     parser.add_argument('--filter-reasoning-effort', type=_effort, help='Override the relevance model’s default effort.')
     parser.add_argument(
         '--max_tokens', type=int, default=None,
@@ -1479,7 +1491,8 @@ def parse_arguments():
     parser.add_argument('--model', type=str, default=None, help=f'Model for generating the diff (default: $PATCHLING_MODEL or {DEFAULT_MODEL}).')
     parser.add_argument(
         '--applymodel', type=str, default=None,
-        help=f'Model for applying the diff (default: $PATCHLING_SMARTAPPLY_MODEL or {DEFAULT_MODEL}).')
+        help='Model for --repair, --model-first and --repair-pending '
+             f'(default: $PATCHLING_SMARTAPPLY_MODEL or {DEFAULT_MODEL}).')
 
     parser.add_argument('--image', action='append', default=[],
                         help='Attach an image to generation. Repeat for more images. The text preview omits attachments.')
@@ -1555,10 +1568,12 @@ def parse_arguments():
     _apply_options.check_options(parser, args, generating=True)
     if not args.prompt.strip():
         parser.error("Enter a nonempty goal.")
-    if args.local_first and not args.apply:
-        parser.error("--local-first requires --apply.")
-    if args.anchored_context and not args.local_first:
-        parser.error("--anchored-context requires --local-first.")
+    if args.anchored_context and args.model_first:
+        parser.error("--anchored-context requires local matching. Leave out --model-first.")
+    if not args.apply:
+        for name in ("repair", "local_first", "model_first", "anchored_context"):
+            if getattr(args, name):
+                parser.error(f"--{name.replace('_', '-')} requires --apply.")
     if args.apply_json and not args.apply:
         parser.error("--apply-json requires --apply.")
     if args.save_diff is not None:
@@ -1648,8 +1663,8 @@ def _model_repair(path, original, patch, model, *, batch, cli=False, force_model
         )
         return _clean_repair_reply(response, source, windowed, cli, diff)
 
-    # CLI output checks also apply in local-first mode. Only the default
-    # CLI path needs the model to rewrite every independently located hunk.
+    # CLI output checks also apply in local-first mode. Only --model-first
+    # needs the model to rewrite every independently located hunk.
     updated = repair_with_windows(original, patch, repair, strip_bad_output, force_model=force_model)
     return _validated_rewrite(path, original, patch, updated, cli)
 
@@ -1919,7 +1934,13 @@ def smart_apply_patch(project_dir, diff_text, user_prompt, args, original_files=
     result. Other files may already have been written: this CLI helper is not
     a project-wide transaction. The in-memory public ``smartapply`` API keeps
     its existing return and exception contract.
+
+    Without ``args.local_first`` or ``args.model_first`` no model is called.
+    Then one edit that does not fit leaves every file alone.
     """
+    if not _repairs(args):
+        from ._application import _offline
+        return _offline(project_dir, diff_text, args, getattr(args, "_trace", []), original_files)
     start_time = time.time()
     try:
         parsed_diffs = _patch_groups(diff_text, anchored=getattr(args, "anchored_context", False),
@@ -2490,7 +2511,8 @@ def _run_cli(args, report=None):
             if args.filter_relevant:
                 print("Filtering can send each selected file to a model.")
             if args.apply:
-                print("Generation and repair can incur charges. This command can change files on disk.")
+                spending = "Generation and repair" if _repairs(args) else "Generation"
+                print(f"{spending} can incur charges. This command can change files on disk.")
             elif args.call:
                 print("Generation can incur charges. This command saves a proposal for review.")
             print("Send it? [y/N]")
@@ -2626,7 +2648,7 @@ def _run_cli(args, report=None):
                 print(f"Reported input and output counts were {prompt_tokens} and {completion_tokens}.")
         else:
             print("Generation token count unavailable. See provider usage for charges.")
-        if args.filter_relevant or args.apply:
+        if args.filter_relevant or args.apply and _repairs(args):
             print("Any filtering or file repairs are separate requests.")
 
         exit_status = 0

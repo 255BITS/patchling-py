@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Changed default:** `patchling --apply` and `patchling-apply` merge with local matching and no longer call a model. If one edit does not fit, nothing is written and the message names the file and hunk. Add `--repair` to let a model repair such edits. `--local-first` does the same. Add `--model-first` for the previous default.
+- `patchling --apply` saves a refused proposal as `diff.patch`, so that it can be repaired without paying for another generation. Both commands say when a chosen repair model is not used because repairs are off.
 - Local refusals carry a stable `code` and `path`. `apply_anchored` and `plan_anchored` raise the exported `PatchError`. `SmartApplyError` and detailed file results report the same code. The JavaScript and Rust packages share these codes and a common test fixture.
 - Unnumbered hunks no longer pick the first of several copies. A `*** End of File` line or a `@@` label can select one. A label must single out one copy in the indented block below it. Only the changed lines have to be in that block, not the context around them. If no indented block follows, as in an INI file, it must single out one copy anywhere below it. Otherwise the edit is refused. Applying the same labelled patch twice therefore no longer edits the next class.
 - Every applier refuses a new file whose hunk has text but no `+` rows. `smartapply` used to create an empty file.

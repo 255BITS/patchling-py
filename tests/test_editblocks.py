@@ -80,7 +80,7 @@ def test_cli_whole_file_rejects_stale_snapshot(tmp_path, snapshot):
     target = tmp_path / "a.txt"
     target.write_bytes(b"local edit\n")
     diff = "a.txt\n```text\nreplacement\n```"
-    args = SimpleNamespace(beep=False)
+    args = SimpleNamespace(beep=False, local_first=True)
     result = smart_apply_patch(tmp_path, diff, "", args, {"a.txt": snapshot})
     assert not result.ok
     assert "changed since the prompt" in result.failures["a.txt"]
