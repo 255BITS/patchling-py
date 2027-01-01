@@ -1,10 +1,11 @@
 """`api_key=""` is the supported local mode of smartapply, even with a key configured."""
 
 import asyncio
+from pathlib import Path
 
 import pytest
 
-from patchling import asmartapply, core, smartapply, smartapply_detailed
+from patchling import apply_anchored, asmartapply, core, smartapply, smartapply_detailed
 
 FILES = {"a.txt": "one\ntwo\nthree\n", "b.txt": "old\n"}
 SLOPPY = "--- a/a.txt\n+++ b/a.txt\n@@ -70,9 +70,9 @@\n ONE\n-two\n+2\n three\n"
@@ -35,3 +36,19 @@ def test_empty_key_raises_instead_of_calling_a_model():
     result = smartapply_detailed(SLOPPY + UNMATCHED, FILES, api_key="")
     assert result.files == UPDATED
     assert [(r.path, r.status) for r in result.results] == [("a.txt", "adapted"), ("b.txt", "failed")]
+
+
+def test_readme_warns_that_smartapply_can_edit_another_function():
+    source = "def charge(user):\n    limit = 5\n\ndef refund(order):\n    enabled = True\n    send(order)\n"
+    diff = (
+        "--- a/a.py\n+++ b/a.py\n@@ -1,3 +1,3 @@\n def charge(user):\n"
+        "-    enabled = True\n+    enabled = False\n     bill(user)\n"
+    )
+    with pytest.raises(ValueError):
+        apply_anchored(diff, {"a.py": source})
+    result = smartapply_detailed(diff, {"a.py": source}, api_key="")
+    if result.results[0].status == "failed":
+        return  # Better than the README says.
+    assert result.results[0].status == "adapted"
+    assert result.files["a.py"] == source.replace("True", "False")
+    assert "another function" in (Path(__file__).parents[1] / "README.md").read_text(encoding="utf-8")
