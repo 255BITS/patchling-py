@@ -70,6 +70,6 @@ updated = apply_anchored(diff, files)
 assert updated["settings.py"] == "DEBUG = False\nTIMEOUT = 30\nRETRIES = 3\n"
 ```
 
-To see why a patch does not fit, use [`plan_anchored`](api.md#plan_anchored). To use the same calls from JavaScript or Rust, see [Swap runtimes](api.md#swap-runtimes). There are also [ready-made tools](https://github.com/255BITS/patchling-py/blob/main/examples/integrations/README.md) for the OpenAI Agents SDK, Claude Agent SDK and LangChain. Those can call a model.
+To see why a patch does not fit, use [`plan_anchored`](api.md#plan_anchored). To keep the hunks that fit and get the others back as a patch, use [`apply_partial`](api.md#apply_partial). To use the same calls from JavaScript or Rust, see [Swap runtimes](api.md#swap-runtimes). There are also [ready-made tools](https://github.com/255BITS/patchling-py/blob/main/examples/integrations/README.md) for the OpenAI Agents SDK, Claude Agent SDK and LangChain. Those can call a model.
 
 An index of this documentation for agents is at [`/llms.txt`](https://gptdiff.255labs.xyz/llms.txt).

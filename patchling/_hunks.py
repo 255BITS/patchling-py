@@ -435,22 +435,10 @@ class _Source(_Labels):
             else:
                 d.refuse("no_anchor")
             return
-        limit = None if bare else 2
-        hits = self.spans(d.ops, gaps=True, limit=limit)
-        # A lone '+' anywhere in the file is no evidence. Require the entire
-        # output with retained, nonblank context on both sides of the edits.
-        post = []
-        if (d.ops[0][0] == d.ops[-1][0] == "context"
-                and d.ops[0][1].strip(BLANK) and d.ops[-1][1].strip(BLANK)
-                and (any(k == "add" and text.strip(BLANK) for k, text, _ in new)
-                     or all(k != "add" for k, _, _ in d.ops))
-                and [o[1:] for o in old] != [o[1:] for o in new]):
-            post = self.spans([("context", text, marker) for _, text, marker in new], limit=limit)
-        if bare and (hits or post):
-            hits, post = self.narrow(d, hits, post, len(new), cursor)
-            if not hits and not post:
-                d.refuse("label_mismatch")
-                return
+        hits, post, mislabelled = self.sites(d, cursor)
+        if mislabelled:
+            d.refuse("label_mismatch")
+            return
         d.record["candidates"] = [[i + 1, len(_side(ops, "add"))] for i, ops in hits]
         d.record["candidates"].extend([i + 1, len(new)] for i, _ in post)
         if len(hits) == 1 and not post:
@@ -465,9 +453,36 @@ class _Source(_Labels):
             start, aligned = hits[0]
             d.accept("comment_gap" if aligned is not d.ops else "exact", start, aligned)
         else:
-            self.explain(d, old)
-            if d.record["reason"] != "newline_mismatch" and self.has_gap(old):
-                d.refuse("unverified_gap")
+            self.diagnose(d, old)
+
+    def diagnose(self, d, old):
+        """Say why the old rows of a hunk are nowhere in the file."""
+        self.explain(d, old)
+        if d.record["reason"] != "newline_mismatch" and self.has_gap(old):
+            d.refuse("unverified_gap")
+
+    def sites(self, d, cursor):
+        """The places that hold the old rows of a hunk, and those that hold its whole result.
+
+        Without a line number its label and End of File flag narrow them. Also tell whether none is left.
+        """
+        old, new = _side(d.ops, "add"), _side(d.ops, "del")
+        bare = d.label is not None
+        limit = None if bare else 2
+        hits = self.spans(d.ops, gaps=True, limit=limit)
+        # A lone '+' anywhere in the file is no evidence. Require the entire
+        # output with retained, nonblank context on both sides of the edits.
+        post = []
+        if (d.ops[0][0] == d.ops[-1][0] == "context"
+                and d.ops[0][1].strip(BLANK) and d.ops[-1][1].strip(BLANK)
+                and (any(k == "add" and text.strip(BLANK) for k, text, _ in new)
+                     or all(k != "add" for k, _, _ in d.ops))
+                and [o[1:] for o in old] != [o[1:] for o in new]):
+            post = self.spans([("context", text, marker) for _, text, marker in new], limit=limit)
+        if bare and (hits or post):
+            hits, post = self.narrow(d, hits, post, len(new), cursor)
+            return hits, post, not hits and not post
+        return hits, post, False
 
 
 def plan_section(original, patch, path, section=1, *, blocked=False, portable=False):

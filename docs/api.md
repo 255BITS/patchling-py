@@ -77,6 +77,7 @@ same error code in all three. The [executor contract](https://github.com/255BITS
 | --- | --- | --- | --- |
 | **Portable.** Offline, all or error | `applyAnchored(diff, files)` | `apply_anchored(diff, files)` | `apply_anchored(diff, &files)` |
 | **Preview.** Same rules, per-hunk reasons | `planAnchored(diff, files)` | `plan_anchored(diff, files)` | `plan_anchored(diff, &files)` |
+| **Partial.** Offline, applies each hunk that fits | `applyPartial(diff, files)` | `apply_partial(diff, files)` | Not available |
 | **Strict.** Offline, differs by language | `applyDiff(files, diff)` returns `{ changed, files }` | `apply_diff(directory, diff)` **writes to disk**, returns `bool` | `apply_diff(diff, &files)` returns `Result` |
 | **Smart.** Looser local repairs | `smartapply(diff, files)` calls a **paid model** if no local match | `smartapply(diff, files)` calls a **paid model** if no local match | `smartapply(diff, &files)` never calls a model |
 
@@ -177,6 +178,50 @@ After reviewing the conflict, resolve it against the original input map
 and plan the same diff again. A complete `Quit` block between `menu` and
 `end` satisfies the second hunk. Starting from the original map avoids
 replaying additions on top of a partial preview.
+
+## apply_partial
+
+`apply_partial(diff_text, files, *, accept=None) -> PartialResult` applies every
+hunk that fits and reports on each one. It works offline and never changes `files`.
+
+```python
+from patchling import apply_partial
+
+files = {"game.py": "speed = 1\nlives = 3\n"}
+reply = """--- a/game.py
++++ b/game.py
+@@
+-speed = 1
++speed = 2
+@@
+-score = 0
++score = 9
+"""
+partial = apply_partial(reply, files)
+assert partial.files["game.py"] == "speed = 2\nlives = 3\n"
+assert [hunk.status for hunk in partial.hunks] == ["applied", "refused"]
+assert partial.hunks[1].reason == "no_anchor"
+if partial.refused_patch:
+    print("These edits did not fit. Correct them:", partial.refused_patch, sep="\n")
+```
+
+| If a hunk does not fit | Use |
+| --- | --- |
+| Keep the others, and show the rest to a person or a model | `apply_partial` |
+| Change nothing and raise an error | `apply_anchored` |
+| Let a paid model repair it | `smartapply` |
+
+`hunks` is empty if the reply has no edit. `refused_patch` holds the refused hunks
+as a patch for the returned files, or an empty string. Each entry of `hunks` is a `HunkReport` with `path`, `index`, `text`,
+`status`, `method`, `line`, `declared`, `offset`, `places`, `names`, `code`, `reason`
+and `message`. `places` lists every line where the hunk could go, so you can let the
+user choose if there are several.
+
+`accept` lists the ways in which a hunk may differ from the file. The default is
+`["whitespace", "names", "context"]`. Use `["whitespace"]` to accept only exact lines
+and other spacing, or `[]` for exact lines only. Add `"line_number"` for inserted
+lines that only their line number can place.
+[All fields, methods and reasons](https://github.com/255BITS/patchling/blob/main/docs/executor-contract.md#apply-what-fits)
 
 ## smartapply
 

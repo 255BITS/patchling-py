@@ -10,6 +10,7 @@ from ._errors import PatchError
 from .applydiff import apply_diff, extract_diff_blocks, parse_diff_per_file
 from ._hunks import AnchoredPlan, HunkDecision, apply_anchored, plan_anchored
 from ._lazy import lazy_names
+from ._partial import HunkReport, PartialResult, apply_partial
 from .env import DEFAULT_BASE_URL, DEFAULT_MODEL, get_env, set_env
 
 if TYPE_CHECKING:
@@ -132,6 +133,9 @@ __all__ = [
     "plan_anchored",
     "AnchoredPlan",
     "HunkDecision",
+    "apply_partial",
+    "PartialResult",
+    "HunkReport",
     "PatchError",
     "build_environment",
     "call_llm",

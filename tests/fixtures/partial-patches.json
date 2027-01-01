@@ -1,0 +1,1940 @@
+{
+  "cases": [
+    {
+      "id": "a bare hunk is applied beside a stale one",
+      "original": {
+        "f": "let speed = 1;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n"
+      },
+      "diff": "--- a/f\n+++ b/f\n@@\n-let speed = 1;\n+let speed = 9;\n@@ -40,3 +40,3 @@\n const gone = 1;\n-const missing = 2;\n+const missing = 3;\n const also = 4;\n",
+      "files": {
+        "f": "let speed = 9;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n"
+      },
+      "hunks": [
+        {
+          "path": "f",
+          "index": 1,
+          "text": "@@\n-let speed = 1;\n+let speed = 9;",
+          "status": "applied",
+          "method": "exact",
+          "line": 1,
+          "places": [1]
+        },
+        {
+          "path": "f",
+          "index": 2,
+          "text": "@@ -40,3 +40,3 @@\n const gone = 1;\n-const missing = 2;\n+const missing = 3;\n const also = 4;",
+          "status": "refused",
+          "declared": 40,
+          "code": "no_match",
+          "reason": "no_anchor"
+        }
+      ],
+      "refusedPatch": "--- a/f\n+++ b/f\n@@ -40,3 +40,3 @@\n const gone = 1;\n-const missing = 2;\n+const missing = 3;\n const also = 4;\n"
+    },
+    {
+      "id": "a stale hunk does not stop the one below it",
+      "original": {
+        "f": "let speed = 1;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n"
+      },
+      "diff": "--- a/f\n+++ b/f\n@@ -40,3 +40,3 @@\n const gone = 1;\n-const missing = 2;\n+const missing = 3;\n const also = 4;\n@@\n-let speed = 1;\n+let speed = 9;\n",
+      "files": {
+        "f": "let speed = 9;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n"
+      },
+      "hunks": [
+        {
+          "path": "f",
+          "index": 1,
+          "text": "@@ -40,3 +40,3 @@\n const gone = 1;\n-const missing = 2;\n+const missing = 3;\n const also = 4;",
+          "status": "refused",
+          "declared": 40,
+          "code": "no_match",
+          "reason": "no_anchor"
+        },
+        {
+          "path": "f",
+          "index": 2,
+          "text": "@@\n-let speed = 1;\n+let speed = 9;",
+          "status": "applied",
+          "method": "exact",
+          "line": 1,
+          "places": [1]
+        }
+      ],
+      "refusedPatch": "--- a/f\n+++ b/f\n@@ -40,3 +40,3 @@\n const gone = 1;\n-const missing = 2;\n+const missing = 3;\n const also = 4;\n"
+    },
+    {
+      "id": "the lines of an earlier hunk move a later one",
+      "original": {
+        "f": "let lives = 3;\nclass Hero {\n  hit() {\n    this.hp -= 1;\n  }\n}\n\nclass Goblin {\n  hit() {\n    this.hp -= 1;\n  }\n}\n"
+      },
+      "diff": "--- a/f\n+++ b/f\n@@ -1,1 +1,3 @@\n let lives = 3;\n+let a = 1;\n+let b = 2;\n@@ -9,3 +11,3 @@\n   hit() {\n-    this.hp -= 1;\n+    this.hp -= 2;\n   }\n",
+      "files": {
+        "f": "let lives = 3;\nlet a = 1;\nlet b = 2;\nclass Hero {\n  hit() {\n    this.hp -= 1;\n  }\n}\n\nclass Goblin {\n  hit() {\n    this.hp -= 2;\n  }\n}\n"
+      },
+      "hunks": [
+        {
+          "path": "f",
+          "index": 1,
+          "text": "@@ -1,1 +1,3 @@\n let lives = 3;\n+let a = 1;\n+let b = 2;",
+          "status": "applied",
+          "method": "exact",
+          "line": 1,
+          "declared": 1,
+          "offset": 0,
+          "places": [1]
+        },
+        {
+          "path": "f",
+          "index": 2,
+          "text": "@@ -9,3 +11,3 @@\n   hit() {\n-    this.hp -= 1;\n+    this.hp -= 2;\n   }",
+          "status": "applied",
+          "method": "exact",
+          "line": 11,
+          "declared": 11,
+          "offset": 0,
+          "places": [5, 11]
+        }
+      ],
+      "refusedPatch": ""
+    },
+    {
+      "id": "the exact line number chooses a copy",
+      "original": {
+        "f": "let lives = 3;\nclass Hero {\n  hit() {\n    this.hp -= 1;\n  }\n}\n\nclass Goblin {\n  hit() {\n    this.hp -= 1;\n  }\n}\n"
+      },
+      "diff": "--- a/f\n+++ b/f\n@@ -3,3 +3,3 @@\n   hit() {\n-    this.hp -= 1;\n+    this.hp -= 2;\n   }\n",
+      "files": {
+        "f": "let lives = 3;\nclass Hero {\n  hit() {\n    this.hp -= 2;\n  }\n}\n\nclass Goblin {\n  hit() {\n    this.hp -= 1;\n  }\n}\n"
+      },
+      "hunks": [
+        {
+          "path": "f",
+          "index": 1,
+          "text": "@@ -3,3 +3,3 @@\n   hit() {\n-    this.hp -= 1;\n+    this.hp -= 2;\n   }",
+          "status": "applied",
+          "method": "exact",
+          "line": 3,
+          "declared": 3,
+          "offset": 0,
+          "places": [3, 9]
+        }
+      ],
+      "refusedPatch": ""
+    },
+    {
+      "id": "a wrong line number leaves both copies as places",
+      "original": {
+        "f": "let lives = 3;\nclass Hero {\n  hit() {\n    this.hp -= 1;\n  }\n}\n\nclass Goblin {\n  hit() {\n    this.hp -= 1;\n  }\n}\n"
+      },
+      "diff": "--- a/f\n+++ b/f\n@@ -5,3 +5,3 @@\n   hit() {\n-    this.hp -= 1;\n+    this.hp -= 2;\n   }\n",
+      "files": {
+        "f": "let lives = 3;\nclass Hero {\n  hit() {\n    this.hp -= 1;\n  }\n}\n\nclass Goblin {\n  hit() {\n    this.hp -= 1;\n  }\n}\n"
+      },
+      "hunks": [
+        {
+          "path": "f",
+          "index": 1,
+          "text": "@@ -5,3 +5,3 @@\n   hit() {\n-    this.hp -= 1;\n+    this.hp -= 2;\n   }",
+          "status": "refused",
+          "declared": 5,
+          "places": [3, 9],
+          "code": "ambiguous",
+          "reason": "ambiguous_match"
+        }
+      ],
+      "refusedPatch": "--- a/f\n+++ b/f\n@@ -5,3 +5,3 @@\n   hit() {\n-    this.hp -= 1;\n+    this.hp -= 2;\n   }\n"
+    },
+    {
+      "id": "two copies without a line number, and a hunk above them",
+      "original": {
+        "f": "let lives = 3;\nclass Hero {\n  hit() {\n    this.hp -= 1;\n  }\n}\n\nclass Goblin {\n  hit() {\n    this.hp -= 1;\n  }\n}\n"
+      },
+      "diff": "--- a/f\n+++ b/f\n@@\n-let lives = 3;\n+let lives = 5;\n+let more = 1;\n@@\n   hit() {\n-    this.hp -= 1;\n+    this.hp -= 2;\n   }\n",
+      "files": {
+        "f": "let lives = 5;\nlet more = 1;\nclass Hero {\n  hit() {\n    this.hp -= 1;\n  }\n}\n\nclass Goblin {\n  hit() {\n    this.hp -= 1;\n  }\n}\n"
+      },
+      "hunks": [
+        {
+          "path": "f",
+          "index": 1,
+          "text": "@@\n-let lives = 3;\n+let lives = 5;\n+let more = 1;",
+          "status": "applied",
+          "method": "exact",
+          "line": 1,
+          "places": [1]
+        },
+        {
+          "path": "f",
+          "index": 2,
+          "text": "@@\n   hit() {\n-    this.hp -= 1;\n+    this.hp -= 2;\n   }",
+          "status": "refused",
+          "places": [4, 10],
+          "code": "ambiguous",
+          "reason": "ambiguous_match"
+        }
+      ],
+      "refusedPatch": "--- a/f\n+++ b/f\n@@\n   hit() {\n-    this.hp -= 1;\n+    this.hp -= 2;\n   }\n"
+    },
+    {
+      "id": "a label chooses a copy",
+      "original": {
+        "f": "let lives = 3;\nclass Hero {\n  hit() {\n    this.hp -= 1;\n  }\n}\n\nclass Goblin {\n  hit() {\n    this.hp -= 1;\n  }\n}\n"
+      },
+      "diff": "--- a/f\n+++ b/f\n@@ class Goblin {\n   hit() {\n-    this.hp -= 1;\n+    this.hp -= 2;\n   }\n",
+      "files": {
+        "f": "let lives = 3;\nclass Hero {\n  hit() {\n    this.hp -= 1;\n  }\n}\n\nclass Goblin {\n  hit() {\n    this.hp -= 2;\n  }\n}\n"
+      },
+      "hunks": [
+        {
+          "path": "f",
+          "index": 1,
+          "text": "@@ class Goblin {\n   hit() {\n-    this.hp -= 1;\n+    this.hp -= 2;\n   }",
+          "status": "applied",
+          "method": "exact",
+          "line": 9,
+          "places": [3, 9]
+        }
+      ],
+      "refusedPatch": ""
+    },
+    {
+      "id": "a label that fits no copy",
+      "original": {
+        "f": "let lives = 3;\nclass Hero {\n  hit() {\n    this.hp -= 1;\n  }\n}\n\nclass Goblin {\n  hit() {\n    this.hp -= 1;\n  }\n}\n"
+      },
+      "diff": "--- a/f\n+++ b/f\n@@ class Boss {\n   hit() {\n-    this.hp -= 1;\n+    this.hp -= 2;\n   }\n",
+      "files": {
+        "f": "let lives = 3;\nclass Hero {\n  hit() {\n    this.hp -= 1;\n  }\n}\n\nclass Goblin {\n  hit() {\n    this.hp -= 1;\n  }\n}\n"
+      },
+      "hunks": [
+        {
+          "path": "f",
+          "index": 1,
+          "text": "@@ class Boss {\n   hit() {\n-    this.hp -= 1;\n+    this.hp -= 2;\n   }",
+          "status": "refused",
+          "places": [3, 9],
+          "code": "ambiguous",
+          "reason": "ambiguous_match"
+        }
+      ],
+      "refusedPatch": "--- a/f\n+++ b/f\n@@ class Boss {\n   hit() {\n-    this.hp -= 1;\n+    this.hp -= 2;\n   }\n"
+    },
+    {
+      "id": "numbered hunks out of order",
+      "original": {
+        "f": "let lives = 3;\nclass Hero {\n  hit() {\n    this.hp -= 1;\n  }\n}\n\nclass Goblin {\n  hit() {\n    this.hp -= 1;\n  }\n}\n"
+      },
+      "diff": "--- a/f\n+++ b/f\n@@ -9,3 +9,3 @@\n   hit() {\n-    this.hp -= 1;\n+    this.hp -= 2;\n   }\n@@ -3,3 +3,3 @@\n   hit() {\n-    this.hp -= 1;\n+    this.hp -= 2;\n   }\n",
+      "files": {
+        "f": "let lives = 3;\nclass Hero {\n  hit() {\n    this.hp -= 2;\n  }\n}\n\nclass Goblin {\n  hit() {\n    this.hp -= 2;\n  }\n}\n"
+      },
+      "hunks": [
+        {
+          "path": "f",
+          "index": 1,
+          "text": "@@ -9,3 +9,3 @@\n   hit() {\n-    this.hp -= 1;\n+    this.hp -= 2;\n   }",
+          "status": "applied",
+          "method": "exact",
+          "line": 9,
+          "declared": 9,
+          "offset": 0,
+          "places": [3, 9]
+        },
+        {
+          "path": "f",
+          "index": 2,
+          "text": "@@ -3,3 +3,3 @@\n   hit() {\n-    this.hp -= 1;\n+    this.hp -= 2;\n   }",
+          "status": "applied",
+          "method": "exact",
+          "line": 3,
+          "declared": 3,
+          "offset": 0,
+          "places": [3, 9]
+        }
+      ],
+      "refusedPatch": ""
+    },
+    {
+      "id": "other whitespace",
+      "original": {
+        "f": "let speed = 1;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n"
+      },
+      "diff": "--- a/f\n+++ b/f\n@@ -4,2 +4,2 @@\n function jump()  {\n-\thero.y -= 2;\n+\thero.y -= 3;\n",
+      "files": {
+        "f": "let speed = 1;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 3;\n}\n"
+      },
+      "hunks": [
+        {
+          "path": "f",
+          "index": 1,
+          "text": "@@ -4,2 +4,2 @@\n function jump()  {\n-\thero.y -= 2;\n+\thero.y -= 3;",
+          "status": "applied",
+          "method": "whitespace",
+          "line": 4,
+          "declared": 4,
+          "offset": 0,
+          "places": [4]
+        }
+      ],
+      "refusedPatch": ""
+    },
+    {
+      "id": "renamed names",
+      "original": {
+        "f": "function jump(hero) {\n  hero.y -= 2;\n  return 1;\n}\n"
+      },
+      "diff": "--- a/f\n+++ b/f\n@@ -1,4 +1,4 @@\n function jump(player) {\n   player.y -= 2;\n-  return 1;\n+  return player.y;\n }\n",
+      "files": {
+        "f": "function jump(hero) {\n  hero.y -= 2;\n  return hero.y;\n}\n"
+      },
+      "hunks": [
+        {
+          "path": "f",
+          "index": 1,
+          "text": "@@ -1,4 +1,4 @@\n function jump(player) {\n   player.y -= 2;\n-  return 1;\n+  return player.y;\n }",
+          "status": "applied",
+          "method": "names",
+          "line": 1,
+          "declared": 1,
+          "offset": 0,
+          "places": [1],
+          "names": [
+            [
+              "player",
+              "hero"
+            ]
+          ]
+        }
+      ],
+      "refusedPatch": ""
+    },
+    {
+      "id": "names in the context of an insertion",
+      "original": {
+        "f": "function jump(hero) {\n  hero.y -= 2;\n  return;\n}\n"
+      },
+      "diff": "--- a/f\n+++ b/f\n@@ -1,4 +1,5 @@\n function jump(player) {\n   player.y -= 2;\n+  player.air = true;\n   return;\n }\n",
+      "files": {
+        "f": "function jump(hero) {\n  hero.y -= 2;\n  hero.air = true;\n  return;\n}\n"
+      },
+      "hunks": [
+        {
+          "path": "f",
+          "index": 1,
+          "text": "@@ -1,4 +1,5 @@\n function jump(player) {\n   player.y -= 2;\n+  player.air = true;\n   return;\n }",
+          "status": "applied",
+          "method": "names",
+          "line": 1,
+          "declared": 1,
+          "offset": 0,
+          "places": [1],
+          "names": [
+            [
+              "player",
+              "hero"
+            ]
+          ]
+        }
+      ],
+      "refusedPatch": ""
+    },
+    {
+      "id": "renamed names in two places",
+      "original": {
+        "f": "left() {\n  enemy.x -= 1;\n  enemy.age += 1;\n}\nright() {\n  enemy.x -= 1;\n  enemy.age += 1;\n}\n"
+      },
+      "diff": "--- a/f\n+++ b/f\n@@ -1,2 +1,3 @@\n   foe.x -= 1;\n+  flash(foe);\n   enemy.age += 1;\n",
+      "files": {
+        "f": "left() {\n  enemy.x -= 1;\n  enemy.age += 1;\n}\nright() {\n  enemy.x -= 1;\n  enemy.age += 1;\n}\n"
+      },
+      "hunks": [
+        {
+          "path": "f",
+          "index": 1,
+          "text": "@@ -1,2 +1,3 @@\n   foe.x -= 1;\n+  flash(foe);\n   enemy.age += 1;",
+          "status": "refused",
+          "declared": 1,
+          "places": [2, 6],
+          "code": "ambiguous",
+          "reason": "ambiguous_match"
+        }
+      ],
+      "refusedPatch": "--- a/f\n+++ b/f\n@@ -1,2 +1,3 @@\n   foe.x -= 1;\n+  flash(foe);\n   enemy.age += 1;\n"
+    },
+    {
+      "id": "a stale context row",
+      "original": {
+        "f": "let speed = 1;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n"
+      },
+      "diff": "--- a/f\n+++ b/f\n@@ -1,3 +1,3 @@\n let speed = 4;\n-let lives = 3;\n+let lives = 5;\n \n",
+      "files": {
+        "f": "let speed = 1;\nlet lives = 5;\n\nfunction jump() {\n  hero.y -= 2;\n}\n"
+      },
+      "hunks": [
+        {
+          "path": "f",
+          "index": 1,
+          "text": "@@ -1,3 +1,3 @@\n let speed = 4;\n-let lives = 3;\n+let lives = 5;\n ",
+          "status": "applied",
+          "method": "context",
+          "line": 1,
+          "declared": 1,
+          "offset": 0,
+          "places": [1]
+        }
+      ],
+      "refusedPatch": ""
+    },
+    {
+      "id": "a comment that the hunk leaves out",
+      "original": {
+        "f": "one\n// a note\ntwo\n"
+      },
+      "diff": "--- a/f\n+++ b/f\n@@ -1,2 +1,2 @@\n one\n-two\n+TWO\n",
+      "files": {
+        "f": "one\n// a note\nTWO\n"
+      },
+      "hunks": [
+        {
+          "path": "f",
+          "index": 1,
+          "text": "@@ -1,2 +1,2 @@\n one\n-two\n+TWO",
+          "status": "applied",
+          "method": "context",
+          "line": 2,
+          "declared": 1,
+          "offset": 1,
+          "places": [2]
+        }
+      ],
+      "refusedPatch": ""
+    },
+    {
+      "id": "only exact",
+      "original": {
+        "f": "let speed = 1;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n"
+      },
+      "diff": "--- a/f\n+++ b/f\n@@ -4,2 +4,2 @@\n function jump()  {\n-\thero.y -= 2;\n+\thero.y -= 3;\n@@\n-let speed = 1;\n+let speed = 9;\n",
+      "accept": [],
+      "files": {
+        "f": "let speed = 9;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n"
+      },
+      "hunks": [
+        {
+          "path": "f",
+          "index": 1,
+          "text": "@@ -4,2 +4,2 @@\n function jump()  {\n-\thero.y -= 2;\n+\thero.y -= 3;",
+          "status": "refused",
+          "method": "whitespace",
+          "declared": 4,
+          "places": [4],
+          "code": "no_match",
+          "reason": "not_accepted"
+        },
+        {
+          "path": "f",
+          "index": 2,
+          "text": "@@\n-let speed = 1;\n+let speed = 9;",
+          "status": "applied",
+          "method": "exact",
+          "line": 1,
+          "places": [1]
+        }
+      ],
+      "refusedPatch": "--- a/f\n+++ b/f\n@@ -4,2 +4,2 @@\n function jump()  {\n-\thero.y -= 2;\n+\thero.y -= 3;\n"
+    },
+    {
+      "id": "exact and whitespace, without names",
+      "original": {
+        "f": "function jump(hero) {\n  hero.y -= 2;\n  return 1;\n}\n"
+      },
+      "diff": "--- a/f\n+++ b/f\n@@ -1,4 +1,4 @@\n function jump(player) {\n   player.y -= 2;\n-  return 1;\n+  return player.y;\n }\n",
+      "accept": [
+        "whitespace"
+      ],
+      "files": {
+        "f": "function jump(hero) {\n  hero.y -= 2;\n  return 1;\n}\n"
+      },
+      "hunks": [
+        {
+          "path": "f",
+          "index": 1,
+          "text": "@@ -1,4 +1,4 @@\n function jump(player) {\n   player.y -= 2;\n-  return 1;\n+  return player.y;\n }",
+          "status": "refused",
+          "method": "names",
+          "declared": 1,
+          "places": [1],
+          "code": "no_match",
+          "reason": "not_accepted"
+        }
+      ],
+      "refusedPatch": "--- a/f\n+++ b/f\n@@ -1,4 +1,4 @@\n function jump(player) {\n   player.y -= 2;\n-  return 1;\n+  return player.y;\n }\n"
+    },
+    {
+      "id": "a line number alone is refused",
+      "original": {
+        "f": "let speed = 1;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n"
+      },
+      "diff": "--- a/f\n+++ b/f\n@@ -1,0 +2,1 @@\n+let a = 1;\n",
+      "files": {
+        "f": "let speed = 1;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n"
+      },
+      "hunks": [
+        {
+          "path": "f",
+          "index": 1,
+          "text": "@@ -1,0 +2,1 @@\n+let a = 1;",
+          "status": "refused",
+          "method": "line_number",
+          "declared": 2,
+          "places": [2],
+          "code": "no_match",
+          "reason": "not_accepted"
+        }
+      ],
+      "refusedPatch": "--- a/f\n+++ b/f\n@@ -1,0 +2,1 @@\n+let a = 1;\n"
+    },
+    {
+      "id": "a line number alone is accepted on request",
+      "original": {
+        "f": "let speed = 1;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n"
+      },
+      "diff": "--- a/f\n+++ b/f\n@@ -1,0 +2,1 @@\n+let a = 1;\n@@ -6,0 +8,1 @@\n+let b = 1;\n",
+      "accept": [
+        "line_number"
+      ],
+      "files": {
+        "f": "let speed = 1;\nlet a = 1;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\nlet b = 1;\n"
+      },
+      "hunks": [
+        {
+          "path": "f",
+          "index": 1,
+          "text": "@@ -1,0 +2,1 @@\n+let a = 1;",
+          "status": "applied",
+          "method": "line_number",
+          "line": 2,
+          "declared": 2,
+          "offset": 0,
+          "places": [2]
+        },
+        {
+          "path": "f",
+          "index": 2,
+          "text": "@@ -6,0 +8,1 @@\n+let b = 1;",
+          "status": "applied",
+          "method": "line_number",
+          "line": 8,
+          "declared": 8,
+          "offset": 0,
+          "places": [8]
+        }
+      ],
+      "refusedPatch": ""
+    },
+    {
+      "id": "the result is already there",
+      "original": {
+        "f": "let speed = 1;\nlet lives = 3;\n"
+      },
+      "diff": "--- a/f\n+++ b/f\n@@ -1,2 +1,2 @@\n-let speed = 0;\n+let speed = 1;\n let lives = 3;\n",
+      "files": {
+        "f": "let speed = 1;\nlet lives = 3;\n"
+      },
+      "hunks": [
+        {
+          "path": "f",
+          "index": 1,
+          "text": "@@ -1,2 +1,2 @@\n-let speed = 0;\n+let speed = 1;\n let lives = 3;",
+          "status": "refused",
+          "declared": 1,
+          "code": "no_match",
+          "reason": "deletion_mismatch"
+        }
+      ],
+      "refusedPatch": "--- a/f\n+++ b/f\n@@ -1,2 +1,2 @@\n-let speed = 0;\n+let speed = 1;\n let lives = 3;\n"
+    },
+    {
+      "id": "a full result with context on both sides is already there",
+      "original": {
+        "f": "let speed = 1;\nlet lives = 3;\nlet score = 0;\n"
+      },
+      "diff": "--- a/f\n+++ b/f\n@@ -1,3 +1,3 @@\n let speed = 1;\n-let lives = 2;\n+let lives = 3;\n let score = 0;\n",
+      "files": {
+        "f": "let speed = 1;\nlet lives = 3;\nlet score = 0;\n"
+      },
+      "hunks": [
+        {
+          "path": "f",
+          "index": 1,
+          "text": "@@ -1,3 +1,3 @@\n let speed = 1;\n-let lives = 2;\n+let lives = 3;\n let score = 0;",
+          "status": "already_there",
+          "line": 1,
+          "declared": 1,
+          "offset": 0,
+          "places": [1]
+        }
+      ],
+      "refusedPatch": ""
+    },
+    {
+      "id": "a result of brackets alone does not show that the change is there",
+      "original": {
+        "f": "a {\n  b {\n    c();\n  }\n  return 2;\n}\nd {\n  e {\n    f();\n  }\n}\n"
+      },
+      "diff": "--- a/f\n+++ b/f\n@@ -4,3 +4,2 @@\n   }\n-  return 1;\n }\n",
+      "files": {
+        "f": "a {\n  b {\n    c();\n  }\n  return 2;\n}\nd {\n  e {\n    f();\n  }\n}\n"
+      },
+      "hunks": [
+        {
+          "path": "f",
+          "index": 1,
+          "text": "@@ -4,3 +4,2 @@\n   }\n-  return 1;\n }",
+          "status": "refused",
+          "declared": 4,
+          "places": [10],
+          "code": "ambiguous",
+          "reason": "maybe_already_there"
+        }
+      ],
+      "refusedPatch": "--- a/f\n+++ b/f\n@@ -4,3 +4,2 @@\n   }\n-  return 1;\n }\n"
+    },
+    {
+      "id": "a hunk that changes nothing",
+      "original": {
+        "f": "let speed = 1;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n"
+      },
+      "diff": "--- a/f\n+++ b/f\n@@ -1,2 +1,2 @@\n let speed = 1;\n let lives = 3;\n@@\n-let lives = 3;\n+let lives = 3;\n",
+      "files": {
+        "f": "let speed = 1;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n"
+      },
+      "hunks": [
+        {
+          "path": "f",
+          "index": 1,
+          "text": "@@ -1,2 +1,2 @@\n let speed = 1;\n let lives = 3;",
+          "status": "already_there",
+          "declared": 1
+        },
+        {
+          "path": "f",
+          "index": 2,
+          "text": "@@\n-let lives = 3;\n+let lives = 3;",
+          "status": "already_there"
+        }
+      ],
+      "refusedPatch": ""
+    },
+    {
+      "id": "added lines that may already be there",
+      "original": {
+        "f": "let speed = 1;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n"
+      },
+      "diff": "--- a/f\n+++ b/f\n@@ -1,1 +1,2 @@\n let speed = 1;\n+let lives = 3;\n",
+      "files": {
+        "f": "let speed = 1;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n"
+      },
+      "hunks": [
+        {
+          "path": "f",
+          "index": 1,
+          "text": "@@ -1,1 +1,2 @@\n let speed = 1;\n+let lives = 3;",
+          "status": "refused",
+          "declared": 1,
+          "places": [1],
+          "code": "ambiguous",
+          "reason": "maybe_already_there"
+        }
+      ],
+      "refusedPatch": "--- a/f\n+++ b/f\n@@ -1,1 +1,2 @@\n let speed = 1;\n+let lives = 3;\n"
+    },
+    {
+      "id": "changed rows above the first @@ line",
+      "original": {
+        "f": "let speed = 1;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n"
+      },
+      "diff": "--- a/f\n+++ b/f\n-let speed = 1;\n+let speed = 9;\n@@ -5,1 +5,1 @@\n-  hero.y -= 2;\n+  hero.y -= 3;\n",
+      "files": {
+        "f": "let speed = 9;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 3;\n}\n"
+      },
+      "hunks": [
+        {
+          "path": "f",
+          "index": 1,
+          "text": "-let speed = 1;\n+let speed = 9;",
+          "status": "applied",
+          "method": "exact",
+          "line": 1,
+          "places": [1]
+        },
+        {
+          "path": "f",
+          "index": 2,
+          "text": "@@ -5,1 +5,1 @@\n-  hero.y -= 2;\n+  hero.y -= 3;",
+          "status": "applied",
+          "method": "exact",
+          "line": 5,
+          "declared": 5,
+          "offset": 0,
+          "places": [5]
+        }
+      ],
+      "refusedPatch": ""
+    },
+    {
+      "id": "any text after @@",
+      "original": {
+        "f": "let speed = 1;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n"
+      },
+      "diff": "--- a/f\n+++ b/f\n@@ ... @@\n-let speed = 1;\n+let speed = 9;\n@@ function jump() {\n-  hero.y -= 2;\n+  hero.y -= 3;\n",
+      "files": {
+        "f": "let speed = 9;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 3;\n}\n"
+      },
+      "hunks": [
+        {
+          "path": "f",
+          "index": 1,
+          "text": "@@ ... @@\n-let speed = 1;\n+let speed = 9;",
+          "status": "applied",
+          "method": "exact",
+          "line": 1,
+          "places": [1]
+        },
+        {
+          "path": "f",
+          "index": 2,
+          "text": "@@ function jump() {\n-  hero.y -= 2;\n+  hero.y -= 3;",
+          "status": "applied",
+          "method": "exact",
+          "line": 5,
+          "places": [5]
+        }
+      ],
+      "refusedPatch": ""
+    },
+    {
+      "id": "hunks for a missing file",
+      "original": {
+        "f": "let speed = 1;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n"
+      },
+      "diff": "--- a/gone\n+++ b/gone\n@@\n-let speed = 1;\n+let speed = 9;\n@@ -40,3 +40,3 @@\n const gone = 1;\n-const missing = 2;\n+const missing = 3;\n const also = 4;\n--- a/f\n+++ b/f\n@@\n-let speed = 1;\n+let speed = 9;\n",
+      "files": {
+        "f": "let speed = 9;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n"
+      },
+      "hunks": [
+        {
+          "path": "gone",
+          "index": 1,
+          "text": "@@\n-let speed = 1;\n+let speed = 9;",
+          "status": "refused",
+          "code": "missing_file",
+          "reason": "missing_file"
+        },
+        {
+          "path": "gone",
+          "index": 2,
+          "text": "@@ -40,3 +40,3 @@\n const gone = 1;\n-const missing = 2;\n+const missing = 3;\n const also = 4;",
+          "status": "refused",
+          "declared": 40,
+          "code": "missing_file",
+          "reason": "missing_file"
+        },
+        {
+          "path": "f",
+          "index": 1,
+          "text": "@@\n-let speed = 1;\n+let speed = 9;",
+          "status": "applied",
+          "method": "exact",
+          "line": 1,
+          "places": [1]
+        }
+      ],
+      "refusedPatch": "--- a/gone\n+++ b/gone\n@@\n-let speed = 1;\n+let speed = 9;\n@@ -40,3 +40,3 @@\n const gone = 1;\n-const missing = 2;\n+const missing = 3;\n const also = 4;\n"
+    },
+    {
+      "id": "an unsafe path",
+      "original": {
+        "f": "let speed = 1;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n"
+      },
+      "diff": "--- a/../f\n+++ b/../f\n@@\n-let speed = 1;\n+let speed = 9;\n--- a/f\n+++ b/f\n@@\n-let speed = 1;\n+let speed = 9;\n",
+      "files": {
+        "f": "let speed = 9;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n"
+      },
+      "hunks": [
+        {
+          "path": "../f",
+          "index": 1,
+          "text": "@@\n-let speed = 1;\n+let speed = 9;",
+          "status": "refused",
+          "code": "unsafe_path",
+          "reason": "unsafe_path"
+        },
+        {
+          "path": "f",
+          "index": 1,
+          "text": "@@\n-let speed = 1;\n+let speed = 9;",
+          "status": "applied",
+          "method": "exact",
+          "line": 1,
+          "places": [1]
+        }
+      ],
+      "refusedPatch": "--- a/../f\n+++ b/../f\n@@\n-let speed = 1;\n+let speed = 9;\n"
+    },
+    {
+      "id": "no file header and one file",
+      "original": {
+        "f": "let speed = 1;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n"
+      },
+      "diff": "@@\n-let speed = 1;\n+let speed = 9;\n@@ -40,3 +40,3 @@\n const gone = 1;\n-const missing = 2;\n+const missing = 3;\n const also = 4;\n",
+      "files": {
+        "f": "let speed = 9;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n"
+      },
+      "hunks": [
+        {
+          "path": "f",
+          "index": 1,
+          "text": "@@\n-let speed = 1;\n+let speed = 9;",
+          "status": "applied",
+          "method": "exact",
+          "line": 1,
+          "places": [1]
+        },
+        {
+          "path": "f",
+          "index": 2,
+          "text": "@@ -40,3 +40,3 @@\n const gone = 1;\n-const missing = 2;\n+const missing = 3;\n const also = 4;",
+          "status": "refused",
+          "declared": 40,
+          "code": "no_match",
+          "reason": "no_anchor"
+        }
+      ],
+      "refusedPatch": "--- a/f\n+++ b/f\n@@ -40,3 +40,3 @@\n const gone = 1;\n-const missing = 2;\n+const missing = 3;\n const also = 4;\n"
+    },
+    {
+      "id": "no file header and two files",
+      "original": {
+        "f": "let speed = 1;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n",
+        "g": "let speed = 1;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n"
+      },
+      "diff": "@@\n-let speed = 1;\n+let speed = 9;\n@@ -40,3 +40,3 @@\n const gone = 1;\n-const missing = 2;\n+const missing = 3;\n const also = 4;\n--- a/f\n+++ b/f\n@@\n-let speed = 1;\n+let speed = 9;\n",
+      "files": {
+        "f": "let speed = 9;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n",
+        "g": "let speed = 1;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n"
+      },
+      "hunks": [
+        {
+          "index": 1,
+          "text": "@@\n-let speed = 1;\n+let speed = 9;",
+          "status": "refused",
+          "code": "invalid_patch",
+          "reason": "no_file_header"
+        },
+        {
+          "index": 2,
+          "text": "@@ -40,3 +40,3 @@\n const gone = 1;\n-const missing = 2;\n+const missing = 3;\n const also = 4;",
+          "status": "refused",
+          "declared": 40,
+          "code": "invalid_patch",
+          "reason": "no_file_header"
+        },
+        {
+          "path": "f",
+          "index": 1,
+          "text": "@@\n-let speed = 1;\n+let speed = 9;",
+          "status": "applied",
+          "method": "exact",
+          "line": 1,
+          "places": [1]
+        }
+      ],
+      "refusedPatch": "@@\n-let speed = 1;\n+let speed = 9;\n@@ -40,3 +40,3 @@\n const gone = 1;\n-const missing = 2;\n+const missing = 3;\n const also = 4;\n"
+    },
+    {
+      "id": "added rows need a file name",
+      "original": {
+        "f": ""
+      },
+      "diff": "@@ -0,0 +1 @@\n+let speed = 1;\n",
+      "files": {
+        "f": ""
+      },
+      "hunks": [
+        {
+          "index": 1,
+          "text": "@@ -0,0 +1 @@\n+let speed = 1;",
+          "status": "refused",
+          "declared": 1,
+          "code": "invalid_patch",
+          "reason": "no_file_header"
+        }
+      ],
+      "refusedPatch": "@@ -0,0 +1 @@\n+let speed = 1;\n"
+    },
+    {
+      "id": "create, replace and delete",
+      "original": {
+        "f": "let speed = 1;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n",
+        "old": "x\n",
+        "kept": "x\ny\n"
+      },
+      "diff": "--- /dev/null\n+++ b/new\n@@ -0,0 +1,2 @@\n+one\n+two\n--- /dev/null\n+++ b/f\n@@ -0,0 +1 @@\n+one\n--- a/old\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n--- a/kept\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n",
+      "files": {
+        "f": "let speed = 1;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n",
+        "kept": "x\ny\n",
+        "new": "one\ntwo\n"
+      },
+      "hunks": [
+        {
+          "path": "new",
+          "index": 1,
+          "text": "@@ -0,0 +1,2 @@\n+one\n+two",
+          "status": "applied",
+          "method": "exact",
+          "line": 1,
+          "places": [1]
+        },
+        {
+          "path": "f",
+          "index": 1,
+          "text": "@@ -0,0 +1 @@\n+one",
+          "status": "refused",
+          "code": "already_exists",
+          "reason": "already_exists"
+        },
+        {
+          "path": "old",
+          "index": 1,
+          "text": "@@ -1 +0,0 @@\n-x",
+          "status": "applied",
+          "method": "exact"
+        },
+        {
+          "path": "kept",
+          "index": 1,
+          "text": "@@ -1 +0,0 @@\n-x",
+          "status": "refused",
+          "code": "incomplete_deletion",
+          "reason": "incomplete_deletion"
+        }
+      ],
+      "refusedPatch": "--- /dev/null\n+++ b/f\n@@ -0,0 +1 @@\n+one\n--- a/kept\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n"
+    },
+    {
+      "id": "a created file that is there already",
+      "original": {
+        "f": "one\n"
+      },
+      "diff": "--- /dev/null\n+++ b/f\n@@ -0,0 +1 @@\n+one\n",
+      "files": {
+        "f": "one\n"
+      },
+      "hunks": [
+        {
+          "path": "f",
+          "index": 1,
+          "text": "@@ -0,0 +1 @@\n+one",
+          "status": "already_there",
+          "line": 1,
+          "places": [1]
+        }
+      ],
+      "refusedPatch": ""
+    },
+    {
+      "id": "an edit of a file that the reply creates",
+      "original": {},
+      "diff": "--- /dev/null\n+++ b/new\n@@ -0,0 +1,2 @@\n+one\n+two\n--- a/new\n+++ b/new\n@@ -1,2 +1,3 @@\n+zero\n one\n two\n",
+      "files": {
+        "new": "zero\none\ntwo\n"
+      },
+      "hunks": [
+        {
+          "path": "new",
+          "index": 1,
+          "text": "@@ -0,0 +1,2 @@\n+one\n+two",
+          "status": "applied",
+          "method": "exact",
+          "line": 2,
+          "places": [2]
+        },
+        {
+          "path": "new",
+          "index": 2,
+          "text": "@@ -1,2 +1,3 @@\n+zero\n one\n two",
+          "status": "applied",
+          "method": "exact",
+          "line": 1,
+          "declared": 1,
+          "offset": 0,
+          "places": [1]
+        }
+      ],
+      "refusedPatch": ""
+    },
+    {
+      "id": "a rename stops no other file",
+      "original": {
+        "f": "let speed = 1;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n",
+        "h": "let speed = 1;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n"
+      },
+      "diff": "diff --git a/f b/g\nsimilarity index 90%\nrename from f\nrename to g\n--- a/f\n+++ b/g\n@@ -1 +1 @@\n-let speed = 1;\n+let speed = 9;\n--- a/h\n+++ b/h\n@@\n-let speed = 1;\n+let speed = 9;\n",
+      "files": {
+        "f": "let speed = 1;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n",
+        "h": "let speed = 9;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n"
+      },
+      "hunks": [
+        {
+          "index": 1,
+          "text": "@@ -1 +1 @@\n-let speed = 1;\n+let speed = 9;",
+          "status": "refused",
+          "declared": 1,
+          "code": "invalid_patch",
+          "reason": "unsupported_section"
+        },
+        {
+          "path": "h",
+          "index": 1,
+          "text": "@@\n-let speed = 1;\n+let speed = 9;",
+          "status": "applied",
+          "method": "exact",
+          "line": 1,
+          "places": [1]
+        }
+      ],
+      "refusedPatch": "diff --git a/f b/g\nsimilarity index 90%\nrename from f\nrename to g\n--- a/f\n+++ b/g\n@@ -1 +1 @@\n-let speed = 1;\n+let speed = 9;\n"
+    },
+    {
+      "id": "a header without a hunk",
+      "original": {
+        "f": "let speed = 1;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n",
+        "g": "let speed = 1;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n"
+      },
+      "diff": "--- a/f\n+++ b/f\n--- a/g\n+++ b/g\n@@\n-let speed = 1;\n+let speed = 9;\n",
+      "files": {
+        "f": "let speed = 1;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n",
+        "g": "let speed = 9;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n"
+      },
+      "hunks": [
+        {
+          "path": "f",
+          "index": 1,
+          "text": "--- a/f\n+++ b/f",
+          "status": "refused",
+          "code": "invalid_patch",
+          "reason": "no_hunk"
+        },
+        {
+          "path": "g",
+          "index": 1,
+          "text": "@@\n-let speed = 1;\n+let speed = 9;",
+          "status": "applied",
+          "method": "exact",
+          "line": 1,
+          "places": [1]
+        }
+      ],
+      "refusedPatch": "--- a/f\n+++ b/f\n"
+    },
+    {
+      "id": "a last hunk that is cut off",
+      "original": {
+        "f": "let speed = 1;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n"
+      },
+      "diff": "--- a/f\n+++ b/f\n@@\n-let speed = 1;\n+let speed = 9;\n@@ -4,3 +4,3 @@\n function jump() {\n-  hero.y -= 2;\n",
+      "files": {
+        "f": "let speed = 9;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n"
+      },
+      "hunks": [
+        {
+          "path": "f",
+          "index": 1,
+          "text": "@@\n-let speed = 1;\n+let speed = 9;",
+          "status": "applied",
+          "method": "exact",
+          "line": 1,
+          "places": [1]
+        },
+        {
+          "path": "f",
+          "index": 2,
+          "text": "@@ -4,3 +4,3 @@\n function jump() {\n-  hero.y -= 2;",
+          "status": "refused",
+          "declared": 4,
+          "code": "invalid_patch",
+          "reason": "cut_off"
+        }
+      ],
+      "refusedPatch": "--- a/f\n+++ b/f\n@@ -4,3 +4,3 @@\n function jump() {\n-  hero.y -= 2;\n"
+    },
+    {
+      "id": "hunks that cannot be read",
+      "original": {
+        "f": "let speed = 1;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n"
+      },
+      "diff": "--- a/f\n+++ b/f\n@@ -1,1 +1,1 @@\nlost text\n@@\n-let speed = 1;\n+let speed = 9;\n",
+      "files": {
+        "f": "let speed = 9;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n"
+      },
+      "hunks": [
+        {
+          "path": "f",
+          "index": 1,
+          "text": "@@ -1,1 +1,1 @@\nlost text",
+          "status": "refused",
+          "declared": 1,
+          "code": "invalid_patch",
+          "reason": "malformed_hunk"
+        },
+        {
+          "path": "f",
+          "index": 2,
+          "text": "@@\n-let speed = 1;\n+let speed = 9;",
+          "status": "applied",
+          "method": "exact",
+          "line": 1,
+          "places": [1]
+        }
+      ],
+      "refusedPatch": "--- a/f\n+++ b/f\n@@ -1,1 +1,1 @@\nlost text\n"
+    },
+    {
+      "id": "hunks on the same lines",
+      "original": {
+        "f": "let speed = 1;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n"
+      },
+      "diff": "--- a/f\n+++ b/f\n@@ -1,1 +1,1 @@\n-let speed = 1;\n+let speed = 9;\n@@ -1,1 +1,1 @@\n-let speed = 1;\n+let speed = 7;\n",
+      "files": {
+        "f": "let speed = 9;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n"
+      },
+      "hunks": [
+        {
+          "path": "f",
+          "index": 1,
+          "text": "@@ -1,1 +1,1 @@\n-let speed = 1;\n+let speed = 9;",
+          "status": "applied",
+          "method": "exact",
+          "line": 1,
+          "declared": 1,
+          "offset": 0,
+          "places": [1]
+        },
+        {
+          "path": "f",
+          "index": 2,
+          "text": "@@ -1,1 +1,1 @@\n-let speed = 1;\n+let speed = 7;",
+          "status": "refused",
+          "declared": 1,
+          "code": "no_match",
+          "reason": "overlapping_hunk"
+        }
+      ],
+      "refusedPatch": "--- a/f\n+++ b/f\n@@ -1,1 +1,1 @@\n-let speed = 1;\n+let speed = 7;\n"
+    },
+    {
+      "id": "hunks that share a context row",
+      "original": {
+        "f": "let speed = 1;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n"
+      },
+      "diff": "--- a/f\n+++ b/f\n@@ -1,2 +1,2 @@\n-let speed = 1;\n+let speed = 9;\n let lives = 3;\n@@ -2,2 +2,3 @@\n let lives = 3;\n+let score = 0;\n \n",
+      "files": {
+        "f": "let speed = 9;\nlet lives = 3;\nlet score = 0;\n\nfunction jump() {\n  hero.y -= 2;\n}\n"
+      },
+      "hunks": [
+        {
+          "path": "f",
+          "index": 1,
+          "text": "@@ -1,2 +1,2 @@\n-let speed = 1;\n+let speed = 9;\n let lives = 3;",
+          "status": "applied",
+          "method": "exact",
+          "line": 1,
+          "declared": 1,
+          "offset": 0,
+          "places": [1]
+        },
+        {
+          "path": "f",
+          "index": 2,
+          "text": "@@ -2,2 +2,3 @@\n let lives = 3;\n+let score = 0;\n ",
+          "status": "applied",
+          "method": "exact",
+          "line": 2,
+          "declared": 2,
+          "offset": 0,
+          "places": [2]
+        }
+      ],
+      "refusedPatch": ""
+    },
+    {
+      "id": "a second section for the same file",
+      "original": {
+        "f": "let speed = 1;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n"
+      },
+      "diff": "--- a/f\n+++ b/f\n@@ -1,1 +1,2 @@\n let speed = 1;\n+let more = 1;\n--- a/f\n+++ b/f\n@@ -6,1 +6,1 @@\n-  hero.y -= 2;\n+  hero.y -= 3;\n",
+      "files": {
+        "f": "let speed = 1;\nlet more = 1;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 3;\n}\n"
+      },
+      "hunks": [
+        {
+          "path": "f",
+          "index": 1,
+          "text": "@@ -1,1 +1,2 @@\n let speed = 1;\n+let more = 1;",
+          "status": "applied",
+          "method": "exact",
+          "line": 1,
+          "declared": 1,
+          "offset": 0,
+          "places": [1]
+        },
+        {
+          "path": "f",
+          "index": 2,
+          "text": "@@ -6,1 +6,1 @@\n-  hero.y -= 2;\n+  hero.y -= 3;",
+          "status": "applied",
+          "method": "exact",
+          "line": 6,
+          "declared": 6,
+          "offset": 0,
+          "places": [6]
+        }
+      ],
+      "refusedPatch": ""
+    },
+    {
+      "id": "numbers below a refused hunk are not trusted in a later section",
+      "original": {
+        "f": "let lives = 3;\nclass Hero {\n  hit() {\n    this.hp -= 1;\n  }\n}\n\nclass Goblin {\n  hit() {\n    this.hp -= 1;\n  }\n}\n"
+      },
+      "diff": "--- a/f\n+++ b/f\n@@ -1,1 +1,3 @@\n let quick = 1;\n+let a = 1;\n+let b = 1;\n--- a/f\n+++ b/f\n@@ -3,3 +3,3 @@\n   hit() {\n-    this.hp -= 1;\n+    this.hp -= 2;\n   }\n",
+      "files": {
+        "f": "let lives = 3;\nclass Hero {\n  hit() {\n    this.hp -= 1;\n  }\n}\n\nclass Goblin {\n  hit() {\n    this.hp -= 1;\n  }\n}\n"
+      },
+      "hunks": [
+        {
+          "path": "f",
+          "index": 1,
+          "text": "@@ -1,1 +1,3 @@\n let quick = 1;\n+let a = 1;\n+let b = 1;",
+          "status": "refused",
+          "declared": 1,
+          "code": "no_match",
+          "reason": "no_anchor"
+        },
+        {
+          "path": "f",
+          "index": 2,
+          "text": "@@ -3,3 +3,3 @@\n   hit() {\n-    this.hp -= 1;\n+    this.hp -= 2;\n   }",
+          "status": "refused",
+          "declared": 3,
+          "places": [3, 9],
+          "code": "ambiguous",
+          "reason": "ambiguous_match"
+        }
+      ],
+      "refusedPatch": "--- a/f\n+++ b/f\n@@ -1,1 +1,3 @@\n let quick = 1;\n+let a = 1;\n+let b = 1;\n--- a/f\n+++ b/f\n@@ -3,3 +5,3 @@\n   hit() {\n-    this.hp -= 1;\n+    this.hp -= 2;\n   }\n"
+    },
+    {
+      "id": "other code between the removed rows",
+      "original": {
+        "f": "one\nlocal();\ntwo\n"
+      },
+      "diff": "--- a/f\n+++ b/f\n@@ -1,2 +1,0 @@\n-one\n-two\n",
+      "files": {
+        "f": "one\nlocal();\ntwo\n"
+      },
+      "hunks": [
+        {
+          "path": "f",
+          "index": 1,
+          "text": "@@ -1,2 +1,0 @@\n-one\n-two",
+          "status": "refused",
+          "declared": 1,
+          "code": "no_match",
+          "reason": "unverified_gap"
+        }
+      ],
+      "refusedPatch": "--- a/f\n+++ b/f\n@@ -1,2 +0,0 @@\n-one\n-two\n"
+    },
+    {
+      "id": "a local line between the old rows",
+      "original": {
+        "f": "one\nlocal();\ntwo\nthree\nthree\none\ntwo\n"
+      },
+      "diff": "--- a/f\n+++ b/f\n@@ -1,2 +1,2 @@\n one\n-two\n+TWO\n three\n",
+      "files": {
+        "f": "one\nlocal();\nTWO\nthree\nthree\none\ntwo\n"
+      },
+      "hunks": [
+        {
+          "path": "f",
+          "index": 1,
+          "text": "@@ -1,2 +1,2 @@\n one\n-two\n+TWO\n three",
+          "status": "applied",
+          "method": "context",
+          "line": 2,
+          "declared": 1,
+          "offset": 1,
+          "places": [2, 6]
+        }
+      ],
+      "refusedPatch": ""
+    },
+    {
+      "id": "names that the file does not settle",
+      "original": {
+        "f": "line 0\nline 1\nclass B:\n"
+      },
+      "diff": "--- a/f\n+++ b/f\n@@\n-line 0\n+line 0z\n line 1z\n class B:\n",
+      "files": {
+        "f": "line 0\nline 1\nclass B:\n"
+      },
+      "hunks": [
+        {
+          "path": "f",
+          "index": 1,
+          "text": "@@\n-line 0\n+line 0z\n line 1z\n class B:",
+          "status": "refused",
+          "code": "no_match",
+          "reason": "unclear_names"
+        }
+      ],
+      "refusedPatch": "--- a/f\n+++ b/f\n@@\n-line 0\n+line 0z\n line 1z\n class B:\n"
+    },
+    {
+      "id": "the end of file",
+      "original": {
+        "f": "let speed = 1;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n"
+      },
+      "diff": "--- a/f\n+++ b/f\n@@ -6,1 +6,1 @@\n-}\n\\ No newline at end of file\n+};\n\\ No newline at end of file\n",
+      "files": {
+        "f": "let speed = 1;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n};\n"
+      },
+      "hunks": [
+        {
+          "path": "f",
+          "index": 1,
+          "text": "@@ -6,1 +6,1 @@\n-}\n\\ No newline at end of file\n+};\n\\ No newline at end of file",
+          "status": "applied",
+          "method": "exact",
+          "line": 6,
+          "declared": 6,
+          "offset": 0,
+          "places": [6]
+        }
+      ],
+      "refusedPatch": ""
+    },
+    {
+      "id": "the End of File row of an envelope",
+      "original": {
+        "f": "a\nb\n"
+      },
+      "diff": "*** Begin Patch\n*** Update File: f\n@@\n+last\n*** End of File\n*** End Patch\n",
+      "files": {
+        "f": "a\nb\nlast\n"
+      },
+      "hunks": [
+        {
+          "path": "f",
+          "index": 1,
+          "text": "@@\n+last\n*** End of File",
+          "status": "applied",
+          "method": "exact",
+          "line": 3,
+          "places": [3]
+        }
+      ],
+      "refusedPatch": ""
+    },
+    {
+      "id": "an envelope",
+      "original": {
+        "f": "let speed = 1;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n",
+        "g": "x\n"
+      },
+      "diff": "*** Begin Patch\n*** Update File: f\n-let speed = 1;\n+let speed = 9;\n@@ function jump() {\n-  player.x -= 2;\n+  player.x -= 3;\n@@ nowhere\n const gone = 1;\n*** Add File: f\n+one\n*** Add File: new\n+one\n*** Delete File: g\n*** Delete File: gone\n*** End Patch\n",
+      "files": {
+        "f": "let speed = 9;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n",
+        "new": "one\n"
+      },
+      "hunks": [
+        {
+          "path": "f",
+          "index": 1,
+          "text": "-let speed = 1;\n+let speed = 9;",
+          "status": "applied",
+          "method": "exact",
+          "line": 1,
+          "places": [1]
+        },
+        {
+          "path": "f",
+          "index": 2,
+          "text": "@@ function jump() {\n-  player.x -= 2;\n+  player.x -= 3;",
+          "status": "refused",
+          "code": "no_match",
+          "reason": "no_anchor"
+        },
+        {
+          "path": "f",
+          "index": 3,
+          "text": "@@ nowhere\n const gone = 1;",
+          "status": "already_there"
+        },
+        {
+          "path": "f",
+          "index": 4,
+          "text": "*** Add File: f\n+one",
+          "status": "refused",
+          "code": "already_exists",
+          "reason": "already_exists"
+        },
+        {
+          "path": "new",
+          "index": 1,
+          "text": "*** Add File: new\n+one",
+          "status": "applied",
+          "method": "exact",
+          "line": 1,
+          "places": [1]
+        },
+        {
+          "path": "g",
+          "index": 1,
+          "text": "*** Delete File: g",
+          "status": "applied",
+          "method": "exact"
+        },
+        {
+          "path": "gone",
+          "index": 1,
+          "text": "*** Delete File: gone",
+          "status": "already_there"
+        }
+      ],
+      "refusedPatch": "*** Begin Patch\n*** Update File: f\n@@ function jump() {\n-  player.x -= 2;\n+  player.x -= 3;\n*** Add File: f\n+one\n*** End Patch\n"
+    },
+    {
+      "id": "an envelope without its end",
+      "original": {
+        "f": "let speed = 1;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n"
+      },
+      "diff": "*** Begin Patch\n*** Update File: f\n@@\n-let speed = 1;\n+let speed = 9;\n@@\n-  hero.y -= 2;\n",
+      "files": {
+        "f": "let speed = 9;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n"
+      },
+      "hunks": [
+        {
+          "path": "f",
+          "index": 1,
+          "text": "@@\n-let speed = 1;\n+let speed = 9;",
+          "status": "applied",
+          "method": "exact",
+          "line": 1,
+          "places": [1]
+        },
+        {
+          "path": "f",
+          "index": 2,
+          "text": "@@\n-  hero.y -= 2;",
+          "status": "refused",
+          "code": "invalid_patch",
+          "reason": "cut_off"
+        }
+      ],
+      "refusedPatch": "*** Begin Patch\n*** Update File: f\n@@\n-  hero.y -= 2;\n"
+    },
+    {
+      "id": "SEARCH blocks",
+      "original": {
+        "f": "let speed = 1;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n"
+      },
+      "diff": "f\n<<<<<<< SEARCH\nlet speed = 1;\n=======\nlet speed = 9;\n>>>>>>> REPLACE\n\nf\n<<<<<<< SEARCH\nlet lifes = 3;\n=======\nlet lives = 5;\n>>>>>>> REPLACE\n\ngone\n<<<<<<< SEARCH\nx\n=======\ny\n>>>>>>> REPLACE\n",
+      "files": {
+        "f": "let speed = 9;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n"
+      },
+      "hunks": [
+        {
+          "path": "f",
+          "index": 1,
+          "text": "<<<<<<< SEARCH\nlet speed = 1;\n=======\nlet speed = 9;\n>>>>>>> REPLACE",
+          "status": "applied",
+          "method": "exact",
+          "line": 1,
+          "places": [1]
+        },
+        {
+          "path": "f",
+          "index": 2,
+          "text": "<<<<<<< SEARCH\nlet lifes = 3;\n=======\nlet lives = 5;\n>>>>>>> REPLACE",
+          "status": "refused",
+          "code": "no_match",
+          "reason": "no_anchor"
+        },
+        {
+          "path": "gone",
+          "index": 1,
+          "text": "<<<<<<< SEARCH\nx\n=======\ny\n>>>>>>> REPLACE",
+          "status": "refused",
+          "code": "missing_file",
+          "reason": "missing_file"
+        }
+      ],
+      "refusedPatch": "`f`\n<<<<<<< SEARCH\nlet lifes = 3;\n=======\nlet lives = 5;\n>>>>>>> REPLACE\n`gone`\n<<<<<<< SEARCH\nx\n=======\ny\n>>>>>>> REPLACE\n"
+    },
+    {
+      "id": "a SEARCH block with two places",
+      "original": {
+        "f": "let lives = 3;\nclass Hero {\n  hit() {\n    this.hp -= 1;\n  }\n}\n\nclass Goblin {\n  hit() {\n    this.hp -= 1;\n  }\n}\n"
+      },
+      "diff": "f\n<<<<<<< SEARCH\n    this.hp -= 1;\n=======\n    this.hp -= 2;\n>>>>>>> REPLACE\n",
+      "files": {
+        "f": "let lives = 3;\nclass Hero {\n  hit() {\n    this.hp -= 1;\n  }\n}\n\nclass Goblin {\n  hit() {\n    this.hp -= 1;\n  }\n}\n"
+      },
+      "hunks": [
+        {
+          "path": "f",
+          "index": 1,
+          "text": "<<<<<<< SEARCH\n    this.hp -= 1;\n=======\n    this.hp -= 2;\n>>>>>>> REPLACE",
+          "status": "refused",
+          "places": [4, 10],
+          "code": "ambiguous",
+          "reason": "ambiguous_match"
+        }
+      ],
+      "refusedPatch": "`f`\n<<<<<<< SEARCH\n    this.hp -= 1;\n=======\n    this.hp -= 2;\n>>>>>>> REPLACE\n"
+    },
+    {
+      "id": "a SEARCH block with other whitespace",
+      "original": {
+        "f": "let speed = 1;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n"
+      },
+      "diff": "f\n<<<<<<< SEARCH\nhero.y -= 2;\n=======\nhero.y -= 3;\n>>>>>>> REPLACE\n",
+      "files": {
+        "f": "let speed = 1;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 3;\n}\n"
+      },
+      "hunks": [
+        {
+          "path": "f",
+          "index": 1,
+          "text": "<<<<<<< SEARCH\nhero.y -= 2;\n=======\nhero.y -= 3;\n>>>>>>> REPLACE",
+          "status": "applied",
+          "method": "whitespace",
+          "line": 5,
+          "places": [5]
+        }
+      ],
+      "refusedPatch": ""
+    },
+    {
+      "id": "a last SEARCH block that is cut off",
+      "original": {
+        "f": "let speed = 1;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n"
+      },
+      "diff": "f\n<<<<<<< SEARCH\nlet speed = 1;\n=======\nlet speed = 9;\n>>>>>>> REPLACE\n\nf\n<<<<<<< SEARCH\nlet lives = 3;\n=======\nlet li",
+      "files": {
+        "f": "let speed = 9;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n"
+      },
+      "hunks": [
+        {
+          "path": "f",
+          "index": 1,
+          "text": "<<<<<<< SEARCH\nlet speed = 1;\n=======\nlet speed = 9;\n>>>>>>> REPLACE",
+          "status": "applied",
+          "method": "exact",
+          "line": 1,
+          "places": [1]
+        },
+        {
+          "path": "f",
+          "index": 2,
+          "text": "<<<<<<< SEARCH\nlet lives = 3;\n=======\nlet li",
+          "status": "refused",
+          "code": "invalid_patch",
+          "reason": "cut_off"
+        }
+      ],
+      "refusedPatch": "`f`\n<<<<<<< SEARCH\nlet lives = 3;\n=======\nlet li\n"
+    },
+    {
+      "id": "whole files",
+      "original": {
+        "f": "old\n",
+        "g": "let a = 0;\nlet b = 1;\nlet c = 2;\nlet d = 3;\n"
+      },
+      "diff": "f\n```js\nnew\n```\n\ng\n```js\nlet a = 1;\n// ... rest of the code ...\n```\n",
+      "files": {
+        "f": "new\n",
+        "g": "let a = 0;\nlet b = 1;\nlet c = 2;\nlet d = 3;\n"
+      },
+      "hunks": [
+        {
+          "path": "f",
+          "index": 1,
+          "text": "```js\nnew\n```",
+          "status": "applied",
+          "method": "exact",
+          "line": 1,
+          "places": [1]
+        },
+        {
+          "path": "g",
+          "index": 1,
+          "text": "```js\nlet a = 1;\n// ... rest of the code ...\n```",
+          "status": "refused",
+          "code": "invalid_patch",
+          "reason": "elided_file"
+        }
+      ],
+      "refusedPatch": "`g`\n```js\nlet a = 1;\n// ... rest of the code ...\n```\n"
+    },
+    {
+      "id": "a fenced reply with text around it",
+      "original": {
+        "f": "let speed = 1;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n"
+      },
+      "diff": "The speed is too low.\n\n```diff\n--- a/f\n+++ b/f\n@@\n-let speed = 1;\n+let speed = 9;\n```\n\nThat is all.\n",
+      "files": {
+        "f": "let speed = 9;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n"
+      },
+      "hunks": [
+        {
+          "path": "f",
+          "index": 1,
+          "text": "@@\n-let speed = 1;\n+let speed = 9;",
+          "status": "applied",
+          "method": "exact",
+          "line": 1,
+          "places": [1]
+        }
+      ],
+      "refusedPatch": ""
+    },
+    {
+      "id": "a hunk outside the fences",
+      "original": {
+        "f": "let speed = 1;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n"
+      },
+      "diff": "```diff\n--- a/f\n+++ b/f\n@@\n-let speed = 1;\n+let speed = 9;\n```\n\nAnd also:\n\n@@ -5,1 +5,1 @@\n-  hero.y -= 2;\n+  hero.y -= 3;\n",
+      "files": {
+        "f": "let speed = 9;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n"
+      },
+      "hunks": [
+        {
+          "path": "f",
+          "index": 1,
+          "text": "@@\n-let speed = 1;\n+let speed = 9;",
+          "status": "applied",
+          "method": "exact",
+          "line": 1,
+          "places": [1]
+        },
+        {
+          "index": 1,
+          "text": "@@ -5,1 +5,1 @@\n-  hero.y -= 2;\n+  hero.y -= 3;",
+          "status": "refused",
+          "code": "invalid_patch",
+          "reason": "outside_fence"
+        }
+      ],
+      "refusedPatch": "@@ -5,1 +5,1 @@\n-  hero.y -= 2;\n+  hero.y -= 3;\n"
+    },
+    {
+      "id": "a fence that holds only the header",
+      "original": {
+        "f": "let speed = 1;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n"
+      },
+      "diff": "```diff\n--- a/f\n+++ b/f\n```\n\n@@ -5,1 +5,1 @@\n-  hero.y -= 2;\n+  hero.y -= 3;\n",
+      "files": {
+        "f": "let speed = 1;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n"
+      },
+      "hunks": [
+        {
+          "path": "f",
+          "index": 1,
+          "text": "--- a/f\n+++ b/f",
+          "status": "refused",
+          "code": "invalid_patch",
+          "reason": "no_hunk"
+        },
+        {
+          "index": 1,
+          "text": "@@ -5,1 +5,1 @@\n-  hero.y -= 2;\n+  hero.y -= 3;",
+          "status": "refused",
+          "code": "invalid_patch",
+          "reason": "outside_fence"
+        }
+      ],
+      "refusedPatch": "@@ -5,1 +5,1 @@\n-  hero.y -= 2;\n+  hero.y -= 3;\n--- a/f\n+++ b/f\n"
+    },
+    {
+      "id": "formats that are mixed",
+      "original": {
+        "f": "let speed = 1;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n"
+      },
+      "diff": "f\n<<<<<<< SEARCH\nlet speed = 1;\n=======\nlet speed = 9;\n>>>>>>> REPLACE\n\n*** Begin Patch\n*** Update File: f\n@@\n-let lives = 3;\n+let lives = 5;\n*** End Patch\n",
+      "files": {
+        "f": "let speed = 1;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n"
+      },
+      "hunks": [
+        {
+          "index": 1,
+          "text": "<<<<<<< SEARCH\nlet speed = 1;\n=======\nlet speed = 9;\n>>>>>>> REPLACE",
+          "status": "refused",
+          "code": "invalid_patch",
+          "reason": "unreadable_reply"
+        },
+        {
+          "index": 2,
+          "text": "@@\n-let lives = 3;\n+let lives = 5;",
+          "status": "refused",
+          "code": "invalid_patch",
+          "reason": "unreadable_reply"
+        }
+      ],
+      "refusedPatch": "f\n<<<<<<< SEARCH\nlet speed = 1;\n=======\nlet speed = 9;\n>>>>>>> REPLACE\n\n*** Begin Patch\n*** Update File: f\n@@\n-let lives = 3;\n+let lives = 5;\n*** End Patch\n"
+    },
+    {
+      "id": "no edits",
+      "original": {
+        "f": "let speed = 1;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n"
+      },
+      "diff": "Nothing has to change.\n",
+      "files": {
+        "f": "let speed = 1;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n"
+      },
+      "hunks": [],
+      "refusedPatch": ""
+    },
+    {
+      "id": "a CRLF file and an LF diff",
+      "original": {
+        "f": "let speed = 1;\r\nlet lives = 3;\r\n\r\nfunction jump() {\r\n  hero.y -= 2;\r\n}\r\n"
+      },
+      "diff": "--- a/f\n+++ b/f\n@@\n-let speed = 1;\n+let speed = 9;\n@@ -40,3 +40,3 @@\n const gone = 1;\n-const missing = 2;\n+const missing = 3;\n const also = 4;\n",
+      "files": {
+        "f": "let speed = 9;\r\nlet lives = 3;\r\n\r\nfunction jump() {\r\n  hero.y -= 2;\r\n}\r\n"
+      },
+      "hunks": [
+        {
+          "path": "f",
+          "index": 1,
+          "text": "@@\n-let speed = 1;\n+let speed = 9;",
+          "status": "applied",
+          "method": "exact",
+          "line": 1,
+          "places": [1]
+        },
+        {
+          "path": "f",
+          "index": 2,
+          "text": "@@ -40,3 +40,3 @@\n const gone = 1;\n-const missing = 2;\n+const missing = 3;\n const also = 4;",
+          "status": "refused",
+          "declared": 40,
+          "code": "no_match",
+          "reason": "no_anchor"
+        }
+      ],
+      "refusedPatch": "--- a/f\n+++ b/f\n@@ -40,3 +40,3 @@\n const gone = 1;\n-const missing = 2;\n+const missing = 3;\n const also = 4;\n"
+    },
+    {
+      "id": "an LF file and a CRLF diff",
+      "original": {
+        "f": "let speed = 1;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n"
+      },
+      "diff": "--- a/f\r\n+++ b/f\r\n@@\r\n-let speed = 1;\r\n+let speed = 9;\r\n@@ -40,3 +40,3 @@\r\n const gone = 1;\r\n-const missing = 2;\r\n+const missing = 3;\r\n const also = 4;\r\n",
+      "files": {
+        "f": "let speed = 9;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n"
+      },
+      "hunks": [
+        {
+          "path": "f",
+          "index": 1,
+          "text": "@@\n-let speed = 1;\n+let speed = 9;",
+          "status": "applied",
+          "method": "exact",
+          "line": 1,
+          "places": [1]
+        },
+        {
+          "path": "f",
+          "index": 2,
+          "text": "@@ -40,3 +40,3 @@\n const gone = 1;\n-const missing = 2;\n+const missing = 3;\n const also = 4;",
+          "status": "refused",
+          "declared": 40,
+          "code": "no_match",
+          "reason": "no_anchor"
+        }
+      ],
+      "refusedPatch": "--- a/f\n+++ b/f\n@@ -40,3 +40,3 @@\n const gone = 1;\n-const missing = 2;\n+const missing = 3;\n const also = 4;\n"
+    },
+    {
+      "id": "a byte order mark stays first",
+      "original": {
+        "f": "﻿let speed = 1;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n"
+      },
+      "diff": "--- a/f\n+++ b/f\n@@ -1,1 +1,2 @@\n+let first = 1;\n let speed = 1;\n",
+      "files": {
+        "f": "﻿let first = 1;\nlet speed = 1;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n"
+      },
+      "hunks": [
+        {
+          "path": "f",
+          "index": 1,
+          "text": "@@ -1,1 +1,2 @@\n+let first = 1;\n let speed = 1;",
+          "status": "applied",
+          "method": "exact",
+          "line": 1,
+          "declared": 1,
+          "offset": 0,
+          "places": [1]
+        }
+      ],
+      "refusedPatch": ""
+    },
+    {
+      "id": "a file without a final line break",
+      "original": {
+        "f": "one"
+      },
+      "diff": "--- a/f\n+++ b/f\n@@ -1,1 +1,2 @@\n one\n+two\n",
+      "files": {
+        "f": "one\ntwo\n"
+      },
+      "hunks": [
+        {
+          "path": "f",
+          "index": 1,
+          "text": "@@ -1,1 +1,2 @@\n one\n+two",
+          "status": "applied",
+          "method": "exact",
+          "line": 1,
+          "declared": 1,
+          "offset": 0,
+          "places": [1]
+        }
+      ],
+      "refusedPatch": ""
+    },
+    {
+      "id": "names that an object already has",
+      "original": {
+        "__proto__": "let speed = 1;\n"
+      },
+      "diff": "--- a/__proto__\n+++ b/__proto__\n@@\n-let speed = 1;\n+let speed = 9;\n--- a/constructor\n+++ b/constructor\n@@\n-let speed = 1;\n+let speed = 9;\n",
+      "files": {
+        "__proto__": "let speed = 9;\n"
+      },
+      "hunks": [
+        {
+          "path": "__proto__",
+          "index": 1,
+          "text": "@@\n-let speed = 1;\n+let speed = 9;",
+          "status": "applied",
+          "method": "exact",
+          "line": 1,
+          "places": [1]
+        },
+        {
+          "path": "constructor",
+          "index": 1,
+          "text": "@@\n-let speed = 1;\n+let speed = 9;",
+          "status": "refused",
+          "code": "missing_file",
+          "reason": "missing_file"
+        }
+      ],
+      "refusedPatch": "--- a/constructor\n+++ b/constructor\n@@\n-let speed = 1;\n+let speed = 9;\n"
+    },
+    {
+      "id": "a path that needs quotes",
+      "original": {
+        "a\tb": "let speed = 1;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n",
+        "two words": "let speed = 1;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n"
+      },
+      "diff": "--- \"a/a\\tb\"\n+++ \"b/a\\tb\"\n@@ -40,3 +40,3 @@\n const gone = 1;\n-const missing = 2;\n+const missing = 3;\n const also = 4;\n--- a/two words\n+++ b/two words\n@@ -40,3 +40,3 @@\n const gone = 1;\n-const missing = 2;\n+const missing = 3;\n const also = 4;\n",
+      "files": {
+        "a\tb": "let speed = 1;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n",
+        "two words": "let speed = 1;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n"
+      },
+      "hunks": [
+        {
+          "path": "a\tb",
+          "index": 1,
+          "text": "@@ -40,3 +40,3 @@\n const gone = 1;\n-const missing = 2;\n+const missing = 3;\n const also = 4;",
+          "status": "refused",
+          "declared": 40,
+          "code": "no_match",
+          "reason": "no_anchor"
+        },
+        {
+          "path": "two words",
+          "index": 1,
+          "text": "@@ -40,3 +40,3 @@\n const gone = 1;\n-const missing = 2;\n+const missing = 3;\n const also = 4;",
+          "status": "refused",
+          "declared": 40,
+          "code": "no_match",
+          "reason": "no_anchor"
+        }
+      ],
+      "refusedPatch": "--- \"a/a\\tb\"\n+++ \"b/a\\tb\"\n@@ -40,3 +40,3 @@\n const gone = 1;\n-const missing = 2;\n+const missing = 3;\n const also = 4;\n--- a/two words\n+++ b/two words\n@@ -40,3 +40,3 @@\n const gone = 1;\n-const missing = 2;\n+const missing = 3;\n const also = 4;\n"
+    },
+    {
+      "id": "a header that can name two files",
+      "original": {
+        "f": "let speed = 1;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n",
+        "a/f": "let speed = 1;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n"
+      },
+      "diff": "--- a/f\n+++ a/f\n@@\n-let speed = 1;\n+let speed = 9;\n--- a/f\n+++ b/f\n@@\n-let speed = 1;\n+let speed = 9;\n",
+      "files": {
+        "f": "let speed = 1;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n",
+        "a/f": "let speed = 1;\nlet lives = 3;\n\nfunction jump() {\n  hero.y -= 2;\n}\n"
+      },
+      "hunks": [
+        {
+          "path": "f",
+          "index": 1,
+          "text": "@@\n-let speed = 1;\n+let speed = 9;",
+          "status": "refused",
+          "code": "ambiguous",
+          "reason": "ambiguous_path"
+        },
+        {
+          "path": "f",
+          "index": 2,
+          "text": "@@\n-let speed = 1;\n+let speed = 9;",
+          "status": "refused",
+          "code": "ambiguous",
+          "reason": "ambiguous_path"
+        }
+      ],
+      "refusedPatch": "--- a/f\n+++ a/f\n@@\n-let speed = 1;\n+let speed = 9;\n--- a/f\n+++ b/f\n@@\n-let speed = 1;\n+let speed = 9;\n"
+    },
+    {
+      "id": "an empty file",
+      "original": {
+        "f": ""
+      },
+      "diff": "--- a/f\n+++ b/f\n@@ -0,0 +1 @@\n+let speed = 1;\n",
+      "files": {
+        "f": "let speed = 1;\n"
+      },
+      "hunks": [
+        {
+          "path": "f",
+          "index": 1,
+          "text": "@@ -0,0 +1 @@\n+let speed = 1;",
+          "status": "applied",
+          "method": "exact",
+          "line": 1,
+          "declared": 1,
+          "offset": 0,
+          "places": [1]
+        }
+      ],
+      "refusedPatch": ""
+    }
+  ]
+}
