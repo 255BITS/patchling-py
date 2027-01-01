@@ -152,7 +152,8 @@ complete file map, staged text for pending paths and update hunk decisions.
 
 Recovery never requests a merge by default. A paid attempt requires
 `--repair-pending` on the start or resume command. It cannot be combined
-with `--check` or `--local-only`. For example, to use direct OpenAI for a
+with `--check` or `--local-only`. `--repair` and `--model-first` belong to
+runs without a checkpoint and are refused here. For example, to use direct OpenAI for a
 checkpoint started from a saved patch without provider settings, run
 
 ```bash

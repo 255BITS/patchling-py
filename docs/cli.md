@@ -14,7 +14,7 @@ Start with `patchling "goal" src/` and choose a mode.
 | --- | --- |
 | None | Prepares a text preview, copied to the clipboard if available or written to `prompt.txt` |
 | `--call` | Asks the configured model for a proposal and saves a new `diff.patch` in the current directory |
-| `--apply` | Generates a diff and attempts to write the edits directly to the project |
+| `--apply` | Generates a diff, matches it locally and writes the edits directly to the project |
 
 A plain preview skips diff generation. On macOS and Linux it tries `pbcopy`, `wl-copy` or `xclip` as appropriate. If the clipboard is unavailable, Patchling creates a new `prompt.txt`. Move an existing file first. Older releases can overwrite it.
 
@@ -37,12 +37,30 @@ git apply --check diff.patch
 
 After review, `git apply diff.patch` applies an exact Git-compatible patch. [`patchling-apply`](patchling-apply.md) supports a local check, local application and provider-assisted repair. Avoid calling `patchling "goal" --apply` to apply a reviewed file because it **generates a fresh proposal**.
 
-`--apply` takes precedence if both flags are present. By default it skips writing `diff.patch` and sends ordinary edits to the CLI model applier. Deletions are local. A failed file or invalid patch returns status `1`. Successful writes to other paths can remain. See [exit status and recovery](patchling-apply.md#exit-status-and-recovery).
+`--apply` takes precedence if both flags are present.
+
+### Choose how edits are merged
+
+`--apply` always calls a model to write the diff. Merging that diff into your files is a separate step, and **it calls no model unless you allow it**. The same flags work with [`patchling-apply`](patchling-apply.md).
+
+| Flag | How edits are merged | Merge requests |
+| --- | --- | --- |
+| None | Local matching. One edit that does not fit stops the whole patch before anything is written | None |
+| `--repair` | The same matching, then a model repairs the edits that do not fit. Each finished file is written, even if another one fails | Only for edits that do not fit |
+| `--model-first` | A model merges every ordinary edit, even one that fits. Deletions and SEARCH/REPLACE edits stay local | At least one for each edited file |
+
+`--local-first` is the earlier name for `--repair` and still works. Patchling 0.9.9 and earlier behave like `--model-first` when no flag is given. They do not have `--repair`, so use `--local-first` there.
+
+If an edit does not fit, the command exits with `1` and names the file and hunk. It keeps the proposal in `diff.patch`, or where `--save-diff` put it, and prints the `patchling-apply --repair` command for it. That command repairs the proposal you already paid for. Running `patchling "goal" --apply --repair` again would pay for a new one.
+
+**A repair model alone does not turn repairs on.** `--applymodel`, `--apply-reasoning-effort` and `PATCHLING_SMARTAPPLY_MODEL` need `--repair` or `--model-first`. If you set one without them, Patchling says that it is not used. With [`--recovery-dir`](recovery.md), use `--repair-pending` in place of `--repair`.
+
+See [exit status and recovery](patchling-apply.md#exit-status-and-recovery).
 
 ### Keep the proposal during application
 
 ```bash
-patchling "Update the menu" src/ --apply --local-first --save-diff ../menu.patch
+patchling "Update the menu" src/ --apply --repair --save-diff ../menu.patch
 ```
 
 The CLI saves the generated diff before the first edit or repair. This gives
@@ -50,8 +68,8 @@ you the original proposal even if a later file fails. Review the patch against
 a clean copy of the same starting files. For a local replay, use
 `patchling-apply --local-only ../menu.patch` there. This checks the line
 positions in the patch. When the generator got those positions wrong, try
-[offline smart matching](patchling-apply.md#replay-a-local-first-proposal)
-to use the same matcher as `--local-first`. A proposal omits any subsequent
+[offline smart matching](patchling-apply.md#replay-a-saved-proposal)
+to use the same matcher as `--apply`. A proposal omits any subsequent
 model repairs.
 
 With `--call`, `--save-diff PATH` chooses the review file in place of
@@ -68,16 +86,16 @@ With `--openai`, requests use `OPENAI_API_KEY` and the direct OpenAI API. By def
 With `--recovery-dir` or `--corrections 1`, explicitly select a non-Luna
 author using `--model`. Luna can still merge eligible pending windows.
 
-This example sends the selected text to OpenAI and **writes edits immediately**. Run in a disposable copy. Filtering, generation and application can each incur charges.
+This example sends the selected text to OpenAI and **writes edits immediately**. Run in a disposable copy. Filtering, generation and repair can each incur charges.
 
 ```bash
-patchling "Update the error page and its test" src/ tests/ --openai --apply \
+patchling "Update the error page and its test" src/ tests/ --openai --apply --repair \
   --filter-relevant --filter-model gpt-6-luna --filter-reasoning-effort none \
   --model gpt-6.3-astra --reasoning-effort xhigh \
   --applymodel gpt-6-luna --apply-reasoning-effort none
 ```
 
-For review first, replace `--apply` with `--call` and remove the apply options. Each effort is independent. Omit the generation or repair flag to use that model's default. The literal value `none` requests disabled reasoning where supported. Check the provider's supported values for each model. GPT-6 on direct OpenAI counts reasoning toward the completion limit and omits temperature.
+For review first, replace `--apply --repair` with `--call` and remove the last line. Each effort is independent. Omit the generation or repair flag to use that model's default. The literal value `none` requests disabled reasoning where supported. Check the provider's supported values for each model. GPT-6 on direct OpenAI counts reasoning toward the completion limit and omits temperature.
 
 ### Long-running proposals
 
@@ -120,7 +138,7 @@ pip install 'patchling[anthropic]'
 This example sends the selected text to Anthropic and **writes edits immediately**. Run in a disposable copy. Generation and repair can each incur charges.
 
 ```bash
-patchling "Update the error page and its test" src/ tests/ --anthropic --apply --local-first \
+patchling "Update the error page and its test" src/ tests/ --anthropic --apply --repair \
   --reasoning-effort medium --apply-reasoning-effort low --max_tokens 128000
 ```
 
@@ -155,17 +173,18 @@ Use `--call` to review edits to files with multiple hard links. Before applying,
 | `--openai-background` | With `--openai`, submit one diff through the Responses API and poll for completion |
 | `--openai-completion-window {soonest,2h,8h}` | With `--openai-background`, select a completion target for diff generation. Defaults to `soonest` |
 | `--generation-timeout SECONDS` | Positive provider timeout per generation attempt. Background mode shares the deadline across submission and polling. See [unattended proposals](#unattended-proposals) for the defaults |
-| `--apply-reasoning-effort VALUE` | Effort for the model used with `--apply` |
-| `--local-first` | With `--apply`, try local matching per section and per repair window. Generation still calls the selected provider |
-| `--anchored-context` | With `--local-first`, try unique exact anchors around stale context, an omitted comment or a complete postimage. Off by default |
+| `--repair` | With `--apply`, let a model repair the edits that do not fit. Also called `--local-first`. See [how edits are merged](#choose-how-edits-are-merged) |
+| `--model-first` | With `--apply`, send every ordinary edit to a model, even one that fits |
+| `--anchored-context` | With `--apply`, also try unique exact anchors around stale context, an omitted comment or a complete postimage. Off by default. Cannot be combined with `--model-first` |
 | `--apply-json` | With `--apply`, write one JSON result to standard output and send diagnostics to standard error |
 | `--diagnostics` | Request the [v2 receipt](recovery.md#read-the-receipt) with hashes, hunk decisions and refusal reasons |
 | `--diagnostic-excerpts FILE` | Save bounded mismatch fragments in a new private file. Implies `--diagnostics` |
 | `--recovery-dir DIR` | Start a [private checkpoint](recovery.md) while applying. Stage pending files and try local matches without automatic repair requests |
-| `--repair-pending` | Allow paid repair of eligible pending windows in recovery mode |
+| `--repair-pending` | Allow paid repair of eligible pending windows in recovery mode. Takes the place of `--repair` there |
 | `--validate JSON_ARGV` | Run the caller's [bounded validator](recovery.md#validate-the-assembled-project) after a complete apply |
 | `--corrections 0\|1` | Budget at most one corrective generation after a nonzero validator exit. Defaults to zero |
-| `--applymodel ID` | CLI apply model, overriding `PATCHLING_SMARTAPPLY_MODEL`. Independent of `--model` |
+| `--applymodel ID` | Model for `--repair`, `--model-first` and `--repair-pending`, overriding `PATCHLING_SMARTAPPLY_MODEL`. Independent of `--model` |
+| `--apply-reasoning-effort VALUE` | Effort for that model |
 | `--temperature NUMBER` | Generation temperature, default `1.0` |
 | `--max_tokens N` | Cap for generation and apply requests. By default generation uses 30,000 and repair sizes the output budget from the input |
 | `--prepend VALUE` | Prefix system instructions with literal text, contents of a local file, or text fetched from an HTTP(S) URL |
@@ -175,7 +194,7 @@ Use `--call` to review edits to files with multiple hard links. Before applying,
 | `--verbose` | Include diagnostics such as paths, prompts and raw model output. Logs may contain sensitive text |
 | `--nobeep` | Disable completion alerts |
 
-After the usual library matchers, `--local-first` can handle a typo in one
+After the usual library matchers, the CLI can handle a typo in one
 outer context line of a hunk. It needs three lines of context on each side,
 a unique exact interior including every deletion, and a close match to the
 outer line. A single identifier can also differ (for example, `index` vs
@@ -184,11 +203,12 @@ For two or more replacements grouped into one hunk, the outer line can
 also differ when **each** replacement deletes a line of at least 12
 non-padding characters that occurs exactly once in the source. This still
 requires the exact interior, the opposite edge and all the other context.
-The source text wins for that line. Unresolved sections still
-go to the repair model. This also applies to `patchling-apply --local-first`.
+The source text wins for that line. This also applies to
+`patchling-apply`, except to `--check` and `--local-only` without
+`--smart-match`.
 
 If a section needs repair and Patchling can locate all its hunks separately,
-`--local-first` tries each hunk against its original source window. Only
+`--repair` tries each hunk against its original source window. Only
 unmatched hunks need repair requests. A window can include surrounding
 text from other hunks. The model must preserve that text. Patchling checks
 the combined edits before writing the file. If the hunks cannot be located
@@ -228,12 +248,12 @@ postimage. The existing identifier and context strategies remain available.
 A unique location alone cannot
 establish whether an edit still makes sense. Review the diff and run tests,
 especially if the surrounding control flow has changed. For offline replay,
-pass the [same flag to `patchling-apply`](patchling-apply.md#replay-a-local-first-proposal).
+pass the [same flag to `patchling-apply`](patchling-apply.md#replay-a-saved-proposal).
 
 ### Inspect partial writes from a script
 
 ```bash
-patchling "Change the labels" src/ --apply --local-first --apply-json \
+patchling "Change the labels" src/ --apply --repair --apply-json \
   --save-diff ../labels.patch > ../labels-result.json 2> ../labels.log
 ```
 
@@ -281,7 +301,8 @@ contain source text.
   zero and `model` is null.
 * `apply` is null if no application result was returned. Otherwise it
   contains sorted arrays of `changed`, `unchanged` and `failed` paths.
-  `preflight_failed` indicates an invalid patch or target set.
+  `preflight_failed` means that nothing was written because the patch or a
+  target is invalid or, without `--repair`, because an edit does not fit.
 * `rejected_repairs` is the subset of failed paths where the model rewrite
   failed validation. Provider errors, file conflicts and unsafe paths stay
   out of that subset. Compare files with the original snapshot before any
@@ -299,7 +320,7 @@ during a call. Check provider records for billing.
 
 The filter summary counts reused decisions separately. A fully cached pass needs no new filter requests. A partial token count includes only the checks with reported usage. Even when every filter decision comes from the cache, `--call` and `--apply` still request a new proposal.
 
-**Filtering narrows the generation prompt only.** A generated patch can still name a skipped or dropped file. If it was in your original selection, `--apply` can send its contents to the repair model and write the result. To limit what you share, select explicit input paths and use `--call` to review the proposal before applying it.
+**Filtering narrows the generation prompt only.** A generated patch can still name a skipped or dropped file. If it was in your original selection, `--apply` can change it, and with `--repair` or `--model-first` it can send its contents to the repair model. To limit what you share, select explicit input paths and use `--call` to review the proposal before applying it.
 
 ```bash
 patchling "Add logging to the request handlers" src/ --filter-relevant \

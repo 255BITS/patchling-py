@@ -29,7 +29,7 @@ A rejected deletion should be checked against the **entire** current file. For c
 
 ## An apply failed partway through
 
-Stop retries. Inspect `git status --short`, `git diff` and any new files. Successful paths may already have changed. Rebuild the failing patch against the current state and run focused checks. [Exit status and recovery](patchling-apply.md#exit-status-and-recovery) covers both CLI commands.
+This can happen with `--repair`, `--model-first` or Patchling 0.9.9 and earlier. Otherwise a refused patch changes no file. Stop retries. Inspect `git status --short`, `git diff` and any new files. Successful paths may already have changed. Rebuild the failing patch against the current state and run focused checks. [Exit status and recovery](patchling-apply.md#exit-status-and-recovery) covers both CLI commands.
 
 ## The edit applied but the task still fails
 

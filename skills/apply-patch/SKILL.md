@@ -78,9 +78,9 @@ It writes to the listed files at once. To preview, send `"files": {"note.txt": "
 
 These can send source code to a paid model. Do not use them unless the user agrees:
 
-- `patchling-apply` without `--check` or `--local-only`, including with `--local-first` or `--dumb`
-- `patchling-apply --repair-pending`
+- `patchling-apply` with `--repair`, `--local-first`, `--model-first`, `--dumb` or `--repair-pending`
+- `patchling-apply` 0.9.9 or older without `--check` or `--local-only`
 - `patchling` with `--call`, `--apply` or `--filter-relevant`
 - The MCP tools `generate_and_apply` and `filter_relevant`, and `apply_patch` without `local_only`
 
-A failed offline check is not permission to use a model.
+A failed offline check is not permission to use a model, even if its message suggests `--repair`.
