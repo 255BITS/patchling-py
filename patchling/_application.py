@@ -26,7 +26,7 @@ from .applydiff import (
     _patch_groups,
     _ProjectFiles,
     _Rows,
-    apply_patch_to_content,
+    apply_exact,
     is_parsed_edit_block,
 )
 from .editblocks import read_edit_blocks
@@ -66,13 +66,19 @@ def generation_checkpoint(args, root, report):
 NO_CHANGES = "Patch is already applied. No changes needed."
 
 
+def explained(exc):
+    """A refusal as a sentence that names its file."""
+    text, path = str(exc).rstrip("."), getattr(exc, "path", None)
+    return f"{path}: {text}." if path and path not in text else f"{text}."
+
+
 def check_failure(root, diff, args, exc):
     hint = ""
     if args.check and already_applied(root, diff):
         hint = " The patch is already applied."
     elif args.anchored_context and is_ambiguous(root, diff):
         hint = " Several places fit a hunk, or its added lines are already there."
-    return f"Local check failed. {exc}{hint} No files written."
+    return f"Local check failed. {explained(exc)}{hint} No files written."
 
 
 _WHY = {
@@ -95,7 +101,7 @@ def _misfit(path, source, patch, plan, anchored):
 
     def fits(d):
         try:
-            return core._try_cli_match(path, source, d.raw, anchored_context=anchored) is not None
+            return core._try_cli_match(path, source, d.raw, anchored_context=anchored, nearest=True) is not None
         except (PatchError, core.SmartApplyError):
             return False
 
@@ -160,6 +166,14 @@ def _tie(path, section, source, patch):
                     f"The nearest is line {places[0]} (ambiguous_match).")
 
 
+def _placed_by_number_alone(source, patch):
+    """Whether a hunk without a provable place has one if its line number is trusted."""
+    try:
+        return apply_exact(source, patch, nearest=True) is not None
+    except PatchError:
+        return True  # There its added lines may be in the file already.
+
+
 def _fits_anchored(root, diff):
     matcher = partial(core._try_cli_match, anchored_context=True)
     try:
@@ -207,7 +221,7 @@ def _repair_flags(args):
     return flags
 
 
-def _refuse(root, diff, args, exc, failures, misfits):
+def _refuse(root, diff, args, exc, failures, misfits, repeated):
     """Explain a refusal by the default merge, and what would allow the edit."""
     print("\n".join(["Patch refused. No files written.", *(misfits.values() or [str(exc)])]))
     if getattr(args, "_correction_only", False):
@@ -235,8 +249,8 @@ def _refuse(root, diff, args, exc, failures, misfits):
         print("To check it against the current files, " + again("--check", "--smart-match") + ".")
     elif not unmatched:
         return
-    elif anchored and reasons & {"ambiguous_match", "no_anchor"}:
-        # A repair cannot help. Its reply has to equal what the line number alone would give.
+    elif repeated or anchored and reasons & {"ambiguous_match", "no_anchor"}:
+        # A repair cannot help. It could only guess.
         print(f"Add unchanged lines around the edit until only one place fits, then {again()}.\n"
               "If its added lines are already there, leave it out.")
     elif "ambiguous_match" in reasons:
@@ -280,6 +294,7 @@ def _offline(root, diff, args, trace, original_files=None):
     failures = {}
     misfits = {}
     loose = set()
+    repeated = set()
     notes = []
     if original_files is not None:
         original_files = {str(Path(path)): text for path, text in original_files.items()}
@@ -305,7 +320,8 @@ def _offline(root, diff, args, trace, original_files=None):
             return None
         try:
             if smart:
-                local = core._try_cli_match(path, source, patch, anchored_context=anchored, plan=plan)
+                local = core._try_cli_match(path, source, patch, anchored_context=anchored, plan=plan,
+                                            nearest=True)
                 if local and local[0] == "clean":
                     if default and (tie := _tie(path, number, source, patch)):
                         # A line number that is wrong is no reason to prefer one of several equal places.
@@ -320,6 +336,17 @@ def _offline(root, diff, args, trace, original_files=None):
                     if text is not None:
                         local = ("exact", text)
         except (PatchError, core.SmartApplyError) as exc:
+            if exc.code == "missing_file":
+                failures[path], misfits[path] = exc.code, _misfit(path, source, patch, plan, anchored)
+                return None
+            if exc.code == "ambiguous":
+                # Its added lines may already be there.
+                failures[path], misfits[path] = "ambiguous_match", f"{exc} (ambiguous_match)."
+                repeated.add(path)
+                for d in plan.decisions:
+                    if not d.ready:
+                        d.refuse("ambiguous_match")
+                return None
             failures[path] = "file_operation_conflict"
             misfits[path] = f"{path}: {str(exc).removeprefix(f'{path}: ')}."
             for d in plan.decisions:
@@ -337,7 +364,7 @@ def _offline(root, diff, args, trace, original_files=None):
             if default:
                 misfits[path] = _misfit(path, source, patch, plan, anchored)
                 if (anchored and plan.unsafe in ("ambiguous_match", "no_anchor")
-                        and apply_patch_to_content(source, patch) is not None):
+                        and _placed_by_number_alone(source, patch)):
                     failures[path] = plan.unsafe
         else:
             plan.matched(local[0])
@@ -353,7 +380,7 @@ def _offline(root, diff, args, trace, original_files=None):
             changed = _apply_local(root, diff, check=check, matcher=match, collect_misses=True, anchored=anchored)
     except (ValueError, core.SmartApplyError) as exc:
         if default:
-            _refuse(root, diff, args, exc, failures, misfits)
+            _refuse(root, diff, args, exc, failures, misfits, repeated)
         else:
             print(check_failure(root, diff, args, exc))
         return core.SmartApplyResult(failures=failures, error="local_mismatch" if isinstance(exc, LocalMatchError)

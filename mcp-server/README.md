@@ -70,7 +70,7 @@ For a workspace edit, put `old` followed by a newline in `note.txt` under the ch
 
 Select exact relative file names, including any intended new files. Their parent directories must exist. For an in-memory creation, declare the new name with a JSON `null` value. Deletions omit the key from the returned map. The server expects one unified section per selected target. A creation needs a missing file and a deletion needs an existing file. Other selected files may be left unchanged.
 
-Git applies standard numbered hunks in a private scratch directory. On a context mismatch Patchling tries its deterministic appliers, then its model-assisted rewrite with output checks. For model use, provide `PATCHLING_LLM_API_KEY` in the server process environment through your client's local configuration. `PATCHLING_LLM_BASE_URL`, `PATCHLING_MODEL`, `PATCHLING_SMARTAPPLY_MODEL`, and `PATCHLING_FILTER_MODEL` configure the provider and models. With a configured key, an `apply_patch` call that does not match locally sends the affected file and patch to the provider. Review the selected paths before approving a tool call.
+Patchling first matches all context and removed lines exactly. On a mismatch it tries its other deterministic appliers, then its model-assisted rewrite with output checks. For model use, provide `PATCHLING_LLM_API_KEY` in the server process environment through your client's local configuration. `PATCHLING_LLM_BASE_URL`, `PATCHLING_MODEL`, `PATCHLING_SMARTAPPLY_MODEL`, and `PATCHLING_FILTER_MODEL` configure the provider and models. With a configured key, an `apply_patch` call that does not match locally sends the affected file and patch to the provider. Review the selected paths before approving a tool call.
 
 Pass `"local_only": true` to `apply_patch` to stop before any model request. The same local steps run. If a hunk still does not match, nothing changes and the result describes the first unresolved hunk:
 
@@ -78,7 +78,7 @@ Pass `"local_only": true` to `apply_patch` to stop before any model request. The
 {"changed": [], "error": {"code": "no_match", "path": "note.txt", "reason": "deletion_mismatch", "source_line": 2}}
 ```
 
-`code` is `no_match`, `ambiguous` or `invalid_patch`. `reason` and `source_line` can be `null`. An edit that is already in place is not an error and leaves `changed` empty. Unselected paths, malformed diffs and conflicting creations or deletions still fail the tool call.
+`code` is `no_match`, `ambiguous` or `invalid_patch`. `reason` and `source_line` can be `null`. A diff that stops inside its last hunk has the reason `malformed_hunk`. So has one that adds only lines starting with `+ `, because that looks like a doubled marker. Keep Git's `index` line to prove that it is not. An edit that is already in place is not an error and leaves `changed` empty. Unselected paths, malformed diffs and conflicting creations or deletions still fail the tool call.
 
 The server accepts unified text diffs with paired file headers, including creations and deletions. It refuses path escapes, symlinks, hard-linked files, Git metadata directories, renames, and mode-only changes. Each call accepts up to 128 paths and 16 MiB of selected UTF-8 text. Before writing, the server checks for intervening edits and stages replacements. Replacements are atomic per file. Use a workspace controlled by the operator.
 
@@ -86,13 +86,14 @@ The server accepts unified text diffs with paired file headers, including creati
 
 | Method | Meaning |
 | --- | --- |
-| `exact` | All context and removed lines matched, possibly at another line number. The file may hold the same lines elsewhere too |
-| `adapted` | Only the changed lines matched, for example around a comment the patch lacks. Compare the edit with the file |
+| `exact` | All context and removed lines matched, possibly at another line number. If the file holds them more than once, the line number named the place |
+| `line_number` | An insertion had no context, so only its line number placed it. Compare the edit with the file |
+| `adapted` | Some context or names differed, for example around a comment the patch lacks. Compare the edit with the file |
 | `anchored` | Some hunks were already applied |
 | `satisfied` | The whole patch is already applied |
 | `model` | A model rewrote the file |
 
-**A repeated insertion is not always noticed.** If the patch has context on one side only, or a blank line as its first or last row, the server adds the lines again. Search the file for them first.
+**An insertion without context is added again each time.** With context, the server reports the second attempt as `satisfied`, or refuses it as `ambiguous` without a model request. If its old lines occur a second time in the file, it can still edit that place.
 
 Review the changed files after each call. A `files` call returns the updated text without writing, so it can serve as a preview.
 

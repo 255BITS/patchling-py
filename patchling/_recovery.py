@@ -198,7 +198,14 @@ class _Work:
                 if section.can_retry_context():
                     # Do not lose the existing identifier and anchored edge
                     # strategies when the caller enables checkpointing.
-                    local = core._try_cli_match(self.path, content, patch, anchored_context=True, plan=section)
+                    try:
+                        local = core._try_cli_match(self.path, content, patch, anchored_context=True, plan=section)
+                    except core.SmartApplyError:
+                        # Its added lines may already be there. A repair would add them again.
+                        local = None
+                        for d in section.decisions:
+                            if not d.ready:
+                                d.refuse("ambiguous_match")
                     if local is not None:
                         method, content = local
                         section.matched(method)

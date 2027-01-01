@@ -22,7 +22,7 @@ from patchling import (
     smartapply_detailed,
 )
 from patchling import core, gptpatch
-from patchling.applydiff import UnsafePathError, apply_adapted_identifiers, apply_changes_only, apply_patch_to_content
+from patchling.applydiff import UnsafePathError, apply_changes_only, apply_patch_to_content
 
 
 @pytest.fixture(autouse=True)
@@ -128,9 +128,14 @@ def test_model_failure_has_no_code(monkeypatch):
 
 def test_anchored_smartapply_prefers_the_complete_plan():
     files = {"f": "[a]\nx = 1\n[b]\nx = 1\n"}
+    # Line 1 is no copy. A marker on an added row cannot settle that, since nothing confirms it.
     diff = edit("f", "@@ -1 +1 @@\n-x = 1\n+x = 2\n\\ No newline at end of file\n")
-    result = smartapply_detailed(diff, files, anchored_context=True)
-    assert result.files == {"f": "[a]\nx = 1\n[b]\nx = 2"}
+    assert refusal(diff, files, anchored_context=True) == ("ambiguous", "f")
+    assert apply_anchored(diff, files) == {"f": "[a]\nx = 1\n[b]\nx = 2"}
+    # A marker on the last old row fits only a file without a final line break.
+    diff = edit("f", "@@ -1 +1 @@\n-x = 1\n\\ No newline at end of file\n+x = 2\n")
+    result = smartapply_detailed(diff, {"f": files["f"][:-1]}, anchored_context=True)
+    assert result.files == {"f": "[a]\nx = 1\n[b]\nx = 2\n"}
     assert result.results[0].status == "clean"
     gap = smartapply_detailed(edit("f", "@@ -1,4 +1,4 @@\n one\n two\n three\n-a\n+b\n four\n"),
                               {"f": "one\ntwo\n// A note.\nthree\na\nfour\n"}, anchored_context=True)
@@ -221,7 +226,7 @@ def test_label_below_the_only_site_is_never_ignored():
     diff = envelope("@@ class B:\n-    x = 1\n+    x = 2\n")
     assert refusal(diff, files, anchored_context=True) == ("no_match", "f")
     assert plan_anchored(diff, files).hunks[0]["reason"] == "label_mismatch"
-    for apply in (apply_changes_only, apply_adapted_identifiers, apply_patch_to_content):
+    for apply in (apply_changes_only, apply_patch_to_content):
         assert apply(files["f"], "@@ @@ class B:\n-    x = 1\n+    x = 2\n") is None
 
 
@@ -232,7 +237,7 @@ def test_repeated_labelled_patch_never_edits_the_next_block():
     assert once == {"f": "class A:\n  x = 2\nclass B:\n  x = 1\n"}
     assert refusal(diff, once, anchored_context=True) == ("no_match", "f")
     assert plan_anchored(diff, once).hunks[0]["reason"] == "label_mismatch"
-    for apply in (apply_changes_only, apply_adapted_identifiers, apply_patch_to_content):
+    for apply in (apply_changes_only, apply_patch_to_content):
         assert apply(once["f"], hunk.format("@@ ")) is None
 
 
@@ -243,7 +248,6 @@ def test_label_places_drifted_context_and_never_guesses():
     edited = f"a = 0\n{body}b = 0\n{body}c = 0\n{body.replace('1', 'request')}"
     assert smartapply(edit("f", hunk.format("c = 0")), {"f": source}) == {"f": edited}
     for label in ("b = 0", ""):
-        assert apply_adapted_identifiers(source, hunk.format(label)) is None
         assert apply_changes_only(source, hunk.format(label)) is None
     # The context is only found beside another copy than the labelled one.
     source = "A:\n  x = 1;\nB:\n  x = 1;\nmid = 0\nC:\n  x = 1;\n"

@@ -147,12 +147,15 @@ def test_one_sided_insertion_is_never_applied_twice(run):
         assert (receipt["hunks"][0]["status"], receipt["hunks"][0]["reason"]) == ("pending", "ambiguous_match")
 
 
-def test_mcp_can_still_repeat_a_one_sided_insertion():
-    # If this changes, remove the warning from the skill, the guide and the MCP README.
+def test_mcp_never_repeats_an_insertion_beside_its_context():
+    # The skill, the guide and the MCP README rely on this.
     patches = pytest.importorskip("patchling_mcp.patches")
     diff = "--- a/f.txt\n+++ b/f.txt\n@@ -1 +1,2 @@\n import os\n+import sys\n"
-    changes, _ = patches.plan(diff, {"f.txt": "import os\nimport sys\n"}, local_only=True)
-    assert changes == {"f.txt": "import os\nimport sys\nimport sys\n"}
+    with pytest.raises(patches.LocalMismatch) as refused:
+        patches.plan(diff, {"f.txt": "import os\nimport sys\n"}, local_only=True)
+    assert refused.value.details["code"] == "ambiguous"
+    source = "import os\nimport sys\nimport time\n"
+    assert patches.plan(diff + " import time\n", {"f.txt": source}, local_only=True) == ({}, {"f.txt": "satisfied"})
 
 
 def test_skill_frontmatter():

@@ -5,8 +5,9 @@ This is the Python package `patchling`: a library and CLI that generate diffs wi
 ## Which function
 
 - `apply_anchored(diff, files)` and `plan_anchored(diff, files)` are the portable API. They work in memory, never call a model and give the same map or the same error code in all three languages. The rules are in the [executor contract](https://github.com/255BITS/patchling/blob/main/docs/executor-contract.md).
+- `apply_partial(diff, files)` applies each hunk that fits and reports on every one, also offline. JavaScript has the same function. Rust does not.
 - `apply_diff(project_dir, diff)` **writes to disk** and returns a `bool`. JavaScript and Rust functions with that name work in memory.
-- `smartapply(diff, files)` works in memory. It can send files to a paid model when no local match is found.
+- `smartapply(diff, files)` works in memory. It can send files to a paid model when no local match is found, unless `local_only=True`.
 
 The [API reference](docs/api.md#swap-runtimes) has the full comparison and the error codes.
 
@@ -16,6 +17,7 @@ The [API reference](docs/api.md#swap-runtimes) has the full comparison and the e
 | --- | --- |
 | `patchling/applydiff.py` | Parse unified diffs, check paths, match hunks, write to disk |
 | `patchling/_hunks.py` | Conservative matcher behind `apply_anchored` and `plan_anchored` |
+| `patchling/_partial.py` | `apply_partial`, built on both matchers |
 | `patchling/_errors.py` | `PatchError` and its codes |
 | `patchling/editblocks.py` | SEARCH/REPLACE blocks and labelled whole files |
 | `patchling/core.py` | Generation, `smartapply` and the `patchling` command |
@@ -53,7 +55,7 @@ python ../patchling/benchmark/differential.py --cases 200
 
 - Refuse rather than guess. A wrong file reported as success is the worst outcome.
 - Never mutate an input map. Leave every file alone when a local patch is refused.
-- Change matching behaviour in JavaScript, Python and Rust together. Add a case to `tests/fixtures/executor-contract.json`. It must stay identical to `test/fixtures/executor-contract.json` in the JavaScript repository. So must `CACHE_PROTOCOL.md` and the files in `tests/fixtures/parity/`.
+- Change matching behaviour in JavaScript, Python and Rust together. Add a case to `tests/fixtures/executor-contract.json`. It must stay identical to `test/fixtures/executor-contract.json` in the JavaScript repository. So must `tests/fixtures/partial-patches.json`, `CACHE_PROTOCOL.md` and the files in `tests/fixtures/parity/`.
 - Never set `LIVE_LLM`. It turns on tests that make paid requests. Do not run examples with `--live` either.
 - Do not run Python from a directory that contains a `patchling` checkout. `import patchling` can then load that folder as an empty package, and you get `cannot import name ... (unknown location)`. Run from the root of this checkout.
 - Python snippets in `README.md` and most pages in `docs/` run as tests. See `tests/test_docs_examples.py`.

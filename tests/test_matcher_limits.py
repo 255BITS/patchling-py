@@ -6,7 +6,7 @@ import pytest
 
 from patchling import PatchError, apply_anchored, core, smartapply
 from patchling.applydiff import (
-    _context_anchor_score, _Rows, apply_adapted_identifiers, apply_changes_only, apply_patch_to_content,
+    _context_anchor_score, _Rows, apply_changes_only, apply_patch_to_content,
     llm_output_respects_diff,
 )
 from patchling.core import strip_think_tags, swallow_reasoning
@@ -34,7 +34,6 @@ def test_one_stale_line_among_many_hunks():
                       f"-{lines[i]}", "+changed", f" {lines[i + 1]}"] for i in range(50, 20_000, 50)))
     expected = "".join("changed\n" if i and i % 50 == 0 else line + "\n" for i, line in enumerate(lines))
     assert apply_changes_only(text, patch) == expected
-    assert apply_adapted_identifiers(text, patch) is None
     assert llm_output_respects_diff(text, expected, patch)
     assert not llm_output_respects_diff(text, expected + "more\n", patch)
 
@@ -87,6 +86,13 @@ def test_repetitive_hunk_reaches_the_model_quickly(monkeypatch):
     patch = "--- a/f\n+++ b/f\n@@\n" + " a\n" * 10_000 + "-b\n+c\n"
     with pytest.raises(RuntimeError, match="model requested"):
         smartapply(patch, {"f": "a\n" * 20_000})
+
+
+def test_a_reply_that_scatters_the_added_rows():
+    source, added = ([f"{name}(ctx, v{i})" for i in range(1000)] for name in ("call", "use"))
+    patch = _patch([f" {line}" for line in ["stale()", *source[1:]]] + [f"+{line}" for line in added])
+    reply = "".join(f"{new}\n{old}\n" for new, old in zip(added, source))
+    assert llm_output_respects_diff("\n".join(source) + "\n", reply, patch)
 
 
 def test_many_edit_blocks():

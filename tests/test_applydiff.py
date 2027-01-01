@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 
+from patchling import PatchError
 from patchling.core import apply_diff
 
 
@@ -169,3 +170,20 @@ index 1234567..89abcde 100644
     from patchling.core import apply_diff
     result = apply_diff(str(tmp_project_dir_with_gptdiff), diff_text)
     assert result is False, "apply_diff should fail, needs smartapply"
+
+
+@pytest.mark.parametrize("text, hunk", [
+    ("a\nadded\nb\n", "@@ -1 +1,2 @@\n a\n+added\n"),
+    ("a\nadded\nb\n", "@@ -3 +3,2 @@\n+added\n b\n"),
+    ("a\nadded\nb\n", "@@ -1 +1,2 @@\n-a\n+a\n+added\n"),
+    # Cut off below the first deletion.
+    ("a\nb\nc\nd\n", "@@ -1,4 +1,4 @@\n a\n-b\n"),
+])
+def test_repeated_or_cut_off_edit_leaves_the_file(tmp_path, text, hunk):
+    (tmp_path / "f.txt").write_text(text)
+    try:
+        applied = apply_diff(str(tmp_path), "--- a/f.txt\n+++ b/f.txt\n" + hunk)
+    except PatchError:
+        applied = False
+    assert not applied
+    assert (tmp_path / "f.txt").read_text() == text

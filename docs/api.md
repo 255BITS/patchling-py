@@ -66,7 +66,7 @@ print(diff)
 - `timeout` is in seconds per request. Generation retries HTTP 429 and 5xx up to three times with exponential backoff starting at 1.5 seconds. A numeric `Retry-After` can override the delay up to 30 seconds.
 - `on_token` receives raw text deltas for an OpenAI-compatible stream. Anthropic requests are non-streaming. Use the returned diff for edits because partial text can arrive before an error.
 - `on_usage` receives a dictionary with `prompt_tokens`, `completion_tokens` and `total_tokens` after generation. Missing counts can be zero.
-- `call_llm` injects a transport. It receives keyword arguments for `api_key`, `base_url`, `model`, `messages`, `max_tokens`, `temperature` and `budget_tokens`, plus `reasoning_effort`, `timeout` and `on_token` when supplied. Return a chat completion object or dictionary with `choices[0].message.content` and optional `usage`. See the [offline example](https://github.com/255BITS/patchling-py/blob/main/examples/usage_example.py).
+- `call_llm` injects a transport. It receives keyword arguments for `api_key`, `base_url`, `model`, `messages`, `max_tokens`, `temperature` and `budget_tokens`, plus `reasoning_effort`, `timeout` and `on_token` when supplied. `api_key` is `None` unless you pass one, since a key from the environment goes only to the built-in client. Return a chat completion object or dictionary with `choices[0].message.content` and optional `usage`. See the [offline example](https://github.com/255BITS/patchling-py/blob/main/examples/usage_example.py).
 
 - `openai_background` submits one OpenAI proposal that you can [read again after an interruption](#reconnect_openai_diff).
 
@@ -136,8 +136,9 @@ same error code in all three. The [executor contract](https://github.com/255BITS
 | --- | --- | --- | --- |
 | **Portable.** Offline, all or error | `applyAnchored(diff, files)` | `apply_anchored(diff, files)` | `apply_anchored(diff, &files)` |
 | **Preview.** Same rules, per-hunk reasons | `planAnchored(diff, files)` | `plan_anchored(diff, files)` | `plan_anchored(diff, &files)` |
+| **Partial.** Offline, applies each hunk that fits | `applyPartial(diff, files)` | `apply_partial(diff, files)` | Not available |
 | **Strict.** Offline, differs by language | `applyDiff(files, diff)` returns `{ changed, files }` | `apply_diff(directory, diff)` **writes to disk**, returns `bool` | `apply_diff(diff, &files)` returns `Result` |
-| **Smart.** Looser local repairs | `smartapply(diff, files)` calls a **paid model** if no local match | `smartapply(diff, files)` calls a **paid model** if no local match | `smartapply(diff, &files)` never calls a model |
+| **Smart.** Looser local repairs | `smartapply(diff, files)` calls a **paid model** if no local match, unless `localOnly` is set | `smartapply(diff, files)` calls a **paid model** if no local match, unless `local_only` is set | `smartapply(diff, &files)` never calls a model |
 
 Errors carry the shared `code` since Python 0.9.10 and JavaScript 0.3.7.
 
@@ -237,13 +238,62 @@ and plan the same diff again. A complete `Quit` block between `menu` and
 `end` satisfies the second hunk. Starting from the original map avoids
 replaying additions on top of a partial preview.
 
+## apply_partial
+
+`apply_partial(diff_text, files, *, accept=None) -> PartialResult` applies every
+hunk that fits and reports on each one. It works offline and never changes `files`.
+Available in versions after 0.9.10.
+
+```python
+from patchling import apply_partial
+
+files = {"game.py": "speed = 1\nlives = 3\n"}
+reply = """--- a/game.py
++++ b/game.py
+@@
+-speed = 1
++speed = 2
+@@
+-score = 0
++score = 9
+"""
+partial = apply_partial(reply, files)
+assert partial.files["game.py"] == "speed = 2\nlives = 3\n"
+assert [hunk.status for hunk in partial.hunks] == ["applied", "refused"]
+assert partial.hunks[1].reason == "no_anchor"
+if partial.refused_patch:
+    print("These edits did not fit. Correct them:", partial.refused_patch, sep="\n")
+```
+
+| If a hunk does not fit | Use |
+| --- | --- |
+| Keep the others, and show the rest to a person or a model | `apply_partial` |
+| Change nothing and raise an error | `apply_anchored` |
+| Let a paid model repair it | `smartapply` |
+
+`hunks` is empty if the reply has no edit. `refused_patch` holds the refused hunks
+as a patch for the returned files, or an empty string. Each entry of `hunks` is a `HunkReport` with `path`, `index`, `text`,
+`status`, `method`, `line`, `declared`, `offset`, `places`, `names`, `code`, `reason`
+and `message`. `places` lists every line where the hunk could go, so you can let the
+user choose if there are several.
+
+`accept` lists the ways in which a hunk may differ from the file. The default is
+`["whitespace", "names", "context"]`. Use `["whitespace"]` to accept only exact lines
+and other spacing, or `[]` for exact lines only. Add `"line_number"` for inserted
+lines that only their line number can place.
+[All fields, methods and reasons](https://github.com/255BITS/patchling/blob/main/docs/executor-contract.md#apply-what-fits)
+
 ## smartapply
 
-`smartapply(diff_text, files, model=None, api_key=None, base_url=None, max_tokens=None, *, reasoning_effort=None, timeout=None, concurrency=8, anchored_context=False) -> dict[str, str]`
+`smartapply(diff_text, files, model=None, api_key=None, base_url=None, max_tokens=None, *, reasoning_effort=None, timeout=None, concurrency=8, anchored_context=False, local_only=False) -> dict[str, str]`
 
 `anchored_context=True` also enables comment recovery and full postimage
 checks in `smartapply_detailed` and `asmartapply`. These APIs can still
-adapt identifiers and request repairs. Use `apply_anchored` to stay offline.
+adapt identifiers and request repairs.
+
+In versions after 0.9.10, `local_only=True` never asks a model, in any of the three functions. An edit that
+no local step can place raises `SmartApplyError` with the code `no_match` or
+`ambiguous`. In `smartapply_detailed` only its file fails.
 
 Returns a new dictionary. Untouched files remain in the map. Repeated sections for the same path run in order, each reading the previous result. Different paths may run concurrently, up to `concurrency`, a positive integer.
 
@@ -290,7 +340,9 @@ assert "old.py" in files
 - A deletion using `+++ /dev/null` with hunks must remove the **complete** existing file. A stale or partial deletion fails. Deleting a missing path is harmless. Include hunks when you want the original text checked.
 - Local matching preserves untouched rows and their endings. Replacements inherit nearby line endings unless an LF-framed Git hunk supplies explicit carriage returns. Use Git’s final-newline marker when needed.
 - Git-quoted UTF-8 paths are supported. Binary Git patches, explicit Git rename/copy operations and conflicting headers are rejected. For an identifier rename, supply ordinary text edits.
-- A missing `---` before `a/path` can be recovered when `+++ b/path` and a hunk follow. Explicitly replacing an identifier wins over a reverse rename inferred from stale context. References outside the changed lines stay untouched. Run your project checks to catch any references the proposal missed.
+- A missing `---` before `a/path` can be recovered when `+++ b/path` and a hunk follow. If the file has renamed a name since the patch was made, added lines follow the new name, but only if the old lines at that place show it. Explicitly replacing an identifier wins over that. References outside the changed lines stay untouched. Run your project checks to catch any references the proposal missed.
+- These edits fail without a model request: one for a file that is not in `files` (`missing_file`), one whose added lines may already be there (`ambiguous`), and [a reply that stops in the middle of an edit](https://github.com/255BITS/patchling/blob/main/docs/executor-contract.md#incomplete-replies) or a whole file with a comment such as `# ... rest of the file unchanged ...` (`invalid_patch`).
+- If the old lines of a hunk occur more than once, its line number has to name one of these places. Otherwise the model is asked.
 - Aider-style [SEARCH/REPLACE and whole-file blocks](examples/basic.md#search-and-replace) run locally. Missing or ambiguous search text raises `SmartApplyError`.
 
 ### Error handling

@@ -4,14 +4,10 @@ from __future__ import annotations
 
 import os
 import re
-import subprocess
-import tempfile
 from dataclasses import dataclass
-from pathlib import Path
 
-from patchling import DEFAULT_MODEL, IncompleteCompletionError, SmartApplyError, core, plan_anchored
+from patchling import DEFAULT_MODEL, IncompleteCompletionError, SmartApplyError, apply_anchored, core, plan_anchored
 from patchling.applydiff import (
-    apply_changes_only,
     apply_patch_to_content,
     llm_output_respects_diff,
     output_collapsed,
@@ -32,6 +28,19 @@ class Patch:
     create: bool
     delete: bool
     body: str
+    last: bool = False  # Nothing marks its end, so that rows can be missing.
+    index: str = ""  # The Git line with both hashes, if the counts fit too.
+
+    def diff(self, fenced=True):
+        """The edit of one file. A closed fence tells the library that it is complete.
+
+        An `index` line tells it that Git wrote the hunks, so that `++ text` adds `+ text`.
+        """
+        old = "/dev/null" if self.create else "a/file"
+        new = "/dev/null" if self.delete else "b/file"
+        git = f"diff --git a/file b/file\n{self.index}\n" if self.index else ""
+        text = f"{git}--- {old}\n+++ {new}\n{self.body}"
+        return f"```diff\n{text}```\n" if fenced else text
 
 
 class LocalMismatch(ValueError):
@@ -48,11 +57,12 @@ def parse(diff, scope):
     if len(diff.encode("utf-8")) > MAX_BYTES or "\x00" in diff:
         raise ValueError("Expected a text diff within the size limit")
     # Uniform CRLF framing is transport syntax. With LF headers, a CR
-    # carried by a hunk line is part of that file and must reach git apply.
+    # carried by a hunk line is part of that file and must reach the matcher.
     if not re.search(r"^(?:diff --git |--- |@@)[^\r\n]*\n", diff, re.M):
         diff = diff.replace("\r\n", "\n")
     lines = diff.strip("\n").split("\n")
-    if lines[0] == "```diff" and lines[-1] == "```":
+    fenced = lines[0] == "```diff" and lines[-1] == "```"
+    if fenced:
         lines = lines[1:-1]
     result = {}
     i = 0
@@ -61,10 +71,12 @@ def parse(diff, scope):
             i += 1
             continue
         git_header = None
+        index = ""
         if lines[i].startswith(("diff --git ", "a/")):
             git_header = lines[i].removeprefix("diff --git ")
             i += 1
             while i < len(lines) and _METADATA.fullmatch(lines[i]):
+                index = lines[i] if lines[i].startswith("index ") else index
                 i += 1
         if (
             i + 1 >= len(lines)
@@ -102,6 +114,8 @@ def parse(diff, scope):
                 break
             header = _HUNK.fullmatch(line)
             if header:
+                if old_remaining or new_remaining or not header[1]:
+                    index = ""
                 old_remaining = int(header[2] or 1) if header[1] else 0
                 new_remaining = int(header[3] or 1) if header[1] else 0
             elif line[0] in " +-":
@@ -115,9 +129,12 @@ def parse(diff, scope):
         body = "\n".join(lines[start:i]) + "\n"
         if not any(line.startswith(("+", "-")) for line in lines[start:i]):
             raise ValueError(f"No text change in patch for {path!r}")
-        result[path] = Patch(path, create, delete, body)
+        if old_remaining or new_remaining or create or delete:
+            index = ""
+        result[path] = Patch(path, create, delete, body, index=index)
     if not result:
         raise ValueError("No file patches in diff")
+    result[path].last = not fenced
     return result
 
 
@@ -146,70 +163,58 @@ def call_provider(function, *args, **kwargs):
         raise ValueError("Patchling provider request failed. Check the server endpoint and model.") from None
 
 
-def suits_git(body, original):
-    """Git drops a hunk without line numbers after a numbered one, and moves an insertion past the end."""
-    rows = body.split("\n")
-    starts = [i for i, row in enumerate(rows) if row.startswith("@@")]
-    count = (original or "").count("\n") + 1  # An insertion can name the line after the last.
-    for start, end in zip(starts, [*starts[1:], len(rows)], strict=True):
-        header = _HUNK.fullmatch(rows[start])
-        if not header or header[1] is None:
-            return False
-        if int(header[1]) > count and not any(row.startswith((" ", "-")) for row in rows[start + 1:end]):
-            return False
-    return True
+def placed_by_number(body, text):
+    """Whether only its line number places an insertion. Without context nothing in the file confirms it."""
+    hunks = re.split(r"^@@.*\n", body, flags=re.M)[1:]
+    return bool(text) and not all(re.search(r"^[ -]", hunk, re.M) for hunk in hunks)
 
 
-def standard(patch, original):
-    """Git only sees a synthetic basename in a private scratch directory."""
-    if not suits_git(patch.body, original):
-        return False, None
-    with tempfile.TemporaryDirectory(prefix="patchling-mcp-") as tmp:
-        target = Path(tmp, "file")
-        if original is not None:
-            target.write_bytes(original.encode("utf-8"))
-        old = "/dev/null" if patch.create else "a/file"
-        new = "/dev/null" if patch.delete else "b/file"
-        diff = f"--- {old}\n+++ {new}\n{patch.body}"
-        result = subprocess.run(
-            [
-                "git",
-                "apply",
-                "--no-index",
-                "--unidiff-zero",
-                "--recount",
-                "--whitespace=nowarn",
-                "-",
-            ],
-            cwd=tmp,
-            check=False,
-            input=diff.encode(),
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            env={
-                "PATH": os.defpath,
-                "GIT_CONFIG_NOSYSTEM": "1",
-                "GIT_CONFIG_GLOBAL": os.devnull,
-                "GIT_CEILING_DIRECTORIES": str(target.parent.parent),
-            },
-            timeout=30,
-        )
-        if result.returncode:
-            return False, None
-        return True, target.read_bytes().decode("utf-8") if target.exists() else None
-
-
-def anchored(patch, text):
-    """Return the text if every hunk matches or is already applied, or the first unresolved hunk."""
+def whole(patch, text):
+    """Create or delete a file. The patch has to spell out all of its text."""
     try:
-        plan = plan_anchored(f"--- a/file\n+++ b/file\n{patch.body}", {"file": text})
+        files = apply_anchored(patch.diff(), {} if patch.create else {"file": text})
+    except ValueError:
+        raise ValueError(f"Creation or deletion hunk does not match: {patch.path!r}") from None
+    return files.get("file")
+
+
+def anchored(patch, text, fenced=True):
+    """Return the text and how it matched if every hunk fits or is in place, or the first unresolved hunk."""
+    try:
+        plan = plan_anchored(patch.diff(fenced), {"file": text})
     except ValueError as exc:
-        return None, LocalMismatch(patch.path, getattr(exc, "code", "invalid_patch"))
+        # A miscounted hunk can swallow the next file, which then is missing.
+        code = getattr(exc, "code", None)
+        code = code if code in ("no_match", "ambiguous") else "invalid_patch"
+        return None, None, LocalMismatch(patch.path, code, getattr(exc, "reason", None))
     row = next((hunk for hunk in plan.hunks if hunk["reason"]), None)
     if row is None:
-        return plan.files["file"], None
+        updated = plan.files["file"]
+        methods = {hunk["method"] for hunk in plan.hunks}
+        method = "exact" if methods == {"exact"} else "satisfied" if updated == text else "anchored"
+        return updated, method, None
     code = "ambiguous" if row["reason"] == "ambiguous_match" else "no_match"
-    return None, LocalMismatch(patch.path, code, row["reason"], row.get("source_line"))
+    return None, None, LocalMismatch(patch.path, code, row["reason"], row.get("source_line"))
+
+
+def cut_off(patch, text, mismatch):
+    """The mismatch if the diff stops inside this patch, which a closed fence would rule out."""
+    def malformed(found):
+        return found is not None and found.details["reason"] == "malformed_hunk"
+
+    unfenced = anchored(patch, text, fenced=False)[2] if patch.last else None
+    return unfenced if malformed(unfenced) and not malformed(mismatch) else None
+
+
+def adapted(patch, text):
+    """Return the new text if only some context or names differ, or None."""
+    try:
+        match = core._try_local_apply(patch.path, text, patch.body)
+    except SmartApplyError as exc:
+        # The added lines may already be there, for example. A model cannot tell either.
+        reason = "ambiguous_match" if exc.code == "ambiguous" else None
+        raise LocalMismatch(patch.path, exc.code, reason) from None
+    return match and match[1]
 
 
 def apply_one(patch, original, local_only=False):
@@ -220,20 +225,21 @@ def apply_one(patch, original, local_only=False):
         raise ValueError("Binary files are unsupported")
     crlf = original and "\r" not in patch.body and "\r\n" in original and "\n" not in original.replace("\r\n", "")
     text = original.replace("\r\n", "\n") if crlf else original
-    method = "exact"
-    ok, updated = standard(patch, text)
-    if not ok:
-        if text is not None and "\r" in text:
+    method = "line_number" if placed_by_number(patch.body, text) else "exact"
+    if patch.create or patch.delete:
+        updated = whole(patch, text)
+    else:
+        planned, found, mismatch = anchored(patch, text)
+        if cut := cut_off(patch, text, mismatch):
+            raise cut
+        updated = planned if found == "exact" else apply_patch_to_content(text, patch.body)
+        if updated is None and "\r" in text:
             raise ValueError(f"Fuzzy apply requires consistent line endings: {patch.path!r}")
-        if patch.create or patch.delete:
-            raise ValueError(f"Creation or deletion hunk does not match: {patch.path!r}")
-        updated = apply_patch_to_content(text, patch.body)
+        if updated is None:
+            updated, method = planned, found
         if updated is None:
             method = "adapted"
-            updated = apply_changes_only(text, patch.body)
-        if updated is None:
-            updated, mismatch = anchored(patch, text)
-            method = "satisfied" if updated == text else "anchored"
+            updated = adapted(patch, text)
         if updated is None:
             if local_only:
                 raise mismatch

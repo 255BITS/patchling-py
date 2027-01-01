@@ -2,7 +2,7 @@
 
 > A Python library and CLI that apply unified diffs and SEARCH/REPLACE edits, offline when the text matches locally, and that can generate or repair patches with a model.
 
-To apply a patch without a model, use `patchling-apply --check` and then `patchling-apply --local-only`, or `apply_anchored(diff, files)` in Python. Without a mode, `patchling-apply` 0.9.10 and earlier can call a paid model. Later versions need `--repair` or `--model-first` for that. `apply_diff(project_dir, diff)` writes to disk.
+To apply a patch without a model, use `patchling-apply --check` and then `patchling-apply --local-only`, or `apply_anchored(diff, files)` in Python. `apply_partial(diff, files)` keeps the hunks that fit and reports on every one. Without a mode, `patchling-apply` 0.9.10 and earlier can call a paid model. Later versions need `--repair` or `--model-first` for that. `apply_diff(project_dir, diff)` writes to disk.
 
 ## Start here
 

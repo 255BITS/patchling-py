@@ -72,7 +72,7 @@ If the `patchling` MCP server is connected, call `apply_patch` with `local_only`
 
 It writes to the listed files at once. To preview, send `"files": {"note.txt": "<current text>"}` in place of `paths`. That returns the updated text and writes nothing.
 
-`methods` names the match for each file. For `adapted`, some context differed, so compare the edit with the file. An older server has no `methods`. **The server does not notice a repeated insertion with context on one side only.** Search the file for the added lines first. Review `git diff` after each call. On a mismatch nothing changes, and `error` has `code`, `path`, `reason` and `source_line`. If the tool has no `local_only` input, use the commands above.
+`methods` names the match for each file. For `adapted`, some context differed, so compare the edit with the file. **An older server has no `methods` and can add lines that are already there.** With one, search the file for the added lines first. Review `git diff` after each call. On a mismatch nothing changes, and `error` has `code`, `path`, `reason` and `source_line`. If the tool has no `local_only` input, use the commands above.
 
 ## Paid paths need permission
 
