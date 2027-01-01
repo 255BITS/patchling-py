@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.10.0 — 2027-01-01
+
+**Update if you apply model replies. A diff could overwrite the file that it was meant to change.** Versions 0.9.9 and 0.9.10 did this, without an error, if the reply had the file name in backticks on the line directly above the diff. Other changes stop more edits that were lost, or that landed in the wrong place, and were reported as applied.
+
+**Check before you update:** `patchling --apply` and `patchling-apply` no longer call a model unless you add `--repair`, a key from the environment no longer reaches a `call_llm` of your own, and some replies that used to pass are now refused.
 
 - The README and the package description now lead with offline patch application and a comparison with alternatives. `smartapply` with an empty `api_key` is documented as a supported local mode.
 - **Changed default:** `patchling --apply` and `patchling-apply` merge with local matching and no longer call a model. If one edit does not fit, nothing is written and the message names the file and hunk. Add `--repair` to let a model repair such edits. `--local-first` does the same. Add `--model-first` for the previous default.
@@ -30,7 +34,7 @@
 - `smartapply` no longer edits a place that the label after `@@` rules out if the header has no closing `@@`, as in `@@ class Hero:`. It asks the model instead. JavaScript did so already.
 - `smartapply` reports `missing_file` for an edit of a file that is not in the map. It used to ask the model.
 - With `anchored_context=True`, an end-of-file marker on an added line no longer selects the last of several copies.
-- The MCP server no longer uses `git apply`, which could join an added line to the last line of a file without a final line break. `methods` reports `line_number` for an insertion that only its line number placed. A repeated insertion is refused without a model request. The server needs Patchling 0.9.10.
+- The MCP server no longer uses `git apply`, which could join an added line to the last line of a file without a final line break. `methods` reports `line_number` for an insertion that only its line number placed. A repeated insertion is refused without a model request. The server needs Patchling 0.10.0.
 - `patchling --apply` saves a refused proposal as `diff.patch`, or under the next free name such as `diff-2.patch`, so that it can be repaired without paying for another generation. Both commands say when a chosen repair model is not used because repairs are off.
 - An interrupted OpenAI background proposal can be read again instead of paid for twice. `patchling --openai-background --apply --recovery-dir DIR` saves its ID before the first poll. `patchling-apply --status DIR` shows the saved state offline, and `patchling-apply --reconnect DIR` [reads the proposal](docs/recovery.md#reconnect-to-an-accepted-proposal) with GET requests only.
 - In Python, pass `openai_background={"on_accepted": save}` to `generate_diff` and read the saved ID with [`reconnect_openai_diff`](docs/api.md#reconnect_openai_diff), as in the JavaScript and Rust packages. Failures raise the new `BackgroundError` with a stable `code`.
