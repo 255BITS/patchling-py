@@ -214,7 +214,7 @@ def apply_partial(diff_text: str, files: Mapping[str, str], *, accept: Iterable[
     texts = _Texts(files)
     only = next(iter(files)) if len(files) == 1 else None
     try:
-        sections, form, cut_off, loose = read_reply(diff_text, texts, only is not None)
+        sections, form, cut_off, loose = read_reply(diff_text, texts, only)
     except PatchError:
         items = [_loose_item(edit.path, edit.text) for edit in loose_edits(diff_text.removeprefix("\ufeff"), texts)]
         for item in items or [_Item(None, diff_text)]:
@@ -893,7 +893,7 @@ def _refused_patch(parts, beside, form):
 
 def _looks_complete(patch):
     try:
-        return not read_reply(patch, {}, True)[2]
+        return not read_reply(patch, {}, "")[2]
     except PatchError:
         return False  # Nobody can apply it as it is.
 

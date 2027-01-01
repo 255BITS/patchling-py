@@ -1,11 +1,12 @@
 """`api_key=""` is the supported local mode of smartapply, even with a key configured."""
 
 import asyncio
+import json
 from pathlib import Path
 
 import pytest
 
-from patchling import apply_anchored, asmartapply, core, smartapply, smartapply_detailed
+from patchling import SmartApplyError, apply_anchored, asmartapply, core, smartapply, smartapply_detailed
 
 FILES = {"a.txt": "one\ntwo\nthree\n", "b.txt": "old\n"}
 SLOPPY = "--- a/a.txt\n+++ b/a.txt\n@@ -70,9 +70,9 @@\n ONE\n-two\n+2\n three\n"
@@ -80,3 +81,26 @@ def test_local_only_places_or_refuses(original, diff, expected):
         assert refused.value.code == expected
     else:
         assert smartapply(diff, {"f.js": original}, local_only=True) == {"f.js": expected}
+
+
+CONTRACT = json.loads((Path(__file__).parent / "fixtures" / "executor-contract.json").read_text(encoding="utf-8"))["cases"]
+
+
+@pytest.mark.parametrize("case", [c for c in CONTRACT if c["rule"] in ("P18", "P19", "P20") and "strict" in c], ids=lambda case: case["id"])
+def test_paths_above_hunks_and_edits_beside_a_patch(case):
+    if case["strict"].get("refused"):
+        with pytest.raises(SmartApplyError):
+            smartapply(case["diff"], case["original"], local_only=True)
+    else:
+        assert smartapply(case["diff"], case["original"], local_only=True) == case["strict"]["files"]
+
+
+@pytest.mark.parametrize("reply", [
+    pytest.param("In `g.js`:\n```\nHUNK```\n", id="plain-fence"),
+    pytest.param("Changes to `g.js`:\n```js\n--- a/g.js\n+++ b/g.js\nHUNK```\n", id="js-fence"),
+    pytest.param("```diff\n--- a/g.js\n+++ b/g.js\nHUNK```\n\nThe test printed:\n\n```\n- Expected\n+ Received\n```\n", id="test-output"),
+])
+def test_an_edit_in_a_plain_fence_and_test_output(reply):
+    source = {"f.js": "a\n", "g.js": "a\n"}
+    reply = reply.replace("HUNK", "@@ -1 +1 @@\n-a\n+x\n")
+    assert smartapply(reply, source, local_only=True) == {"f.js": "a\n", "g.js": "x\n"}
