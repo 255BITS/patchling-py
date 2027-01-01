@@ -9,6 +9,7 @@ from itertools import islice
 from .applydiff import _AMBIGUOUS, _parse_hunks, apply_patch_to_content
 
 _RADIUS = 60
+_MARKER = "\\ No newline at end of file"
 
 
 @dataclass
@@ -89,6 +90,22 @@ def _plan(raw, patch):
     return windows
 
 
+def removes_final_newline(patch):
+    """Whether the last hunk asks for a final line without a line break in a terminated file.
+
+    A marked old row contradicts such a file. It is a mistake and does not ask for that.
+    """
+    rows = re.split(r"\r\n|\r|\n", patch.rstrip("\r\n"))
+    if rows[-1] != _MARKER:
+        return False
+    for i in reversed(range(1, len(rows))):
+        if rows[i].startswith("@@"):
+            break
+        if rows[i] == _MARKER and not rows[i - 1].startswith("+"):
+            return False
+    return True
+
+
 def _replacement(raw, win, response):
     """Verify padding and context; splice original bytes for every retained line."""
     lines = response.splitlines()
@@ -128,8 +145,8 @@ def _replacement(raw, win, response):
             return None
         i += 1
     if (win.end == len(raw) and result and win.ops[-1][0] == "add"
-            and (win.patch.endswith("\\ No newline at end of file")
-                 or (not raw[-1].endswith(("\r", "\n")) and "\n\\ No newline at end of file" not in win.patch))):
+            and (removes_final_newline(win.patch) if raw[-1].endswith(("\r", "\n"))
+                 else win.patch.endswith(_MARKER) or "\n" + _MARKER not in win.patch)):
         result[-1] = result[-1].rstrip("\r\n")
     return "".join(result)
 

@@ -65,7 +65,7 @@ from .applydiff import (
     write_files,
 )
 from .prompts import APPLY_REGION_PROMPT, APPLY_REMINDER, APPLY_SYSTEM_PROMPT, DIFF_TOOL_PROMPT, model_user_prompt
-from .repair_window import arepair_with_windows, repair_with_windows
+from .repair_window import arepair_with_windows, removes_final_newline, repair_with_windows
 from .env import DEFAULT_BASE_URL, DEFAULT_MODEL, get_env
 from .relevance import DEFAULT_FILTER_MODEL, RelevanceCache, _http_status, count_tokens
 
@@ -1261,7 +1261,11 @@ def _try_cli_match(path, original, patch, *, anchored_context=False, plan=None, 
         if plan.complete:
             # The nearest match can differ from the only site the plan allows.
             text = plan.replay()
-            return "clean" if text == apply_patch_to_content(original, patch) else "anchored", text
+            direct = apply_patch_to_content(original, patch)
+            # Only the plan lets an end-of-file marker select a copy against the line number.
+            by_marker = (direct is None and any(marked for d in plan.decisions for _, _, marked in d.ops)
+                         and all(d.record["method"] == "exact" for d in plan.decisions))
+            return "clean" if by_marker or text == direct else "anchored", text
         if postimage:
             return None
     operation = _try_local_apply(path, original, patch)
@@ -1658,8 +1662,7 @@ def _clean_repair_reply(response, source, windowed, cli=False, patch=""):
     if windowed:
         return response
     cleaned = strip_bad_output(response, source)
-    if (cli and cleaned and not cleaned.endswith(("\r", "\n"))
-            and not patch.rstrip("\r\n").endswith("\n\\ No newline at end of file")):
+    if cli and cleaned and not cleaned.endswith(("\r", "\n")) and not removes_final_newline(patch):
         # The CLI supplies an omitted terminator on a terminated file. Keep
         # its original convention, including CRLF and an unterminated EOF.
         ending = re.search(r"(?:\r\n|[\r\n])\Z", source or "\n")

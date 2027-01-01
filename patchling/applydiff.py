@@ -1595,11 +1595,12 @@ def narrow_sites(index, sites, label, at_end, changed=lambda site: site[:2]):
     return inside or (below if len(below) > 1 else [])
 
 
-def _find_block(index, hunk, cursor):
+def _find_block(index, hunk, cursor, unterminated):
     """Locate a hunk's old rows at or after the cursor.
 
     A line number breaks ties between equal copies. Without one there must be
     a single copy, or a label or end-of-file marker that selects one.
+    `unterminated` tells whether the file lacks a final line break.
     """
     lines = index.lines
     block = [text for kind, text, _nl in hunk.ops if kind != "add"]
@@ -1612,17 +1613,21 @@ def _find_block(index, hunk, cursor):
     marked = any(no_newline for _, _, no_newline in hunk.ops)
     if hunk.label is None and not marked:
         return next(index.raw.blocks(block, cursor, hunk.hint), None)
-    starts = list(index.raw.blocks(block, cursor))
-    if marked:
-        last = len(lines) - len(block)
-        # The marked row ends the file. Tolerate a wrong marker on a unique match.
-        starts = [last] if last in starts else starts if len(starts) == 1 else []
-    if not starts:
-        return None
+    starts = list(index.raw.blocks(block, cursor, None if hunk.label is not None else hunk.hint))
+    copies, last = len(starts), len(lines) - len(block)
+    # Only the last line of an unterminated file can have an old row with a marker.
+    # A marker on an added row also selects the last line, but never against a line number.
+    on_old_row = any(no_newline for kind, _, no_newline in hunk.ops if kind != "add")
+    if marked and last in starts and (unterminated if on_old_row else hunk.label is not None):
+        starts = [last]
     if hunk.label is not None:
         sites = narrow_sites(index, [(i, i + len(block)) for i in starts], hunk.label, hunk.at_end,
                              lambda site: changed_rows(hunk.ops, *site))
-        return sites[0][0] if len(sites) == 1 else None
+        starts = [start for start, _ in sites] if len(sites) == 1 else []
+    # Any other marker is wrong, or contradicts the line number or the label. It can
+    # be ignored where the old rows occur once, but it never chooses between copies.
+    if not starts or (marked and copies > 1 and starts[0] != last):
+        return None
     return starts[0]
 
 
@@ -1900,9 +1905,10 @@ def _replay_hunks(original_content, parsed, literal_cr, *, exact_positions, edge
     endings = _source_endings(original_content, lines, literal_cr)
     # Whether the assembled output ends without a trailing newline is a
     # property of the last line emitted, mirroring applyPatchToFile in the
-    # JS sibling: true when that line carries a "\ No newline" marker, or
-    # when it is the original's own last line carried over verbatim and the
-    # original itself had no trailing newline.
+    # JS sibling: true when that line carries a "\ No newline" marker and no
+    # marked old row contradicts the file, or when it is the original's own
+    # last line carried over verbatim and the original itself had no trailing
+    # newline.
     original_no_trailing = bool(original_content) and not original_content.endswith("\n" if literal_cr else ("\n", "\r"))
     new_lines = []
     ends_without_newline = False
@@ -1947,7 +1953,8 @@ def _replay_hunks(original_content, parsed, literal_cr, *, exact_positions, edge
                 return None
             pos = hint
             marked = any(no_newline for _, _, no_newline in ops)
-            if marked and any(kind != "add" for kind, _, _ in ops) and _find_block(index, hunk, cursor) != pos:
+            if (marked and any(kind != "add" for kind, _, _ in ops)
+                    and _find_block(index, hunk, cursor, original_no_trailing) != pos):
                 return None
         elif edge_context:
             pos = _unique_edge_position(index, ops, cursor)
@@ -1958,9 +1965,12 @@ def _replay_hunks(original_content, parsed, literal_cr, *, exact_positions, edge
                 span = changed_rows(ops, pos, pos + old)
                 pos = pos if narrow_sites(index, [(pos, pos + old)], hunk.label, hunk.at_end, lambda _: span) else None
         else:
-            pos = _find_block(index, hunk, cursor)
+            pos = _find_block(index, hunk, cursor, original_no_trailing)
         if pos is None:
             return None
+        # A marked old row in a terminated file is a mistake, so a marked new row
+        # does not ask to remove the final line break either.
+        drops_newline = original_no_trailing or not any(nl for kind, _, nl in ops if kind != "add")
         push_original(cursor, pos)
         idx = removed_start = pos
         added = 0
@@ -1969,7 +1979,7 @@ def _replay_hunks(original_content, parsed, literal_cr, *, exact_positions, edge
                 source = min(removed_start + added, idx - 1) if idx > removed_start else max(0, idx - 1)
                 new_lines.append(text + endings[source])
                 added += 1
-                ends_without_newline = bool(no_newline)
+                ends_without_newline = bool(no_newline) and drops_newline
                 continue
             if idx >= len(lines) or lines[idx] != text:
                 label = "Context" if kind == "context" else "Removal"
@@ -1981,7 +1991,7 @@ def _replay_hunks(original_content, parsed, literal_cr, *, exact_positions, edge
             if kind == "context":
                 push_original(idx, idx + 1)
                 if no_newline:
-                    ends_without_newline = True
+                    ends_without_newline = drops_newline
                 removed_start, added = idx + 1, 0
             elif added:
                 removed_start, added = idx, 0

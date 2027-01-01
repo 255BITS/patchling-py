@@ -175,6 +175,78 @@
       "expected": null
     },
     {
+      "id": "eof-marker-never-picks-another-copy",
+      "original": "function save(req) {\n  const user = req.user;\n  log(\"start\");\n  return user;\n}\n\nfunction load(req) {\n  const user = req.user;\n  log(\"start\");\n  return user;\n}\n",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -2,4 +2,4 @@ function save(req) {\n   const user = req.user;\n-  log(\"start\");\n+  log(\"save\");\n   return user;\n }\n\\ No newline at end of file\n",
+      "expected": null
+    },
+    {
+      "id": "eof-marker-on-the-declared-last-copy",
+      "original": "function save(req) {\n  const user = req.user;\n  log(\"start\");\n  return user;\n}\n\nfunction load(req) {\n  const user = req.user;\n  log(\"start\");\n  return user;\n}\n",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -8,4 +8,4 @@ function load(req) {\n   const user = req.user;\n-  log(\"start\");\n+  log(\"save\");\n   return user;\n }\n\\ No newline at end of file\n",
+      "expected": "function save(req) {\n  const user = req.user;\n  log(\"start\");\n  return user;\n}\n\nfunction load(req) {\n  const user = req.user;\n  log(\"save\");\n  return user;\n}\n"
+    },
+    {
+      "id": "new-eof-marker-never-overrides-the-line-number",
+      "original": "x\ny\nx\ny\n",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -1,2 +1,2 @@\n x\n-y\n+z\n\\ No newline at end of file\n",
+      "expected": null
+    },
+    {
+      "id": "eof-marker-never-picks-another-class",
+      "original": "class A:\n  x = 1\n  y = 2\nclass B:\n  x = 1\n  y = 2\n",
+      "diff": "*** Begin Patch\n*** Update File: f.txt\n@@ class A:\n-  x = 1\n+  x = 9\n   y = 2\n\\ No newline at end of file\n*** End Patch\n",
+      "expected": null
+    },
+    {
+      "id": "new-eof-marker-never-picks-another-class",
+      "original": "class A:\n  x = 1\n  y = 2\nclass B:\n  x = 1\n  y = 2\n",
+      "diff": "*** Begin Patch\n*** Update File: f.txt\n@@ class A:\n   x = 1\n-  y = 2\n+  y = 9\n\\ No newline at end of file\n*** End Patch\n",
+      "expected": null
+    },
+    {
+      "id": "eof-marker-in-the-labelled-last-class",
+      "original": "class A:\n  x = 1\n  y = 2\nclass B:\n  x = 1\n  y = 2\n",
+      "diff": "*** Begin Patch\n*** Update File: f.txt\n@@ class B:\n-  x = 1\n+  x = 9\n   y = 2\n\\ No newline at end of file\n*** End Patch\n",
+      "expected": "class A:\n  x = 1\n  y = 2\nclass B:\n  x = 9\n  y = 2\n"
+    },
+    {
+      "id": "wrong-eof-marker-on-the-only-match",
+      "original": "function save(req) {\n  const user = req.user;\n  log(\"start\");\n  return user;\n}\n\nfunction load(req) {\n  const user = req.user;\n  log(\"start\");\n  return user;\n}\n",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -1,5 +1,5 @@\n function save(req) {\n   const user = req.user;\n-  log(\"start\");\n+  log(\"save\");\n   return user;\n }\n\\ No newline at end of file\n",
+      "expected": "function save(req) {\n  const user = req.user;\n  log(\"save\");\n  return user;\n}\n\nfunction load(req) {\n  const user = req.user;\n  log(\"start\");\n  return user;\n}\n"
+    },
+    {
+      "id": "context-eof-marker-keeps-the-final-newline",
+      "original": "a\nb\nc\n",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -1,3 +1,3 @@\n a\n-b\n+x\n c\n\\ No newline at end of file\n",
+      "expected": "a\nx\nc\n"
+    },
+    {
+      "id": "eof-markers-on-both-sides-keep-the-final-newline",
+      "original": "a\nb\n",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -1,2 +1,2 @@\n a\n-b\n\\ No newline at end of file\n+x\n\\ No newline at end of file\n",
+      "expected": "a\nx\n"
+    },
+    {
+      "id": "new-eof-marker-removes-the-final-newline",
+      "original": "a\nb\n",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -1,2 +1,2 @@\n a\n-b\n+x\n\\ No newline at end of file\n",
+      "expected": "a\nx"
+    },
+    {
+      "id": "old-eof-marker-adds-the-final-newline",
+      "original": "a\nb",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -1,2 +1,2 @@\n a\n-b\n\\ No newline at end of file\n+x\n",
+      "expected": "a\nx\n"
+    },
+    {
+      "id": "true-eof-marker-outweighs-a-stale-line-number",
+      "original": "x\ny\nz\nx\ny",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -1,2 +1,2 @@\n x\n-y\n\\ No newline at end of file\n+w\n\\ No newline at end of file\n",
+      "expected": "x\ny\nz\nx\nw"
+    },
+    {
       "id": "fenced-strict-hunk",
       "original": "old\n",
       "diff": "```diff\n--- a/f.txt\n+++ b/f.txt\n@@\n-old\n+new\n```",

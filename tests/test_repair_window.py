@@ -6,6 +6,7 @@ from patchling import core
 
 
 HEADER = "--- a/settings.ini\n+++ b/settings.ini\n"
+EOF = "\\ No newline at end of file"
 
 
 @pytest.mark.parametrize(("terminal", "marker", "expected"), [
@@ -13,6 +14,8 @@ HEADER = "--- a/settings.ini\n+++ b/settings.ini\n"
     ("\r\n", "", "\r\n"),
     ("", "", ""),
     ("\n", "\\ No newline at end of file\n", ""),
+    # A marked old row contradicts the file, so the markers ask for no change.
+    ("\n", " tail\n\\ No newline at end of file\n", "\n"),
 ])
 def test_cli_respects_omitted_model_terminator(tmp_path, monkeypatch, terminal, marker, expected):
     target = tmp_path / "settings.ini"
@@ -123,6 +126,17 @@ def test_cli_preserves_eof_and_fences_with_crlf_source(tmp_path, monkeypatch, en
     result = core.smart_apply_patch(tmp_path, HEADER + fuzzy("red"), "", options)
     assert result.ok
     assert target.read_bytes() == source.replace("'old'", '"new"').encode()
+
+
+@pytest.mark.parametrize("old, new, removed", [("", "\n" + EOF, True), ("\n" + EOF, "\n" + EOF, False), ("\n" + EOF, "", False)])
+def test_repair_removes_the_final_newline_only_if_the_patch_asks_for_it(monkeypatch, old, new, removed):
+    lines = source_lines()
+    lines[-2:] = ["[red]", "mode = 'old'"]
+    source = "\n".join(lines) + "\n"
+    monkeypatch.setattr(core, "call_llm_for_apply", lambda _path, region, *_a, **_kw: region.replace("'old'", '"new"'))
+    patch = HEADER + fuzzy("red").replace('"old"', '"old"' + old) + new
+    expected = source.replace("'old'", '"new"')
+    assert core.smartapply(patch, {"settings.ini": source}) == {"settings.ini": expected[:-1] if removed else expected}
 
 
 def test_stray_diff_marker_is_refused(monkeypatch):
