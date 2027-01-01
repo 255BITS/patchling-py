@@ -241,10 +241,76 @@
       "expected": "a\nx\n"
     },
     {
-      "id": "true-eof-marker-outweighs-a-stale-line-number",
+      "id": "both-eof-markers-never-override-the-line-number",
+      "original": "[dev]\nport = 1\n[prod]\nport = 1",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -2 +2 @@ [dev]\n-port = 1\n\\ No newline at end of file\n+port = 2\n\\ No newline at end of file\n",
+      "expected": null
+    },
+    {
+      "id": "old-eof-marker-never-overrides-the-line-number",
+      "original": "[dev]\nport = 1\n[prod]\nport = 1",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -2 +2 @@ [dev]\n-port = 1\n\\ No newline at end of file\n+port = 2\n",
+      "expected": null
+    },
+    {
+      "id": "new-eof-marker-never-overrides-the-line-number-in-unterminated-file",
+      "original": "[dev]\nport = 1\n[prod]\nport = 1",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -2 +2 @@ [dev]\n-port = 1\n+port = 2\n\\ No newline at end of file\n",
+      "expected": null
+    },
+    {
+      "id": "context-eof-marker-never-overrides-the-line-number",
       "original": "x\ny\nz\nx\ny",
-      "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -1,2 +1,2 @@\n x\n-y\n\\ No newline at end of file\n+w\n\\ No newline at end of file\n",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -1,2 +1,2 @@\n-x\n+w\n y\n\\ No newline at end of file\n",
+      "expected": null
+    },
+    {
+      "id": "true-eof-markers-with-a-line-number-nearest-to-the-last-copy",
+      "original": "x\ny\nz\nx\ny",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -5,2 +5,2 @@\n x\n-y\n\\ No newline at end of file\n+w\n\\ No newline at end of file\n",
       "expected": "x\ny\nz\nx\nw"
+    },
+    {
+      "id": "true-eof-markers-with-a-stale-line-number-on-the-only-match",
+      "original": "a\nx\ny",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -7,2 +7,2 @@\n x\n-y\n\\ No newline at end of file\n+w\n\\ No newline at end of file\n",
+      "expected": "a\nx\nw"
+    },
+    {
+      "id": "true-eof-markers-without-a-line-number",
+      "original": "x\ny\nz\nx\ny",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@\n x\n-y\n\\ No newline at end of file\n+w\n\\ No newline at end of file\n",
+      "expected": "x\ny\nz\nx\nw"
+    },
+    {
+      "id": "misplaced-eof-marker-never-picks-a-copy",
+      "original": "x\ny\nz\nx\ny",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@\n x\n\\ No newline at end of file\n-y\n+w\n",
+      "expected": null
+    },
+    {
+      "id": "misplaced-eof-marker-keeps-the-true-one",
+      "original": "a\nb\nc\n",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -1,3 +1,3 @@\n a\n\\ No newline at end of file\n b\n-c\n+x\n\\ No newline at end of file\n",
+      "expected": "a\nb\nx"
+    },
+    {
+      "id": "eof-markers-on-a-repeated-last-row-remove-the-final-newline",
+      "original": "a\nb\n",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -1,2 +1,2 @@\n a\n-b\n\\ No newline at end of file\n+b\n\\ No newline at end of file\n",
+      "expected": "a\nb"
+    },
+    {
+      "id": "eof-markers-above-the-last-old-row-keep-the-final-newline",
+      "original": "a\nb\n",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -1,2 +1,2 @@\n a\n+x\n\\ No newline at end of file\n-b\n\\ No newline at end of file\n",
+      "expected": "a\nx\n"
+    },
+    {
+      "id": "misplaced-eof-marker-keeps-the-final-newline",
+      "original": "a\nb\nc\n",
+      "diff": "--- a/f.txt\n+++ b/f.txt\n@@ -1,3 +1,2 @@\n a\n b\n\\ No newline at end of file\n-c\n",
+      "expected": "a\nb\n"
     },
     {
       "id": "fenced-strict-hunk",

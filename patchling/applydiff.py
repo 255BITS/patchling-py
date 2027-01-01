@@ -1595,12 +1595,32 @@ def narrow_sites(index, sites, label, at_end, changed=lambda site: site[:2]):
     return inside or (below if len(below) > 1 else [])
 
 
-def _find_block(index, hunk, cursor, unterminated):
+def _marks_old_end(ops):
+    """Whether the last old row has an end-of-file marker."""
+    return next((bool(no_newline) for kind, _, no_newline in reversed(ops) if kind != "add"), False)
+
+
+def _drops_newline(ops, unterminated):
+    """Whether a marker on the last added row removes the final line break.
+
+    If the last old row is marked in a terminated file, that is a mistake, and so is its copy
+    on the new row. But a diff repeats a row only to change the line break.
+    """
+    if unterminated or not _marks_old_end(ops):
+        return True
+    old = next(op for op in reversed(ops) if op[0] != "add")
+    new = next((op for op in reversed(ops) if op[0] != "del"), old)
+    return old[0] == "del" and new[0] == "add" and old[1] == new[1]
+
+
+def _find_block(index, hunk, cursor, unterminated, marker_wins=False):
     """Locate a hunk's old rows at or after the cursor.
 
     A line number breaks ties between equal copies. Without one there must be
     a single copy, or a label or end-of-file marker that selects one.
     `unterminated` tells whether the file lacks a final line break.
+    `marker_wins` lets a marked old row select the last line of such a file
+    against the line number. Otherwise that contradiction is refused.
     """
     lines = index.lines
     block = [text for kind, text, _nl in hunk.ops if kind != "add"]
@@ -1615,23 +1635,27 @@ def _find_block(index, hunk, cursor, unterminated):
         return next(index.raw.blocks(block, cursor, hunk.hint), None)
     starts = list(index.raw.blocks(block, cursor, None if hunk.label is not None else hunk.hint))
     copies, last = len(starts), len(lines) - len(block)
-    # Only the last line of an unterminated file can have an old row with a marker.
-    # A marker on an added row also selects the last line, but never against a line number.
-    on_old_row = any(no_newline for kind, _, no_newline in hunk.ops if kind != "add")
-    if marked and last in starts and (unterminated if on_old_row else hunk.label is not None):
+    # Git marks the last old row if the file lacks a final line break, and the last
+    # added row if the result does. Without a line number that selects the last line.
+    if _marks_old_end(hunk.ops):
+        selects = unterminated and (hunk.label is not None or marker_wins)
+    else:
+        kind, _, no_newline = next((op for op in reversed(hunk.ops) if op[0] != "del"), ("del", "", False))
+        selects = hunk.label is not None and kind == "add" and no_newline
+    if selects and last in starts:
         starts = [last]
     if hunk.label is not None:
         sites = narrow_sites(index, [(i, i + len(block)) for i in starts], hunk.label, hunk.at_end,
                              lambda site: changed_rows(hunk.ops, *site))
         starts = [start for start, _ in sites] if len(sites) == 1 else []
-    # Any other marker is wrong, or contradicts the line number or the label. It can
-    # be ignored where the old rows occur once, but it never chooses between copies.
+    # Any other marker is wrong, or contradicts the line number or the label. It is
+    # ignored if the old rows occur once. Otherwise no copy fits all the evidence.
     if not starts or (marked and copies > 1 and starts[0] != last):
         return None
     return starts[0]
 
 
-def apply_patch_to_content(original_content: str | None, patch: str) -> str | None:
+def apply_patch_to_content(original_content: str | None, patch: str, *, marker_wins: bool = True) -> str | None:
     """Apply one file's unified diff to a string. None if it does not fit.
 
     Hunks are located by matching context and deletion lines, not by trusting
@@ -1639,6 +1663,10 @@ def apply_patch_to_content(original_content: str | None, patch: str) -> str | No
     only a hint when the same block occurs more than once. A bare `@@` must
     identify a single place. Context must match exactly, so a wrong-context hunk returns None instead of rewriting the
     file with the diff's context text.
+
+    In a file without a final line break, an old row marked as the end of the file
+    selects the last copy against the line number. With `marker_wins=False`, as in
+    `smartapply`, a hunk with that contradiction does not fit.
     """
     edits = read_edit_blocks(patch, single_file=True)
     if edits is not None:
@@ -1650,7 +1678,7 @@ def apply_patch_to_content(original_content: str | None, patch: str) -> str | No
             if operation is not None:
                 _, content = operation
                 continue
-            content = _apply_unified(content or "", section, exact_positions=False)
+            content = _apply_unified(content or "", section, exact_positions=False, marker_wins=marker_wins)
             if content is None:
                 return None
     except PatchError:
@@ -1882,7 +1910,8 @@ def _anchored_context_position(index, ops, cursor):
     return start
 
 
-def _apply_unified(original_content, patch, *, exact_positions, edge_context=False, anchored_context=False):
+def _apply_unified(original_content, patch, *, exact_positions, edge_context=False, anchored_context=False,
+                   marker_wins=False):
     # The disk applier requires the declared position and reads '+' literally.
     # In-memory smartapply can relocate a hunk and defers ambiguous doubled '+'.
     parsed = _parse_hunks_detailed(patch, strict_headers=True, literal_plus=exact_positions)
@@ -1894,21 +1923,20 @@ def _apply_unified(original_content, patch, *, exact_positions, edge_context=Fal
         parsed = [h if any(kind != "add" for kind, _, _ in h.ops) else h._replace(hint=0) for h in parsed]
     literal_cr = _literal_cr(patch)
     return _replay_hunks(original_content, parsed, literal_cr, exact_positions=exact_positions,
-                         edge_context=edge_context, anchored_context=anchored_context)
+                         edge_context=edge_context, anchored_context=anchored_context, marker_wins=marker_wins)
 
 
 def _replay_hunks(original_content, parsed, literal_cr, *, exact_positions, edge_context=False,
-                  anchored_context=False):
+                  anchored_context=False, marker_wins=False):
     """Replay checked operations against one source snapshot, preserving its line endings."""
     lines = _content_lines(original_content, literal_cr)
     index = _Index(lines)
     endings = _source_endings(original_content, lines, literal_cr)
     # Whether the assembled output ends without a trailing newline is a
     # property of the last line emitted, mirroring applyPatchToFile in the
-    # JS sibling: true when that line carries a "\ No newline" marker and no
-    # marked old row contradicts the file, or when it is the original's own
-    # last line carried over verbatim and the original itself had no trailing
-    # newline.
+    # JS sibling: true when that added line carries a "\ No newline" marker (see
+    # _drops_newline), or when it is the original's own last line carried over
+    # verbatim and the original itself had no trailing newline.
     original_no_trailing = bool(original_content) and not original_content.endswith("\n" if literal_cr else ("\n", "\r"))
     new_lines = []
     ends_without_newline = False
@@ -1965,12 +1993,10 @@ def _replay_hunks(original_content, parsed, literal_cr, *, exact_positions, edge
                 span = changed_rows(ops, pos, pos + old)
                 pos = pos if narrow_sites(index, [(pos, pos + old)], hunk.label, hunk.at_end, lambda _: span) else None
         else:
-            pos = _find_block(index, hunk, cursor, original_no_trailing)
+            pos = _find_block(index, hunk, cursor, original_no_trailing, marker_wins)
         if pos is None:
             return None
-        # A marked old row in a terminated file is a mistake, so a marked new row
-        # does not ask to remove the final line break either.
-        drops_newline = original_no_trailing or not any(nl for kind, _, nl in ops if kind != "add")
+        drops_newline = _drops_newline(ops, original_no_trailing)
         push_original(cursor, pos)
         idx = removed_start = pos
         added = 0
@@ -1991,7 +2017,7 @@ def _replay_hunks(original_content, parsed, literal_cr, *, exact_positions, edge
             if kind == "context":
                 push_original(idx, idx + 1)
                 if no_newline:
-                    ends_without_newline = drops_newline
+                    ends_without_newline = original_no_trailing
                 removed_start, added = idx + 1, 0
             elif added:
                 removed_start, added = idx, 0
@@ -2428,7 +2454,7 @@ def llm_output_respects_diff(original: str | None, updated: str | None, patch: s
         return True
     old = (original or "").splitlines()
     new = updated.splitlines()
-    clean = apply_patch_to_content(original, patch)
+    clean = apply_patch_to_content(original, patch, marker_wins=False)
     if clean is not None:
         return clean.splitlines() == new
 

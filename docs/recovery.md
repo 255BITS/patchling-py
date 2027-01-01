@@ -115,7 +115,7 @@ section, hunk and input. Mismatch hashes cover the expected and actual rows.
 | `matched` or `satisfied` | The hunk matched locally or its entire result was already present. Check `apply.changed` for actual writes. |
 | `context_mismatch` | Inspect the indicated context row. Preserve current values when resolving the edit. |
 | `deletion_mismatch` | The text to remove differs. Review the exact data before changing it. |
-| `ambiguous_match`, `overlapping_hunk` or `no_anchor` | Supply more unique context or correct the hunk order. |
+| `ambiguous_match`, `overlapping_hunk` or `no_anchor` | Supply more unique context or correct the hunk order. Remove a `\ No newline at end of file` line that does not fit the line number. |
 | `label_mismatch` | No match belongs to the line named by the `@@` label. Check whether the edit is already in the block below that line. If not, correct the label, or split a hunk that also changes lines outside the block. Without the label the hunk could change another block. |
 | `unverified_gap` | Matching the old rows would skip unproven source text. Include the exact intervening lines as context. |
 | `blocked` with `prior_section` | Finish the earlier section of this path first. |

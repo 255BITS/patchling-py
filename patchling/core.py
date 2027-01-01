@@ -1211,7 +1211,7 @@ def _try_local_apply(path, original, patch):
         raise SmartApplyError(f"{path}: {exc}", exc.code, path) from exc
     if operation is not None:
         return operation
-    clean = apply_patch_to_content(original, patch)
+    clean = apply_patch_to_content(original, patch, marker_wins=False)
     if clean is not None:
         return "clean", clean
     adapted = apply_adapted_identifiers(original, patch)
@@ -1261,7 +1261,7 @@ def _try_cli_match(path, original, patch, *, anchored_context=False, plan=None, 
         if plan.complete:
             # The nearest match can differ from the only site the plan allows.
             text = plan.replay()
-            direct = apply_patch_to_content(original, patch)
+            direct = apply_patch_to_content(original, patch, marker_wins=False)
             # Only the plan lets an end-of-file marker select a copy against the line number.
             by_marker = (direct is None and any(marked for d in plan.decisions for _, _, marked in d.ops)
                          and all(d.record["method"] == "exact" for d in plan.decisions))
