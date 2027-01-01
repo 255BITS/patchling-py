@@ -15,11 +15,11 @@ from .applydiff import (
     _ALREADY_THERE, _AMBIGUOUS, _END_OF_FILE, _HUNK_HEADER_RE, _IDENT_RE, UNCLEAR, _apply_unified, _check_file_operation,
     _content_lines, _drops_newline, _edit_body, _file_operation, _has_text, _Hunk, _hunk_offset, _Index, _indexed, _literal_cr,
     _refuse_repeated, _replay_hunks, _Rows, _split_lines, changed_rows, check_arguments, check_header_target,
-    check_memory_path, drift_copies, drop_restated_row, locate_block, loose_edits, place_drifted, read_hunks, read_reply,
-    repeated,
+    check_memory_path, drift_copies, drop_restated_row, header_name, locate_block, loose_edits, place_drifted, read_hunks,
+    _reads_cr, read_reply, repeated,
 )
 from .editblocks import (
-    BLANK, BlockFile, _copies, _elides_file, _locate, framing, header_pair, read_edit_blocks, starts_patch,
+    BLANK, BlockFile, _copies, _elides_file, _locate, header_pair, read_edit_blocks, writes_diff,
 )
 
 # From strict to loose. The last one is used only on request.
@@ -214,7 +214,7 @@ def apply_partial(diff_text: str, files: Mapping[str, str], *, accept: Iterable[
     texts = _Texts(files)
     only = next(iter(files)) if len(files) == 1 else None
     try:
-        sections, form, cut_off, loose = read_reply(diff_text, texts, only is not None)
+        sections, form, cut_off, loose = read_reply(diff_text, texts, only)
     except PatchError:
         items = [_loose_item(edit.path, edit.text) for edit in loose_edits(diff_text.removeprefix("\ufeff"), texts)]
         for item in items or [_Item(None, diff_text)]:
@@ -249,10 +249,10 @@ def apply_partial(diff_text: str, files: Mapping[str, str], *, accept: Iterable[
         beside.append((above, edit, item))
     parts = []
     for at, (named, patch, error, bare, label) in enumerate(sections):
-        # A hunk without a header belongs to the only file, unless a line above it names another one.
+        # A hunk without a header belongs to the file that a line above it names, or else to the only file.
         target = named
         if named is None:
-            target = error.path if error else only if label is None or label.name == only else None
+            target = error.path if error else only if label is None else label.name if texts.get(label.name) is not None else None
         path = target
         if target is None and label and label.name != "/dev/null":
             path = label.name
@@ -487,8 +487,9 @@ def _apply_hunks(state, part, patch, accepted, cut_off, headerless):
     source, mark = state.text or "", ""
     if source.startswith("\ufeff") and not any(row[1:].startswith("\ufeff") for item in items for row in item.body):
         mark, source = source[0], source[1:]
-    # Chats and editors drop each CR from a Git patch. Then its rows cannot fit a CRLF file literally.
-    literal = _literal_cr(patch) and ("\r" in patch or "\r" in source and framing(source) is None)
+    literal = _reads_cr(patch, source)
+    for op in [] if literal else (op for item in items if item.hunk for op in item.hunk.ops):
+        op[1] = op[1].removesuffix("\r")
     site = _Sites(source, literal, git)
     placed: list[_Change] = []
     own: dict[int, _Change] = {}  # The change that each hunk made, or repeats
@@ -761,18 +762,6 @@ def _drift_methods(ops, site, lines):
     return needs
 
 
-def _holds_diff(patch):
-    """Whether a whole-file block holds a diff, although its file is none. The patch has a path, a fence and rows."""
-    path, fence, *text = _split_lines(patch)
-    rows = [row for row in text[:-1] if row.strip(BLANK)]
-    if not rows or re.search(r"\.(?:diff|patch|rej)`$", path, re.I):
-        return False
-    return (re.match(r"[`~]+[ \t]*(?:diff|patch)[ \t]*$", fence) and any(row[0] in "-+@" for row in rows)
-            or rows[0].startswith("@@") or starts_patch(rows, 0)
-            or all(row[0] in "-+ \\@" for row in rows)
-            and any(row[0] == "-" and below[0] == "+" for row, below in zip(rows, rows[1:])))
-
-
 def _apply_block(state, patch, item, accepted):
     """Apply one whole-file or SEARCH/REPLACE block. Return the changes, or None if the whole file is new."""
     edit = read_edit_blocks(patch, single_file=True)[0]
@@ -789,7 +778,7 @@ def _apply_block(state, patch, item, accepted):
             item.settle("already_there", 0)
         elif edit.search is not None and text:
             item.refuse("already_exists")
-        elif edit.search is None and _holds_diff(patch):
+        elif writes_diff(text, edit):
             item.refuse("unsupported_section")
         elif text and _elides_file(text, [edit]):
             item.refuse("elided_file")
@@ -888,7 +877,7 @@ def _refused_patch(parts, beside, form):
             directive = {"create": "Add", "delete": "Delete"}.get(_file_operation(patch) if part.whole else None, "Update")
             header = [f"*** {directive} File: {path}"]
         else:
-            header = [f"--- {_header_name('a/' + path)}", f"+++ {_header_name('b/' + path)}"]
+            header = [f"--- {header_name('a/' + path)}", f"+++ {header_name('b/' + path)}"]
         (unnamed if not header else labelled if label else named).append("\n".join([*header, *texts]))
     for _, edit, item in beside:
         header = [f"*** Update File: {edit.path}"] if envelope and edit.complete and item.header is not None else edit.head
@@ -904,17 +893,9 @@ def _refused_patch(parts, beside, form):
 
 def _looks_complete(patch):
     try:
-        return not read_reply(patch, {}, True)[2]
+        return not read_reply(patch, {}, "")[2]
     except PatchError:
         return False  # Nobody can apply it as it is.
-
-
-def _header_name(path):
-    """Git quotes a path that a header line could not hold as it is."""
-    if not re.search(r'["\\\x00-\x1f\x7f]|^[ ]|[ ]\Z', path):
-        return path
-    names = {"\t": "t", "\n": "n", "\r": "r", '"': '"', "\\": "\\"}
-    return '"' + re.sub(r'["\\\x00-\x1f\x7f]', lambda c: "\\" + names.get(c[0], f"{ord(c[0]):03o}"), path) + '"'
 
 
 def _write_hunk(item, shift):

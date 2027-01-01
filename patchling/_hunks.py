@@ -29,10 +29,10 @@ from .applydiff import (
     _file_operation,
     _indexed,
     _Labels,
-    _literal_cr,
     _parse_groups,
     _parse_hunks_detailed,
     _ProjectFiles,
+    _reads_cr,
     _replay_hunks,
     _Rows,
     changed_rows,
@@ -43,6 +43,7 @@ from .applydiff import (
     narrow_sites,
     rarest_row,
     repeated,
+    without_blank_end,
 )
 from .editblocks import BLANK, header_pair, is_parsed_edit_block, read_edit_blocks, replay_edit_blocks
 
@@ -192,14 +193,14 @@ def _unanchored(d, empty):
             and not (empty and (d.label is not None or ranges and not ranges[0][0])))
 
 
-def _read(patch, path, section):
-    rows = _content_lines(patch, _literal_cr(patch))
+def _read(patch, path, section, original=None):
+    rows = _content_lines(patch, _reads_cr(patch, original))
     headers = [i for i, row in enumerate(rows) if row.startswith("@@")]
     if not headers:
         if not _has_hunk(patch) and patch.startswith("diff --git ") and not _file_operation(patch):
             return  # A mode change leaves the text alone.
         headers = [0]
-    parsed = _parse_hunks_detailed(patch, True)
+    parsed = _parse_hunks_detailed(patch, True, original=original)
     valid = parsed is not None and parsed is not _AMBIGUOUS and len(parsed) == len(headers)
     for i, (begin, end) in enumerate(zip(headers, headers[1:] + [len(rows)], strict=True)):
         raw = "\n".join(rows[begin:end])
@@ -439,10 +440,16 @@ class _Source(_Labels):
         if mislabelled:
             d.refuse("label_mismatch")
             return
+        cut = None if hits or post else without_blank_end(self.rows, d.ops)
+        if cut and narrow_sites(self, [(cut[0], len(self.lines))], d.label, d.at_end,
+                                lambda site: changed_rows(cut[1], *site)):
+            hits = [cut]
+        else:
+            cut = None
         d.record["candidates"] = [[i + 1, len(_side(ops, "add"))] for i, ops in hits]
         d.record["candidates"].extend([i + 1, len(new)] for i, _ in post)
         if len(hits) == 1 and not post:
-            d.record["candidates"].extend(repeated(self.rows, d.ops, hits[0][0]))
+            d.record["candidates"].extend(repeated(self.rows, cut[1] if cut else d.ops, hits[0][0]))
         if not portable and len(d.record["candidates"]) == 1:
             d.record["candidates"].extend(self.disputed(d, old, (hits or post)[0][0], cursor))
         if len(d.record["candidates"]) > 1:
@@ -451,7 +458,7 @@ class _Source(_Labels):
             d.accept("postimage", post[0][0], d.ops)
         elif hits:
             start, aligned = hits[0]
-            d.accept("comment_gap" if aligned is not d.ops else "exact", start, aligned)
+            d.accept("trailing_blank" if cut else "comment_gap" if aligned is not d.ops else "exact", start, aligned)
         else:
             self.diagnose(d, old)
 
@@ -488,9 +495,9 @@ class _Source(_Labels):
 def plan_section(original, patch, path, section=1, *, blocked=False, portable=False):
     """Match the hunks of one section. Only the portable functions let an end-of-file
     marker select a copy if the line number names another one."""
-    decisions = list(_read(patch, path, section))
+    decisions = list(_read(patch, path, section, original))
     section_hash, source_hash = digest(patch), digest(original)
-    literal = _literal_cr(patch)
+    literal = _reads_cr(patch, original)
     bom = ""
     if original.startswith("\ufeff") and not any(
             text.startswith("\ufeff") for d in decisions for _, text, _ in d.ops):
@@ -539,7 +546,7 @@ def reason_code(reason):
     return {"ambiguous_match": "ambiguous", "malformed_hunk": "invalid_patch"}.get(reason, "no_match")
 
 
-def check_sections(groups, *, updates=False):
+def check_sections(groups, files, *, updates=False):
     """Recount updates and pure additions. Never reinterpret indexed edits or deletes.
 
     Recovery records a malformed update instead. Pass `updates` to refuse it.
@@ -558,7 +565,7 @@ def check_sections(groups, *, updates=False):
             indexed = _indexed(patch)
             if not operation and not indexed and not updates:
                 continue
-            for d in _read(patch, path, 1):
+            for d in _read(patch, path, 1, files.get(path)):
                 if updates and not operation and d.record["reason"]:
                     raise PatchError("Invalid hunk", path=path, reason="malformed_hunk")
                 if not operation and not indexed:
@@ -584,7 +591,7 @@ def check_groups(groups, files):
     """The anchored checks that need no matching."""
     for group in groups:
         check_targets([group], files)
-        check_sections([group])
+        check_sections([group], files)
 
 
 class _HunkEvidence(TypedDict, total=False):
@@ -648,7 +655,7 @@ def _plan(diff_text, files, *, complete=False):
     if diff_text.removeprefix("\ufeff").strip(BLANK) and not groups:
         raise PatchError("Expected a patch")
     check_contents(groups, files)
-    check_sections(groups, updates=True)
+    check_sections(groups, files, updates=True)
     for path, sections in groups:
         check_path(path)
         check_header_target(path, sections, files)
