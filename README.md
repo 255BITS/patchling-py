@@ -8,7 +8,7 @@ It is for people writing their own agent or editor. Pass it the model's diff and
 
 ## Try it
 
-On Python 3.10 or newer, run `python -m pip install --upgrade patchling`. This guide covers 0.9.10. Check your installation with `patchling --version`.
+On Python 3.10 or newer, run `python -m pip install --upgrade patchling`. This guide covers 0.10.0. Check your installation with `patchling --version`.
 
 This example needs no API key.
 
@@ -47,7 +47,7 @@ Start with the first row. Move to the third if it refuses too many edits and you
 | **Preview.** Same rules, a reason for each hunk | `plan_anchored(diff, files)` | `planAnchored(diff, files)` | `plan_anchored(diff, &files)` |
 | **Recover more.** Offline, can edit the wrong place | `smartapply(diff, files, api_key="")` | `smartapply(diff, files, { apiKey: '' })` | No, see below |
 | **Ask a model** if there is no local match. Sends code and can cost money | `smartapply(diff, files)` with a key | `smartapply(diff, files)` with a key | No |
-| **Apply what fits.** Offline, reports on every hunk. After 0.9.10 and 0.3.7 | `apply_partial(diff, files)` | `applyPartial(diff, files)` | No |
+| **Apply what fits.** Offline, reports on every hunk. Since 0.10.0 and 0.4.0 | `apply_partial(diff, files)` | `applyPartial(diff, files)` | No |
 | **Strict.** Offline, differs by language | `apply_diff(directory, diff)` **writes to disk**, returns `bool` | `applyDiff(files, diff)` returns `{ changed, files }` | `apply_diff(diff, &files)` returns `Result` |
 
 The first two rows give the same files or the same error code in all three languages. The [executor contract](https://github.com/255BITS/patchling/blob/main/docs/executor-contract.md) has the exact rules. Rust has a `smartapply(diff, &files)` too, but it is not a step up from `apply_anchored`. It needs exact row counts and repairs only one kind of stale context. Of the 200 recorded patches below it applied 68, against 83 for `apply_anchored`. It can edit the wrong place too.
@@ -172,7 +172,7 @@ patchling-apply diff.patch --repair --openai --model gpt-6-luna --reasoning-effo
 
 Both commands can incur charges. See the [CLI guide](docs/cli.md#direct-openai) for a single-command example with independent filtering, generation and patch settings. In Python, pass `**openai_options(...)` to the [operation](docs/api.md#openai_options) that should use OpenAI.
 
-Versions after 0.9.10 can [read an accepted background proposal again](docs/recovery.md#reconnect-to-an-accepted-proposal) after an interruption, without paying for a second one. In Python, use [`reconnect_openai_diff`](docs/api.md#reconnect_openai_diff).
+Since 0.10.0, Patchling can [read an accepted background proposal again](docs/recovery.md#reconnect-to-an-accepted-proposal) after an interruption, without paying for a second one. In Python, use [`reconnect_openai_diff`](docs/api.md#reconnect_openai_diff).
 
 For scored file selection, add `--openai --filter-relevant --filter-api decisions`. Adjust `--filter-threshold` to trade a smaller prompt for a higher risk of missing a file. The [comparison script](bench/relevance/README.md#compare-openai-file-selection) measures the tradeoff on a labeled corpus.
 

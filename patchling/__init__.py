@@ -103,7 +103,7 @@ else:
         return sorted({*globals(), *_EXPORTS})
 
 
-__version__ = "0.9.10"
+__version__ = "0.10.0"
 
 __all__ = [
     "__version__",

@@ -84,7 +84,7 @@ checkpoint is in use. Remove the directory when recovery is complete.
 
 ## Reconnect to an accepted proposal
 
-*Needs a version after 0.9.10.* A long OpenAI generation can be read again
+*Needs 0.10.0 or newer.* A long OpenAI generation can be read again
 after your terminal closes or the deadline passes. Start it in the background
 with a new recovery directory. **This costs money and applies the edits** if
 it finishes normally.

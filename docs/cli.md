@@ -110,7 +110,7 @@ patchling "Simplify the renderer" src/ --openai --openai-background --call \
 
 Use this option only if [OpenAI's temporary background storage](https://developers.openai.com/api/docs/guides/background) is acceptable for the selected files. Patchling sends `store: false`, but polling still requires temporary retention. Stopping the CLI or reaching its deadline can leave a billable job running. Starting the command again creates a new job. Only completed assistant text can become a proposal.
 
-With `--call` alone, the job's ID is lost when the process stops. In versions after 0.9.10, `--apply --recovery-dir ../run` saves the ID before the first poll. If the run is interrupted, read the proposal later instead of paying again.
+With `--call` alone, the job's ID is lost when the process stops. Since 0.10.0, `--apply --recovery-dir ../run` saves the ID before the first poll. If the run is interrupted, read the proposal later instead of paying again.
 
 ```bash
 patchling-apply --status ../run
@@ -446,7 +446,7 @@ This preview sends eligible source files to the [OpenAI Decisions API](https://d
 
 `PATCHLING_LLM_API_KEY` and `PATCHLING_LLM_BASE_URL` configure generation and filtering. The CLI apply step can use separate credentials and a separate endpoint with `PATCHLING_SMARTAPPLY_API_KEY` and `PATCHLING_SMARTAPPLY_BASE_URL`. See [configuration and model precedence](installation.md#configuration).
 
-Generation, CLI repair and filtering each default to `tencent/hy4-flash` in Patchling 0.9.10. To use the same alternative model for generation and CLI repair, set both model variables or pass both options.
+Generation, CLI repair and filtering each default to `tencent/hy4-flash` in Patchling 0.10.0. To use the same alternative model for generation and CLI repair, set both model variables or pass both options.
 
 ```bash
 patchling "Update the timeout" settings.py --model qwen/qwen4-35b-a3b \
