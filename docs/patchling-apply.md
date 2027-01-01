@@ -14,7 +14,7 @@ Use `patchling-apply` (legacy name `gptpatch`) with a proposal you already revie
 | `patchling-apply --check --smart-match diff.patch` | Local | Tests the same matcher without writing |
 | `patchling-apply --check diff.patch` | Local | Tests the line positions in the patch without writing |
 | `patchling-apply --local-only diff.patch` | Local | Applies at the line positions in the patch. Writes only after all sections match |
-| `patchling-apply --local-only --smart-match diff.patch` | Local | Same as running without a mode. Also works in 0.9.9 |
+| `patchling-apply --local-only --smart-match diff.patch` | Local | Like running without a mode, but [equal places](#equal-places) do not stop it. Also works in 0.9.9 |
 | `patchling-apply --recovery-dir ../run diff.patch` | Local | Writes complete files and checkpoints unfinished files privately |
 | `patchling-apply --resume ../run --check` | Local | Verifies the checkpoint and current project without writing |
 | `patchling-apply --resume ../run --local-only` | Local | Checks every affected file before writing any remaining project changes |
@@ -102,6 +102,23 @@ To let a model repair it, run the command again with --repair. A repair can send
 Compare the named line with the patch before you decide. The [recovery guide](recovery.md#read-the-receipt) says what to do for common reasons such as the one in brackets. If the message suggests `--anchored-context`, the patch fits without a model. If it says `The patch is already applied.`, there is nothing to do. The exit status is still `1`. With `--anchored-context` an applied patch succeeds without changes, unless it repeats an insertion as described next.
 
 **Do not run an insertion twice.** If a hunk only adds lines and has context on one side, the commands above add the lines again, and `--check` reports a match. Add `--anchored-context` to refuse it.
+
+### Equal places
+
+If the old lines of a hunk occur more than once in the file, its line number has to be one of those places. Otherwise Patchling cannot tell which one is meant and refuses the patch. Text after the second `@@` does not count if the hunk has a line number.
+
+```text
+Patch refused. No files written.
+compose.yml hunk 1: its old lines are not at line 9 but at lines 3, 7, 11. The nearest is line 7 (ambiguous_match).
+Correct the line number after @@ in the patch, then run the command again.
+To change the nearest place instead, run the command again with --local-only --smart-match.
+```
+
+`--repair` and `--smart-match` take the nearest place. They print a line that starts with `Review` and names it. So `--check --smart-match` can pass with such a line where running without a mode refuses the patch. `--anchored-context` never uses the line number, so there the hunk needs more unchanged lines.
+
+A hunk without any unchanged or removed lines goes where its line number says, even if the file has moved. Patchling prints a `Review` line for it too. `--anchored-context` refuses it.
+
+### Options
 
 | Option | Behavior |
 | --- | --- |

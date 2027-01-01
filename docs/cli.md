@@ -46,12 +46,14 @@ After review, `git apply diff.patch` applies an exact Git-compatible patch. [`pa
 | Flag | How edits are merged | Merge requests |
 | --- | --- | --- |
 | None | Local matching. One edit that does not fit stops the whole patch before anything is written | None |
-| `--repair` | The same matching, then a model repairs the edits that do not fit. Each finished file is written, even if another one fails | Only for edits that do not fit |
+| `--repair` | The same matching, but of several [equal places](patchling-apply.md#equal-places) it takes the nearest. Then a model repairs the edits that do not fit. Each finished file is written, even if another one fails | Only for edits that do not fit |
 | `--model-first` | A model merges every ordinary edit, even one that fits. Deletions and SEARCH/REPLACE edits stay local | At least one for each edited file |
 
 `--local-first` is the earlier name for `--repair` and still works. Patchling 0.9.9 and earlier behave like `--model-first` when no flag is given. They do not have `--repair`, so use `--local-first` there.
 
-If an edit does not fit, the command exits with `1` and names the file and hunk. It keeps the proposal in `diff.patch`, or where `--save-diff` put it, and prints the `patchling-apply --repair` command for it. That command repairs the proposal you already paid for. Running `patchling "goal" --apply --repair` again would pay for a new one.
+If an edit does not fit, the command exits with `1` and names the file and hunk. It keeps the proposal in `diff.patch`, or where `--save-diff` put it. If `diff.patch` exists, it uses `diff-2.patch` and so on. The same happens if a selected file changed during generation or if the proposal names a missing file.
+
+The message says what to do next. If a model can help, it prints a `patchling-apply --repair` command. That command repairs the proposal you already paid for. Running `patchling "goal" --apply --repair` again would pay for a new one.
 
 **A repair model alone does not turn repairs on.** `--applymodel`, `--apply-reasoning-effort` and `PATCHLING_SMARTAPPLY_MODEL` need `--repair` or `--model-first`. If you set one without them, Patchling says that it is not used. With [`--recovery-dir`](recovery.md), use `--repair-pending` in place of `--repair`.
 
@@ -152,7 +154,7 @@ When Claude rejects a request, `generation_error` in the receipt names the error
 
 ## Scope and options
 
-With no paths, Patchling scans the current directory. A directory scan skips symlinks, Git metadata and undecodable text. Built-in patterns exclude dotfiles, `prompt.txt`, `diff.patch` and some document and patch formats. The scanner reads Git-style patterns from `.gitignore` and then `.gptignore` in the working directory. A later `!` rule can re-include an ignored file if its parent is scanned.
+With no paths, Patchling scans the current directory. A directory scan skips symlinks, Git metadata and undecodable text. Built-in patterns exclude dotfiles, `prompt.txt`, `diff.patch`, `diff-2.patch` to `diff-99.patch` and some document and patch formats. The scanner reads Git-style patterns from `.gitignore` and then `.gptignore` in the working directory. A later `!` rule can re-include an ignored file if its parent is scanned.
 
 Files passed explicitly bypass scan exclusions. If you name a link directly, Patchling can read the file or scan the directory it points to. The scanner skips links encountered inside the directory. A missing path or an explicitly named file that cannot be read as UTF-8 stops the command. Overlapping paths contribute each file once. Inspect the preview, especially for credentials and private text.
 
