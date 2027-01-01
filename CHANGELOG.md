@@ -23,6 +23,7 @@
 - Local matching stays fast with stale context, many hunks, SEARCH/REPLACE blocks and repetitive files. A context line over 1024 characters, not counting spaces, must now match the file exactly apart from whitespace and trailing semicolons. It can no longer teach a rename or place an insertion through similarity.
 - Added a [guide for coding agents](docs/agents.md), an [`apply-patch` skill](skills/apply-patch/SKILL.md), `AGENTS.md` and `llms.txt`. `release.sh` no longer pushes or uploads anything.
 - Added `--anthropic` to `patchling` and `patchling-apply`. Generation, corrections and repairs stream from the [Claude Messages API](docs/cli.md#direct-claude) with `CLAUDE_API_KEY` or `ANTHROPIC_API_KEY`. Install `patchling[anthropic]` to use it.
+- The README and the package description now lead with offline patch application and a comparison with alternatives. `smartapply` with an empty `api_key` is documented as a supported local mode.
 
 ## 0.9.9 — 2026-12-16
 

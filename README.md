@@ -1,31 +1,105 @@
 # Patchling for Python
 
-Generate a unified diff from a goal, review it, and apply it to a dictionary of text files. If you already have a patch, start with `smartapply`. It tries local matching first and can ask a model to resolve a difficult hunk.
+Patchling applies the edits a language model wrote, offline, including edits with wrong line numbers and sloppy context.
 
-[Quickstart](https://github.com/255BITS/patchling-py/blob/main/docs/quickstart.md) · [Python API](https://github.com/255BITS/patchling-py/blob/main/docs/api.md) · [CLI](https://github.com/255BITS/patchling-py/blob/main/docs/cli.md) · [Coding agents](https://gptdiff.255labs.xyz/agents/) · [Examples](https://github.com/255BITS/patchling-py/tree/main/examples/) · [Documentation site](https://gptdiff.255labs.xyz/)
+It is for people writing their own agent or editor. Pass it the model's diff and a dictionary of paths to text. You get a new dictionary back, or an error if the edit does not fit. Your files stay as they are until you save the result. Patchling reads unified diffs, `*** Begin Patch` envelopes and SEARCH/REPLACE blocks. The same library exists in [JavaScript and Rust](https://github.com/255BITS/patchling).
 
-## Try a patch without a key
+[Which function to call](#which-function-to-call) · [How it compares](#how-it-compares) · [Quickstart](https://github.com/255BITS/patchling-py/blob/main/docs/quickstart.md) · [Python API](https://github.com/255BITS/patchling-py/blob/main/docs/api.md) · [CLI](https://github.com/255BITS/patchling-py/blob/main/docs/cli.md) · [Coding agents](https://gptdiff.255labs.xyz/agents/) · [Examples](https://github.com/255BITS/patchling-py/tree/main/examples/) · [Documentation site](https://gptdiff.255labs.xyz/)
+
+## Try it
 
 On Python 3.10 or newer, run `python -m pip install --upgrade patchling`. This guide covers 0.9.9. Check your installation with `patchling --version`.
 
-This exact edit runs locally. The original dictionary stays available for comparison.
+This example needs no API key.
 
 ```python
-from patchling import smartapply
+from patchling import apply_anchored, smartapply
 
-files = {"settings.py": "TIMEOUT = 10\n"}
+files = {"settings.py": "DEBUG = False\nTIMEOUT = 10\nRETRIES = 3\n"}
+
+# The model got the line number and both row counts wrong.
 diff = """--- a/settings.py
 +++ b/settings.py
-@@ -1 +1 @@
+@@ -40,9 +40,9 @@
+ DEBUG = False
 -TIMEOUT = 10
 +TIMEOUT = 30
+ RETRIES = 3
 """
-updated = smartapply(diff, files)
-assert updated["settings.py"] == "TIMEOUT = 30\n"
-assert files["settings.py"] == "TIMEOUT = 10\n"
+updated = apply_anchored(diff, files)
+assert updated["settings.py"] == "DEBUG = False\nTIMEOUT = 30\nRETRIES = 3\n"
+
+# Now a context line is wrong too. apply_anchored refuses this. smartapply recovers it.
+sloppy = diff.replace("DEBUG = False", "DEBUG = True")
+recovered = smartapply(sloppy, files, api_key="")  # Empty key: no model call
+assert recovered == updated
 ```
 
 From the checkout, run `python examples/usage_example.py` to see a two-file edit with a recorded model response. It exercises diff extraction, path checks and application, then verifies both results without network access.
+
+## Which function to call
+
+Start with the first row. Move to the third if it refuses too many edits and you check the result.
+
+| | Python | JavaScript | Rust |
+| --- | --- | --- | --- |
+| **Apply.** Offline, refuses an ambiguous edit | `apply_anchored(diff, files)` | `applyAnchored(diff, files)` | `apply_anchored(diff, &files)` |
+| **Preview.** Same rules, a reason for each hunk | `plan_anchored(diff, files)` | `planAnchored(diff, files)` | `plan_anchored(diff, &files)` |
+| **Recover more.** Offline, can pick the wrong copy | `smartapply(diff, files, api_key="")` | `smartapply(diff, files, { apiKey: '' })` | `smartapply(diff, &files)` |
+| **Ask a model** if there is no local match. Sends code and can cost money | `smartapply(diff, files)` with a key | `smartapply(diff, files)` with a key | No |
+| **Strict.** Offline, differs by language | `apply_diff(directory, diff)` **writes to disk**, returns `bool` | `applyDiff(files, diff)` returns `{ changed, files }` | `apply_diff(diff, &files)` returns `Result` |
+
+The first two rows give the same files or the same error code in all three languages. The [executor contract](https://github.com/255BITS/patchling/blob/main/docs/executor-contract.md) has the exact rules. Rust `smartapply` has stricter rules and recovers less than the other two.
+
+Errors carry the shared `code` in versions after Python 0.9.9 and JavaScript 0.3.6.
+
+### What each one promises
+
+**`apply_anchored` refuses ambiguous edits.** If an edit fits two places you get an error, even when its line number points at one of them. It corrects line numbers and row counts. Otherwise the quoted lines must match your file, with [a few narrow exceptions](https://github.com/255BITS/patchling/blob/main/docs/executor-contract.md#matching). One refused edit refuses the whole patch.
+
+**`smartapply` recovers more but can be wrong.** With an empty key it applied 163 of 200 recorded model patches exactly, returned no wrong file and raised an error for the other 37. `apply_anchored` applied 83 and refused 117. Expect less on your own files. The engine was tuned on these patches, and patches with an unclear target were left out of the set. `smartapply` can still choose the nearest of several copies, or adapt names in the new lines to match your file. [How this was measured](https://github.com/255BITS/patchling/blob/main/docs/alternatives.md#patchling-on-the-recorded-patches)
+
+**An empty key keeps `smartapply` local.** `api_key=""` is a supported mode since 0.9.7. No request is sent, even if a key is configured. An edit without a local match raises a `ValueError` that asks for a key. `smartapply_detailed` takes the same option, marks that file `failed` and keeps the others. Review files marked `adapted` first, since a local repair was needed. `clean` is not proof either. An edit that fits two places can be `clean` at the nearest one.
+
+All of them compare text only. Look at the result and run your tests before you save it.
+
+## How it compares
+
+Other tools do this job well in many cases. Sources were checked on January 1, 2027. [The checks behind this table](https://github.com/255BITS/patchling/blob/main/docs/alternatives.md)
+
+| Alternative | Choose it when | What differs |
+| --- | --- | --- |
+| [`git apply`](https://git-scm.com/docs/git-apply) | The patch came from Git, or you need renames, binary files or a three-way merge | By default it refuses wrong row counts and any context that does not match. `--recount` and `-C1` relax this, and then it also recovers many model patches. |
+| Whole-file rewriting | Files are short | There is no patch to fit. The model has to return every line, which [Aider's docs](https://aider.chat/docs/more/edit-formats.html) call slow and costly, and it can change other lines. In [our test](https://github.com/255BITS/patchling/blob/main/docs/fast-apply-comparison.md) one model rewrote 103 of 200 files exactly and 96 wrongly. |
+| Search-and-replace tools, such as [Claude's text editor tool](https://platform.claude.com/docs/en/agents-and-tools/tool-use/text-editor-tool) | Your model copies the old text exactly | The old text must match exactly, including spaces. Your code has to check that it occurs once. Patchling also reads SEARCH/REPLACE blocks. |
+| [OpenAI's `apply_patch`](https://developers.openai.com/api/docs/guides/tools-apply-patch) with the Agents SDK helper `apply_diff` | You use OpenAI models through that SDK | The helper tolerates only whitespace differences. If a hunk under a bare `@@` fits two places, [it edits the first](https://github.com/255BITS/patchling/blob/main/docs/alternatives.md#one-edit-two-places). `apply_anchored` refuses it. |
+| [mpatch](https://github.com/romelium/mpatch) | You want a command, a Rust library or Python bindings with adjustable fuzziness | The closest alternative, also offline. By default it accepts a place that is 70% similar and lets the line number choose between equal copies. We have not published a comparison on the same patches. |
+| Hosted fast-apply models, such as [Morph](https://docs.morphllm.com/models/apply) and [Relace](https://docs.relace.ai/docs/instant-apply/quickstart) | Your model writes shortened snippets with `// ... existing code ...` | Your code goes to a service that [charges per token](https://openrouter.ai/morph/morph-v3-fast). Patchling cannot expand such snippets. We have not measured either service. |
+
+### When not to use Patchling
+
+- Your coding agent already edits files reliably. You do not need a second tool.
+- Your model writes shortened snippets. Patchling reads a code block with a path as the whole file, so `// ... existing code ...` would replace the code it stands for.
+- You need renames, binary patches or file modes. Patchling refuses the first two and ignores modes.
+- You want proof that an edit is right. Patchling only finds where the text fits.
+
+## Choose an API
+
+| Task | Entry point |
+| --- | --- |
+| Limit the generation prompt | `build_environment(files, token_budget=32_000, on_over_budget="error")` |
+| Select relevant files with a model | `filter_relevant(files, goal)` returns selected files and per-file decisions |
+| Generate a proposal | `generate_diff(environment, goal)` returns the contents of fenced diff blocks |
+| Apply a proposal in memory | `smartapply(diff, files)` returns a new map or raises on failure |
+| Inspect successes and failures separately | `smartapply_detailed(diff, files)` keeps failed paths at their original state |
+| Use asynchronous model calls | `agenerate_diff`, `asmartapply` and `afilter_relevant` |
+| Retry with feedback, up to a round limit | `transform(files, goal, verify=check, max_rounds=3)` |
+| Apply to disk without a model | `apply_diff(project_dir, diff)` validates local matches before writing |
+| Read or write a snapshot | `load_project_files(project_dir, cwd)` returns a list of path/text pairs. `save_files(files, directory)` writes supplied relative paths and leaves omitted files alone |
+
+Each section for a path sees the preceding result. Explicit creation cannot replace a populated file with different text. A deletion hunk must match the entire original. See [what is refused](https://github.com/255BITS/patchling/blob/main/docs/executor-contract.md#accepted-formats), such as renames and binary patches. For exact SEARCH/REPLACE edits, see [basic examples](https://github.com/255BITS/patchling-py/blob/main/docs/examples/basic.md). For provider failures and refusals, see the [API reference](https://github.com/255BITS/patchling-py/blob/main/docs/api.md).
+
+The relevance filter sends each eligible file or preview to the provider. A failed check keeps that file in the selection. Filtering may cost more tokens overall. On [one Flask task](https://github.com/255BITS/patchling-py/tree/main/bench/relevance/#flask-routes-fixture), prompt version 3 kept all 3 edit targets in 19 of 224 files, using 1.031× the tokens of the full-tree prompt. Apply to the **full** original map to keep omitted paths. Read the [cache protocol](https://github.com/255BITS/patchling-py/blob/main/CACHE_PROTOCOL.md) before sharing a cache with older Python or Node clients.
 
 ## Generate a patch
 
@@ -46,38 +120,6 @@ if input("Apply in memory? [y/N] ").strip().lower() == "y":
 ```
 
 A repair can send a file or excerpt and the patch to the provider. Review the **resulting text** as well as the proposal before writing anything. The [runnable example](https://github.com/255BITS/patchling-py/blob/main/examples/usage_example.py) uses a real provider when you pass `--live`.
-
-## Choose an API
-
-| Task | Entry point |
-| --- | --- |
-| Limit the generation prompt | `build_environment(files, token_budget=32_000, on_over_budget="error")` |
-| Select relevant files with a model | `filter_relevant(files, goal)` returns selected files and per-file decisions |
-| Generate a proposal | `generate_diff(environment, goal)` returns the contents of fenced diff blocks |
-| Apply a proposal in memory | `smartapply(diff, files)` returns a new map or raises on failure |
-| Inspect successes and failures separately | `smartapply_detailed(diff, files)` keeps failed paths at their original state |
-| Use asynchronous model calls | `agenerate_diff`, `asmartapply` and `afilter_relevant` |
-| Retry with feedback, up to a round limit | `transform(files, goal, verify=check, max_rounds=3)` |
-| Apply to disk without a model | `apply_diff(project_dir, diff)` validates local matches before writing |
-| Read or write a snapshot | `load_project_files(project_dir, cwd)` returns a list of path/text pairs. `save_files(files, directory)` writes supplied relative paths and leaves omitted files alone |
-
-Each section for a path sees the preceding result. Explicit creation cannot replace a populated file with different text. A deletion hunk must match the entire original. See [what is refused](https://github.com/255BITS/patchling/blob/main/docs/executor-contract.md#accepted-formats), such as renames and binary patches. For exact SEARCH/REPLACE edits, see [basic examples](https://github.com/255BITS/patchling-py/blob/main/docs/examples/basic.md). For provider failures and refusals, see the [API reference](https://github.com/255BITS/patchling-py/blob/main/docs/api.md).
-
-The relevance filter sends each eligible file or preview to the provider. A failed check keeps that file in the selection. Filtering may cost more tokens overall. On [one Flask task](https://github.com/255BITS/patchling-py/tree/main/bench/relevance/#flask-routes-fixture), prompt version 3 kept all 3 edit targets in 19 of 224 files, using 1.031× the tokens of the full-tree prompt. Apply to the **full** original map to keep omitted paths. Read the [cache protocol](https://github.com/255BITS/patchling-py/blob/main/CACHE_PROTOCOL.md) before sharing a cache with older Python or Node clients.
-
-## Swap runtimes
-
-Use the first row if you may switch languages. It gives the same files or the
-same error code in all three. The [executor contract](https://github.com/255BITS/patchling/blob/main/docs/executor-contract.md) has the exact rules.
-
-| | JavaScript | Python | Rust |
-| --- | --- | --- | --- |
-| **Portable.** Offline, all or error | `applyAnchored(diff, files)` | `apply_anchored(diff, files)` | `apply_anchored(diff, &files)` |
-| **Preview.** Same rules, per-hunk reasons | `planAnchored(diff, files)` | `plan_anchored(diff, files)` | `plan_anchored(diff, &files)` |
-| **Strict.** Offline, differs by language | `applyDiff(files, diff)` returns `{ changed, files }` | `apply_diff(directory, diff)` **writes to disk**, returns `bool` | `apply_diff(diff, &files)` returns `Result` |
-| **Smart.** Looser local repairs | `smartapply(diff, files)` calls a **paid model** if no local match | `smartapply(diff, files)` calls a **paid model** if no local match | `smartapply(diff, &files)` never calls a model |
-
-Errors carry the shared `code` in versions after Python 0.9.9 and JavaScript 0.3.6.
 
 ## Review changes from the terminal
 
