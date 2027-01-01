@@ -12,7 +12,6 @@ This tool uses the same patch-application logic as gptdiff.
 
 import sys
 import argparse
-from functools import partial
 from pathlib import Path
 from patchling import _apply_options
 from patchling._diagnostics import cli_diagnostics
@@ -78,7 +77,8 @@ def parse_arguments():
     mode.add_argument('--local-only', action='store_true', help='Apply locally. Stop on a mismatch without calling a model.')
     parser.add_argument('--smart-match', action='store_true',
                         help='Use the default matcher with --check or --local-only, which otherwise need the declared '
-                             'line positions. Can adapt names and relocate edits. Never requests a repair.')
+                             'line positions. Can adapt names and relocate edits. Takes the nearest of several '
+                             'equal places. Never requests a repair.')
     mode.add_argument('--dumb', action='store_true', help='Try local application first. An unmatched hunk can trigger model calls.')
     args = parser.parse_args()
     _apply_options.check_options(parser, args, generating=False)
@@ -137,10 +137,17 @@ def _run_cli(args, report=None):
         return apply_proposal(project_dir, diff_text, args, report)
 
     if args.check or args.local_only or args.dumb:
-        from ._application import NO_CHANGES, already_applied, check_failure
+        from ._application import NO_CHANGES, already_applied, check_failure, number_notes
+        notes = []
+
+        def matcher(path, source, patch):
+            match = _try_cli_match(path, source, patch, anchored_context=args.anchored_context)
+            if match and match[0] == "clean":
+                notes.extend(number_notes(path, source, patch))
+            return match
+
         try:
             with cli_diagnostics(args.verbose):
-                matcher = partial(_try_cli_match, anchored_context=args.anchored_context)
                 changed = _apply_local(project_dir, diff_text, check=args.check,
                                        matcher=matcher if args.smart_match else None, anchored=args.anchored_context)
         except LocalMatchError as exc:
@@ -157,6 +164,8 @@ def _run_cli(args, report=None):
                 print("Inspect the project before retrying. Some files may have changed.")
             return 1
         else:
+            for note in notes:
+                print(note)
             if not changed:
                 applied = args.check and already_applied(project_dir, diff_text)
                 print(NO_CHANGES if applied else "Patch matched. No changes needed.")

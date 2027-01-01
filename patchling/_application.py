@@ -3,6 +3,7 @@
 import shlex
 from contextlib import contextmanager, nullcontext
 from functools import partial
+from itertools import islice
 from pathlib import Path
 
 from . import _recovery, core
@@ -16,9 +17,15 @@ from .applydiff import (
     _apply_local,
     _apply_unified,
     _check_file_operation,
+    _content_lines,
     _disk_targets,
+    _file_operation,
+    _literal_cr,
+    _parse_hunks_detailed,
     _patch_groups,
     _ProjectFiles,
+    _Rows,
+    apply_patch_to_content,
     is_parsed_edit_block,
 )
 from .editblocks import read_edit_blocks
@@ -93,10 +100,59 @@ def _misfit(path, source, patch, plan, anchored):
     if found is None:
         return f"{path}: its hunks do not fit together."
     row = found.record
-    section = f" section {row['section']}" if row["section"] > 1 else ""
     reason = "missing_file" if source is None else row["reason"]
+    why = "it has no unchanged lines" if reason == "no_anchor" and not row["counts"][0] else _WHY[reason]
     line = f" at line {row['source_line']}" if "source_line" in row else ""
-    return f"{path}{section} hunk {row['hunk']}: {_WHY[reason]}{line} ({reason})."
+    return f"{_hunk_name(path, row['section'], row['hunk'])}: {why}{line} ({reason})."
+
+
+def _hunk_name(path, section, hunk):
+    return f"{path} section {section} hunk {hunk}" if section > 1 else f"{path} hunk {hunk}"
+
+
+def _placed_by_number(source, patch):
+    """Find the hunks of a clean match whose place rests on a line number that nothing confirms.
+
+    Yield the hunk, its line number and up to five places for its old lines, the
+    nearest first. The matcher takes that one. An insertion without any old
+    lines has no such places.
+    """
+    if _file_operation(patch):
+        return
+    rows = _Rows(_content_lines(source or "", _literal_cr(patch)))
+    cursor = 0
+    for number, hunk in enumerate(_parse_hunks_detailed(patch, True) or [], 1):
+        old = [text for kind, text, _ in hunk.ops if kind != "add"]
+        # A label or an end-of-file marker selects a place without the number.
+        if hunk.label is not None or any(marked for _, _, marked in hunk.ops):
+            continue
+        if not old:
+            if rows.rows and hunk.ops:
+                yield number, hunk.hint, []
+            continue
+        places = list(islice(rows.blocks(old, cursor, hunk.hint), 5))
+        if not places:
+            return
+        if len(places) > 1 and places[0] != hunk.hint:
+            yield number, hunk.hint + 1, [start + 1 for start in places]
+        cursor = places[0] + len(old)
+
+
+def number_notes(path, source, patch):
+    """Point out every edit of a clean match that only its line number placed."""
+    return [f"Review {path} hunk {hunk}. Its old lines are not at line {line} but in several other places. "
+            f"The nearest one, at line {places[0]}, was taken." if places else
+            f"Review {path} hunk {hunk}. It has no unchanged lines, so only its line number says where it goes."
+            for hunk, line, places in _placed_by_number(source, patch)]
+
+
+def _tie(path, section, source, patch):
+    """Name the first hunk that fits several places equally well, none of them at its line number."""
+    for hunk, line, places in _placed_by_number(source, patch):
+        if places:
+            lines = ", ".join(map(str, sorted(places[:4]))) + (" and others" if len(places) > 4 else "")
+            return (f"{_hunk_name(path, section, hunk)}: its old lines are not at line {line} but at lines {lines}. "
+                    f"The nearest is line {places[0]} (ambiguous_match).")
 
 
 def _fits_anchored(root, diff):
@@ -108,20 +164,29 @@ def _fits_anchored(root, diff):
     return True
 
 
-def _next_command(args, diff, *flags):
-    """How to apply a refused patch. Keep a generated one, which was paid for."""
-    if not hasattr(args, "prompt"):
-        return f"run the command again with {flags[0]}"
-    path = args.save_diff
-    if path is None:
-        path = "diff.patch"
+def _keep_proposal(args, diff):
+    """Save a refused proposal, which was paid for, under the first free name. Return its path or None."""
+    if args.save_diff is not None:
+        return args.save_diff
+    # Directory scans skip these names. See load_project_files.
+    for path in ["diff.patch", *(f"diff-{number}.patch" for number in range(2, 100))]:
         try:
             core._save_review_diff(Path(path), diff)
-        except (OSError, ValueError) as exc:
-            print(f"Could not save the proposal to {path}: {getattr(exc, 'strerror', None) or exc}.")
-            return f"save the proposal and run patchling-apply {flags[0]} on it"
-        print(f"Saved the proposal to {path}.")
-    return "run " + shlex.join(["patchling-apply", *flags, path])
+        except FileExistsError:
+            continue
+        except ValueError:
+            return None  # The reply holds no readable patch. The refusal says so.
+        except OSError as exc:
+            print(f"Could not save the proposal to {path}: {exc.strerror or exc}.")
+            break
+        else:
+            print(f"Saved the proposal to {path}.")
+            return path
+    else:
+        print("Could not save the proposal. Move the old diff.patch files first.")
+    if not args.diagnostics:
+        print(diff)
+    return None
 
 
 def _repair_flags(args):
@@ -140,16 +205,48 @@ def _repair_flags(args):
 def _refuse(root, diff, args, exc, failures, misfits):
     """Explain a refusal by the default merge, and what would allow the edit."""
     print("\n".join(["Patch refused. No files written.", *(misfits.values() or [str(exc)])]))
-    if getattr(args, "_correction_only", False) or not isinstance(exc, LocalMatchError):
+    if getattr(args, "_correction_only", False):
         return
-    if already_applied(root, diff):
+    unmatched = isinstance(exc, LocalMatchError)
+    if unmatched and already_applied(root, diff):
         print("The patch is already applied.")
+        return
+    generated = hasattr(args, "prompt")
+    anchored = getattr(args, "anchored_context", False)
+    saved = _keep_proposal(args, diff) if generated else None
+
+    def again(*flags):
+        """Say what to run. A new command has to repeat the stricter matching of this one."""
+        if not generated:
+            return "run the command again" + (f" with {shlex.join(flags)}" if flags else "")
+        if anchored:
+            flags += ("--anchored-context",)
+        if saved is None:
+            return f"save the proposal and run {shlex.join(['patchling-apply', *flags])} on it"
+        return "run " + shlex.join(["patchling-apply", *flags, saved])
+
+    reasons = set(failures.values())
+    if "stale_write" in reasons:
+        print("To check it against the current files, " + again("--check", "--smart-match") + ".")
+    elif not unmatched:
+        return
+    elif anchored and reasons & {"ambiguous_match", "no_anchor"}:
+        # A repair cannot help. Its reply has to equal what the line number alone would give.
+        print(f"Add unchanged lines around the edit until only one place fits, then {again()}.\n"
+              "If its added lines are already there, leave it out.")
+    elif "ambiguous_match" in reasons:
+        print(f"Correct the line number after @@ in the patch, then {again()}.")
+        if reasons == {"ambiguous_match"}:
+            print("To change the nearest place instead, " + again("--local-only", "--smart-match") + ".")
+    elif "missing_file" in reasons:
+        print(f"Correct the path in the patch{'' if generated else ' or --project-dir'}, then {again()}.")
     elif _fits_anchored(root, diff):
-        print("It fits with anchored matching, which needs no model. To use it, "
-              + _next_command(args, diff, "--anchored-context") + ".")
-    elif "local_mismatch" in failures.values():
-        print("To let a model repair it, " + _next_command(args, diff, *_repair_flags(args))
+        print("It fits with anchored matching, which needs no model. To use it, " + again("--anchored-context") + ".")
+    elif "local_mismatch" in reasons:
+        print("To let a model repair it, " + again(*_repair_flags(args))
               + ". A repair can send file text to a provider and cost money.")
+    elif generated:
+        print(f"Correct the patch, then {again()}.")
 
 
 def _check_selection(root, diff, anchored, original_files):
@@ -178,6 +275,7 @@ def _offline(root, diff, args, trace, original_files=None):
     failures = {}
     misfits = {}
     loose = set()
+    notes = []
     if original_files is not None:
         original_files = {str(Path(path)): text for path, text in original_files.items()}
 
@@ -203,6 +301,13 @@ def _offline(root, diff, args, trace, original_files=None):
         try:
             if smart:
                 local = core._try_cli_match(path, source, patch, anchored_context=anchored, plan=plan)
+                if local and local[0] == "clean":
+                    if default and (tie := _tie(path, number, source, patch)):
+                        # A line number that is wrong is no reason to prefer one of several equal places.
+                        failures[path] = "ambiguous_match"
+                        misfits[path] = tie
+                        return None
+                    notes.extend(number_notes(path, source, patch))
             else:
                 local = _check_file_operation(source, patch, exact_positions=True)
                 if local is None:
@@ -226,6 +331,9 @@ def _offline(root, diff, args, trace, original_files=None):
                     d.refuse("anchored_context_required")
             if default:
                 misfits[path] = _misfit(path, source, patch, plan, anchored)
+                if (anchored and plan.unsafe in ("ambiguous_match", "no_anchor")
+                        and apply_patch_to_content(source, patch) is not None):
+                    failures[path] = plan.unsafe
         else:
             plan.matched(local[0])
             paths[path] = (paths.get(path, (source,))[0], local[1])
@@ -254,6 +362,8 @@ def _offline(root, diff, args, trace, original_files=None):
     if default:
         for path in written:
             print(f"Updated {path}." + (" Some context differed, so review this edit." if path in loose else ""))
+    for note in notes:
+        print(note)
     unchanged = all(old == new for old, new in paths.values())
     print(NO_CHANGES if check and unchanged and already_applied(root, diff) else
           "Patch matches locally. No files written." if check else

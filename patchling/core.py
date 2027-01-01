@@ -190,7 +190,8 @@ def load_project_files(project_dir: str | Path, cwd: str | Path, *, exclude_path
     excluded = {Path(path).resolve() for path in exclude_paths}
     if excluded and any(root.resolve().is_relative_to(path) for path in excluded):
         return []
-    patterns = [".*", "diff.patch", "prompt.txt", "*.pdf", "*.docx", "*.orig", "*.rej", "*.diff"]
+    patterns = [".*", "diff.patch", "diff-[0-9].patch", "diff-[0-9][0-9].patch", "prompt.txt",
+                "*.pdf", "*.docx", "*.orig", "*.rej", "*.diff"]
     for name in (".gitignore", ".gptignore"):
         source = base / name
         if source.is_file():
@@ -1938,8 +1939,8 @@ def smart_apply_patch(project_dir, diff_text, user_prompt, args, original_files=
     Without ``args.local_first`` or ``args.model_first`` no model is called.
     Then one edit that does not fit leaves every file alone.
     """
+    from ._application import _offline, number_notes
     if not _repairs(args):
-        from ._application import _offline
         return _offline(project_dir, diff_text, args, getattr(args, "_trace", []), original_files)
     start_time = time.time()
     try:
@@ -1970,10 +1971,10 @@ def smart_apply_patch(project_dir, diff_text, user_prompt, args, original_files=
     trace = getattr(args, "_trace", None)
     traces = {path: [] for path, _ in parsed_diffs} if trace is not None else None
 
-    def record(file_path, changed):
+    def record(file_path, changed, notes=()):
         with success_lock:
             if changed:
-                print(f"Updated {file_path}.")
+                print("\n".join([f"Updated {file_path}.", *notes]))
                 success_files.append(file_path)
             else:
                 print(f"No changes needed for {file_path}.")
@@ -2025,6 +2026,7 @@ def smart_apply_patch(project_dir, diff_text, user_prompt, args, original_files=
                 model = (get_env("PATCHLING_SMARTAPPLY_MODEL") or "").strip() or DEFAULT_MODEL
 
             local_first = getattr(args, "local_first", False)
+            notes = []
 
             with cli_diagnostics(getattr(args, "verbose", False)):
                 updated_content = original_content
@@ -2041,6 +2043,8 @@ def smart_apply_patch(project_dir, diff_text, user_prompt, args, original_files=
                     else:
                         operation = _check_file_operation(updated_content, file_diff)
                     if operation is not None:
+                        if local_first and operation[0] == "clean":
+                            notes.extend(number_notes(file_path, updated_content, file_diff))
                         status, updated_content = operation
                         if plan:
                             plan.matched(status)
@@ -2071,7 +2075,7 @@ def smart_apply_patch(project_dir, diff_text, user_prompt, args, original_files=
             changed = updated_content != original_content
             if changed:
                 write_files([(full_path, None if updated_content is None else updated_content.encode("utf-8"))])
-            record(file_path, changed)
+            record(file_path, changed, notes)
         except Exception as e:
             rejected = isinstance(e, _RejectedRepair) or (trace is not None and isinstance(e, IncompleteCompletionError))
             if repairing and plan:

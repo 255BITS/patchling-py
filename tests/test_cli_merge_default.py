@@ -74,6 +74,13 @@ def texts():
     return Path("good.txt").read_text(), Path("bad.txt").read_text()
 
 
+def run_printed(monkeypatch, out, start):
+    """Run the command in the sentence that starts with `start`, exactly as printed."""
+    command = shlex.split(re.search(rf"^{start}.*\brun (patchling-apply .*?)\.(?: A repair|$)", out, re.M)[1])
+    monkeypatch.setattr(sys, "argv", [*command, "--nobeep"])
+    return command, gptpatch.main()
+
+
 @TOOLS
 def test_exact_patch_makes_no_merge_request(monkeypatch, provider, capsys, tool):
     assert run(monkeypatch, provider, tool, EXACT, key=None if tool == "apply" else "test-key") == 0
@@ -138,20 +145,159 @@ def test_refused_proposal_can_be_repaired_without_another_generation(
     out = capsys.readouterr().out
     saved = flags[1] if "--save-diff" in flags else "diff.patch"
     assert Path(saved).read_text().strip() == (EXACT + STALE).strip()
-    command = shlex.split(re.search(r"run (patchling-apply .*)\. A repair", out)[1])
-    assert command == ["patchling-apply", "--repair", *repeated, saved]
-    monkeypatch.setattr(sys, "argv", [*command, "--nobeep"])
-    assert gptpatch.main() == 0
+    command, status = run_printed(monkeypatch, out, "To let a model repair it")
+    assert command == ["patchling-apply", "--repair", *repeated, saved] and status == 0
     assert texts() == ("new\n", "current\nadded\n")
     assert len(provider.generations) == len(provider.merges) == 1
 
 
-def test_refusal_never_replaces_an_earlier_proposal(monkeypatch, provider, capsys):
+def test_refused_proposals_take_the_next_free_name(monkeypatch, provider, capsys):
     Path("diff.patch").write_text("mine")
-    assert run(monkeypatch, provider, "generate", STALE) == 1
-    out = capsys.readouterr().out
+    for name in ("diff-2.patch", "diff-3.patch"):
+        assert run(monkeypatch, provider, "generate", STALE, "--apply-json") == 1
+        assert f"Saved the proposal to {name}." in capsys.readouterr().err
+        assert Path(name).read_text().strip() == STALE.strip()
     assert Path("diff.patch").read_text() == "mine"
-    assert "Could not save the proposal to diff.patch: " in out and "Saved" not in out
+    assert run(monkeypatch, provider, "generate", STALE) == 1
+    assert run_printed(monkeypatch, capsys.readouterr().out, "To let a model repair it")[1] == 0
+    assert texts() == ("old\n", "current\nadded\n")
+    # A later scan of the directory must not send old proposals to a model.
+    names = {Path(path).name for path, _ in core.load_project_files(".", ".")}
+    assert names == {"good.txt", "bad.txt"}
+
+
+@pytest.mark.parametrize("flags", [[], ["--diagnostics"]])
+def test_proposal_that_cannot_be_saved_is_printed_without_colour(monkeypatch, provider, capsys, flags):
+    def full(path, diff):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(core, "_save_review_diff", full)
+    assert run(monkeypatch, provider, "generate", STALE, *flags) == 1
+    captured = capsys.readouterr()
+    shown = captured.err if flags else captured.out
+    assert "Could not save the proposal to diff.patch: Permission denied." in shown and "Saved" not in shown
+    # Diagnostic logs must not hold source text.
+    assert (STALE in shown) == (not flags)
+
+
+CLASSES = "\n\n".join(f"class {name}:\n    def size(self):\n        return 1\n" for name in "ABC")
+
+
+@TOOLS
+@pytest.mark.parametrize("source,diff,why", [
+    ("import os\nimport sys\nimport json\n", "@@ -1,2 +1,3 @@\n import os\n import sys\n+import json\n",
+     "several places fit, or its added lines are already there (ambiguous_match)"),
+    (CLASSES, "@@ -100,2 +100,2 @@ class A:\n     def size(self):\n-        return 1\n+        return 2\n",
+     "several places fit, or its added lines are already there (ambiguous_match)"),
+    (CLASSES, "@@ -2,0 +3 @@\n+        check()\n", "it has no unchanged lines (no_anchor)"),
+])
+def test_command_after_an_anchored_refusal_cannot_guess(monkeypatch, provider, capsys, tool, source, diff, why):
+    Path("good.txt").write_text(source)
+    assert run(monkeypatch, provider, tool, "--- a/good.txt\n+++ b/good.txt\n" + diff, "--anchored-context") == 1
+    out = capsys.readouterr().out
+    # A reply is only accepted if it equals the guess, so paying for one is no help.
+    assert f"good.txt hunk 1: {why}." in out and "--repair" not in out
+    if tool == "generate":
+        command, status = run_printed(monkeypatch, out, "Add unchanged lines")
+        assert command == ["patchling-apply", "--anchored-context", "diff.patch"] and status == 1
+    assert Path("good.txt").read_text() == source and not provider.merges
+
+
+def test_printed_repair_keeps_anchored_matching(monkeypatch, provider, capsys):
+    """Without the flag, the repeated import below would be added again."""
+    Path("good.txt").write_text("import os\nimport sys\nimport json\n")
+    repeated = "--- a/good.txt\n+++ b/good.txt\n@@ -1,2 +1,3 @@\n import os\n import sys\n+import json\n"
+    assert run(monkeypatch, provider, "generate", STALE, "--anchored-context") == 1
+    command, status = run_printed(monkeypatch, capsys.readouterr().out, "To let a model repair it")
+    assert command == ["patchling-apply", "--repair", "--anchored-context", "diff.patch"] and status == 0
+    assert len(provider.merges) == 1 and Path("bad.txt").read_text() == "current\nadded\n"
+    Path("diff.patch").write_text(repeated)
+    monkeypatch.setattr(sys, "argv", [*command, "--nobeep"])
+    assert gptpatch.main() == 1
+    assert Path("good.txt").read_text() == "import os\nimport sys\nimport json\n"
+
+
+SERVICES = "".join(f"{name}:\n  replicas: 1\n  restart: always\n" for name in ("web", "cron", "worker"))
+
+
+def replicas(line):
+    return (f"--- a/good.txt\n+++ b/good.txt\n@@ -{line},2 +{line},2 @@ worker:\n"
+            "-  replicas: 1\n+  replicas: 3\n   restart: always\n")
+
+
+def changed_line():
+    return [i for i, line in enumerate(Path("good.txt").read_text().splitlines(), 1) if line == "  replicas: 3"]
+
+
+@TOOLS
+def test_wrong_line_number_does_not_choose_between_copies(monkeypatch, provider, capsys, tool):
+    Path("good.txt").write_text(SERVICES)
+    other = "--- a/bad.txt\n+++ b/bad.txt\n@@ -1 +1 @@\n-current\n+new\n"
+    assert run(monkeypatch, provider, tool, replicas(6) + other, "--apply-json") == 1
+    captured = capsys.readouterr()
+    assert ("good.txt hunk 1: its old lines are not at line 6 but at lines 2, 5, 8. "
+            "The nearest is line 5 (ambiguous_match).") in captured.err
+    assert "Correct the line number after @@ in the patch" in captured.err and "--repair" not in captured.err
+    receipt = json.loads(captured.out)
+    assert not receipt["ok"] and receipt["apply"]["failed"] == ["good.txt"] and not receipt["apply"]["changed"]
+    assert texts() == (SERVICES, "current\n") and not provider.merges
+    # The right number is enough.
+    assert run(monkeypatch, provider, tool, replicas(8)) == 0
+    assert changed_line() == [8] and "Review" not in capsys.readouterr().out
+
+
+def test_nearest_copy_needs_an_explicit_command_and_is_pointed_out(monkeypatch, provider, capsys):
+    Path("good.txt").write_text(SERVICES)
+    assert run(monkeypatch, provider, "generate", replicas(6), "--diagnostics") == 1
+    captured = capsys.readouterr()
+    assert {"path": "good.txt", "reason": "ambiguous_match"} in json.loads(captured.out)["errors"]
+    command, status = run_printed(monkeypatch, captured.err, "To change the nearest place instead")
+    assert command == ["patchling-apply", "--local-only", "--smart-match", "diff.patch"]
+    assert status == 0 and changed_line() == [5]
+    assert "Review good.txt hunk 1. " in capsys.readouterr().out
+    # These modes kept their rule. They say when it decided.
+    for flags in (["--check", "--smart-match"], ["--check", "--smart-match", "--apply-json"],
+                  ["--repair"], ["--local-first"]):
+        Path("good.txt").write_text(SERVICES)
+        assert run(monkeypatch, provider, "apply", replicas(6), *flags) == 0
+        captured = capsys.readouterr()
+        assert ("Review good.txt hunk 1. Its old lines are not at line 6 but in several other places. "
+                "The nearest one, at line 5, was taken.") in captured.out + captured.err
+        assert changed_line() == ([] if "--check" in flags else [5])
+    assert not provider.merges
+
+
+def test_nearest_copy_is_not_offered_if_another_edit_does_not_fit(monkeypatch, provider, capsys):
+    Path("good.txt").write_text(SERVICES)
+    assert run(monkeypatch, provider, "generate", replicas(6) + STALE) == 1
+    out = capsys.readouterr().out
+    # --repair would place the first edit by its wrong number, so it has to wait.
+    assert "Correct the line number" in out and "nearest place instead" not in out and "--repair" not in out
+    assert "run patchling-apply diff.patch." in out and "bad.txt hunk 1: " in out
+
+
+def test_order_of_hunks_rules_out_earlier_copies(monkeypatch, provider, capsys):
+    Path("good.txt").write_text(SERVICES)
+    first = "@@ -3,3 +3,3 @@\n   restart: always\n-cron:\n+cron2:\n   replicas: 1\n"
+    diff = replicas(7).replace("@@ -7", first + "@@ -7", 1)
+    # The first hunk ends at line 5. Only line 8 is left for the second.
+    assert run(monkeypatch, provider, "apply", diff) == 0
+    assert changed_line() == [8] and "Review" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("flags", [[], ["--repair"], ["--local-only", "--smart-match"]])
+def test_insertion_without_context_is_pointed_out(monkeypatch, provider, capsys, flags):
+    diff = "--- a/good.txt\n+++ b/good.txt\n@@ -1,0 +2 @@\n+added\n"
+    Path("good.txt").write_text("new first line\none\ntwo\n")
+    assert run(monkeypatch, provider, "apply", diff, *flags) == 0
+    note = "Review good.txt hunk 1. It has no unchanged lines, so only its line number says where it goes."
+    assert note in capsys.readouterr().out
+    # An empty or new file has only one place.
+    Path("good.txt").write_text("")
+    created = "--- /dev/null\n+++ b/made.txt\n@@ -0,0 +1 @@\n+added\n"
+    assert run(monkeypatch, provider, "apply", diff.replace("-1,0 +2", "-0,0 +1") + created, *flags) == 0
+    assert "Review" not in capsys.readouterr().out
+    assert Path("good.txt").read_text() == Path("made.txt").read_text() == "added\n"
 
 
 @TOOLS
@@ -237,9 +383,7 @@ def test_refusal_offers_anchored_matching_before_a_model(monkeypatch, provider, 
     out = capsys.readouterr().out
     assert "It fits with anchored matching, which needs no model." in out and "--repair" not in out
     if tool == "generate":
-        command = shlex.split(re.search(r"run (patchling-apply .*)\.", out)[1])
-        monkeypatch.setattr(sys, "argv", [*command, "--nobeep"])
-        assert gptpatch.main() == 0
+        assert run_printed(monkeypatch, out, "It fits with anchored matching")[1] == 0
     else:
         assert run(monkeypatch, provider, tool, ANCHORED, "--anchored-context") == 0
     assert Path("good.txt").read_text() == expected and not provider.merges
@@ -266,11 +410,33 @@ def test_changed_or_unselected_inputs_are_refused(monkeypatch, provider, capsys)
     captured = capsys.readouterr()
     assert {"path": "good.txt", "reason": "stale_write"} in json.loads(captured.out)["errors"]
     assert "good.txt: File changed since the prompt was prepared." in captured.err
+    # The proposal was paid for. Show how to find out whether it still fits.
+    command, status = run_printed(monkeypatch, captured.err, "To check it against the current files")
+    assert command == ["patchling-apply", "--check", "--smart-match", "diff.patch"] and status == 0
+    assert "Patch matches locally. No files written." in capsys.readouterr().out
     Path("other.txt").write_text("old\n")
     assert run(monkeypatch, provider, "generate", EXACT.replace("good", "other")) == 1
-    assert "outside the selected inputs" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    # Keep this one for review only. Do not suggest a command that ignores the selection.
+    assert "outside the selected inputs" in out and "Saved the proposal to diff-2.patch." in out
+    assert "patchling-apply" not in out
     assert Path("good.txt").read_text() == "before\nold\n" and Path("other.txt").read_text() == "old\n"
-    assert not provider.merges and not Path("diff.patch").exists()
+    assert not provider.merges
+
+
+def test_proposal_for_a_missing_file_is_kept(monkeypatch, provider, capsys):
+    """Do not ask a model to merge into a file that is not there."""
+    assert run(monkeypatch, provider, "generate", EXACT.replace("good", "src/good") + STALE) == 1
+    out = capsys.readouterr().out
+    assert "src/good.txt hunk 1: the file does not exist (missing_file)." in out and "--repair" not in out
+    assert "Correct the path in the patch, then run patchling-apply diff.patch." in out
+    Path("diff.patch").write_text(Path("diff.patch").read_text().replace("src/", "").partition("--- a/bad.txt")[0])
+    assert run_printed(monkeypatch, out, "Correct the path")[1] == 0
+    assert texts() == ("new\n", "current\n") and not provider.merges
+    assert run(monkeypatch, provider, "generate", EXACT.replace("good", "src/good"), "--anchored-context") == 1
+    assert "then run patchling-apply --anchored-context diff-2.patch." in capsys.readouterr().out
+    assert run(monkeypatch, provider, "apply", EXACT.replace("good", "src/good")) == 1
+    assert "Correct the path in the patch or --project-dir, then run the command again." in capsys.readouterr().out
 
 
 def test_failed_write_restores_the_finished_files(monkeypatch, provider, capsys):
