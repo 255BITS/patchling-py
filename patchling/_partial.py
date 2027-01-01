@@ -16,7 +16,7 @@ from .applydiff import (
     _content_lines, _drops_newline, _edit_body, _file_operation, _has_text, _Hunk, _hunk_offset, _Index, _indexed, _literal_cr,
     _refuse_repeated, _replay_hunks, _Rows, _split_lines, changed_rows, check_arguments, check_header_target,
     check_memory_path, drift_copies, drop_restated_row, header_name, locate_block, loose_edits, place_drifted, read_hunks,
-    _reads_cr, read_reply, repeated,
+    _reads_cr, read_reply, repeated, without_blank_end,
 )
 from .editblocks import (
     BLANK, BlockFile, _copies, _elides_file, _locate, header_pair, read_edit_blocks, writes_diff,
@@ -664,6 +664,14 @@ class _Sites:
             return _Refusal("ambiguous_match", exact)
         if refusal == "label_mismatch":
             return _Refusal("label_mismatch", exact)
+
+        # Blank rows past the end of the file are the only difference, so the other rows decide alone.
+        cut = without_blank_end(index.raw, ops)
+        if cut:
+            site = self.place(hunk._replace(ops=cut[1]), floor)
+            if isinstance(site, _Place):
+                site.needs = {"context"}
+            return site
 
         decision = Decision("", ops, {}, label=hunk.label, at_end=hunk.at_end)
         hits, post, _ = self.anchored.sites(decision, 0)

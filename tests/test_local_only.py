@@ -86,8 +86,12 @@ def test_local_only_places_or_refuses(original, diff, expected):
 CONTRACT = json.loads((Path(__file__).parent / "fixtures" / "executor-contract.json").read_text(encoding="utf-8"))["cases"]
 
 
-@pytest.mark.parametrize("case", [c for c in CONTRACT if c["rule"] in ("P18", "P19", "P20") and "strict" in c], ids=lambda case: case["id"])
-def test_paths_above_hunks_and_edits_beside_a_patch(case):
+def _shared(case):
+    return "strict" in case and (case["rule"] in ("P18", "P19", "P20") or case["rule"] == "M9" and "files" in case["strict"])
+
+
+@pytest.mark.parametrize("case", filter(_shared, CONTRACT), ids=lambda case: case["id"])
+def test_paths_above_hunks_edits_beside_a_patch_and_blank_rows_past_the_end(case):
     if case["strict"].get("refused"):
         with pytest.raises(SmartApplyError):
             smartapply(case["diff"], case["original"], local_only=True)

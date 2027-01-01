@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `smartapply`, `apply_partial` and both commands accept blank context lines past the end of the file in every hunk, as `apply_anchored` and `apply_diff` do. They used to refuse a hunk with two insertions as `no_match`, or ask the model. `apply_partial` reports the method `context`.
+
 ## 0.10.0 — 2027-01-01
 
 **Update if you apply model replies. A diff could overwrite the file that it was meant to change.** Versions 0.9.9 and 0.9.10 did this, without an error, if the reply had the file name in backticks on the line directly above the diff. Other changes stop more edits that were lost, or that landed in the wrong place, and were reported as applied.
