@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from patchling import smartapply
+from patchling import SmartApplyError, smartapply
 
 
 FIXTURE = Path(__file__).parent / "fixtures" / "parity" / "smartapply-fast-paths.json"
@@ -20,7 +20,12 @@ def test_smartapply_fast_path(case, monkeypatch):
 
     monkeypatch.setattr("patchling.core.call_llm_for_apply_with_think_tool_available", fallback)
     files = {"f.txt": case["original"]}
-    if case["expected"] is None:
+    # A row with a code is refused without a request. Other rows without a result go to the model.
+    if "code" in case:
+        with pytest.raises(SmartApplyError) as refused:
+            smartapply(case["diff"], files)
+        assert (refused.value.code, refused.value.path) == (case["code"], "f.txt")
+    elif case["expected"] is None:
         with pytest.raises(ModelRequested):
             smartapply(case["diff"], files)
     else:

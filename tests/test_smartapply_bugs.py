@@ -99,9 +99,8 @@ def test_wrong_context_does_not_leak_or_drop_lines(monkeypatch):
 def test_llm_context_leak_is_rejected(monkeypatch, capsys):
     """When the model must run, a context leak is an error, not a new file."""
     case = next(c for c in CASES if c["id"] == "sloppy_wrong_context")
-    monkeypatch.setattr("patchling.core.apply_patch_to_content", lambda *a, **k: None)
-    monkeypatch.setattr("patchling.core.apply_adapted_identifiers", lambda *a, **k: None)
-    monkeypatch.setattr("patchling.core.apply_changes_only", lambda *a, **k: None)
+    monkeypatch.setattr("patchling.core.apply_exact", lambda *a, **k: None)
+    monkeypatch.setattr("patchling.core.apply_drifted", lambda *a, **k: None)
     monkeypatch.setattr("patchling.core.call_llm_for_apply", _leak_context)
     _leak_context.calls = []
     with pytest.raises(SmartApplyError, match="additions and deletions"):
@@ -218,9 +217,8 @@ def test_explicit_max_tokens_is_honored(monkeypatch):
 
 def _force_llm(monkeypatch, responder):
     """Skip the deterministic appliers so the mocked model output is judged."""
-    monkeypatch.setattr("patchling.core.apply_patch_to_content", lambda *a, **k: None)
-    monkeypatch.setattr("patchling.core.apply_adapted_identifiers", lambda *a, **k: None)
-    monkeypatch.setattr("patchling.core.apply_changes_only", lambda *a, **k: None)
+    monkeypatch.setattr("patchling.core.apply_exact", lambda *a, **k: None)
+    monkeypatch.setattr("patchling.core.apply_drifted", lambda *a, **k: None)
     monkeypatch.setattr("patchling.core.call_llm_for_apply", responder)
 
 

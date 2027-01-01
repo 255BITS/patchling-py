@@ -672,3 +672,14 @@ def test_contiguous_edge_match_survives_an_outer_row_elsewhere(monkeypatch, caps
     report = cli(monkeypatch, capsys, "--recovery-dir", "run", "--diff", diff)
     assert report["hunks"][0]["method"] == "edge context"
     assert Path("one").read_text() == src.replace("entry = old_label()", "entry = new_label()")
+
+
+def test_repeated_insertion_with_drifted_context_is_never_repaired(monkeypatch, capsys):
+    source = "def scale(value):\n    check(value)\n    return 1\n"
+    Path("task.py").write_text(source)
+    change = ("--- a/task.py\n+++ b/task.py\n@@ -1,2 +1,3 @@\n"
+              " def scale(item):\n+    check(item)\n     return 1\n")
+    result = cli(monkeypatch, capsys, "--diff", change, "--recovery-dir", "run", "--repair-pending", code=1)
+    assert (result["hunks"][0]["status"], result["hunks"][0]["reason"]) == ("pending", "ambiguous_match")
+    assert result["repair"]["requests"] == 0
+    assert Path("task.py").read_text() == source

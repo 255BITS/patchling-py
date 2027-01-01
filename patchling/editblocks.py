@@ -31,6 +31,11 @@ _OLD_HEADER = re.compile(r"-{2,3}[ \t\v\f]+([^\t]+)(\t?)")
 _NEW_HEADER = re.compile(r"\+{2,3}[ \t\v\f]+([^\t]+)(\t?)")
 
 
+def split_lines_keep_ends(text):
+    """Split CR, LF and CRLF only. str.splitlines() also splits on characters that are file data."""
+    return _LINES.findall(text)
+
+
 @dataclass
 class EditBlock:
     path: str | None
@@ -138,12 +143,12 @@ def _info_target(info):
     return parts[1] if len(parts) == 2 else info if re.search(r"[./]", info) else ""
 
 
-def read_edit_blocks(text: str, single_file=False, *, patches=None) -> list[EditBlock] | None:
+def read_edit_blocks(text: str, single_file=False, *, patches=None, complete=False) -> list[EditBlock] | None:
     """Return None for other formats, [] for malformed edits, or blocks in order.
 
     Callers check the paths. Anchored ones pass a list to collect unified
     patches with their framing. Then nothing with an unclear target is ignored, and different
-    edit formats cannot be mixed.
+    edit formats cannot be mixed. `complete` tells that the text cannot be cut off.
     """
     anchored = patches is not None
     if SEARCH not in text and "```" not in text and "~~~" not in text:
@@ -179,7 +184,7 @@ def read_edit_blocks(text: str, single_file=False, *, patches=None) -> list[Edit
         if anchored and (starts_patch(lines, i) or line.startswith("@@")):
             if edits or patches or misnamed or _followed_by_edit(lines, i + 1):
                 return []
-            patches.append(("".join(source[i:]), framing(text)))
+            patches.append(("".join(source[i:]), framing(text), True))
             return None
         if not anchored and _LEGACY.match(line):
             return [] if edits or misnamed or not single_file and _followed_by_file(lines, i + 1) else None
@@ -217,11 +222,12 @@ def read_edit_blocks(text: str, single_file=False, *, patches=None) -> list[Edit
             starts_patch(inner, j) or named and row.startswith("@@") for j, row in enumerate(inner))
         if holds_patch or (not anchored and close == "```" and info == "diff" and body < end
                            and _LEGACY.match(lines[body]) and not above.startswith("`")):
-            if edits or anchored and _holds_sample(inner):
+            # The reply stopped inside an open fence, so rows may be lost.
+            if edits or not complete and end == len(lines) or anchored and _holds_sample(inner):
                 return []
             if anchored:
                 patch = "".join(source[i + 1:end])
-                patches.append((patch, framing(patch)))
+                patches.append((patch, framing(patch), False))
             fenced = not anchored
             i = end + 1
             continue
@@ -269,6 +275,40 @@ def read_edit_blocks(text: str, single_file=False, *, patches=None) -> list[Edit
     if fenced:
         return [] if edits else None
     return edits if edits or anchored and not patches else None
+
+
+_COMMENT = re.compile(r"//|#|--|;|%|/\*|\*|<!--|\{/\*|\(\*")
+_ELLIPSIS = re.compile(r"(?:\.{3}|\u2026)(?![A-Za-z0-9_$\[{])")
+_ELISION = frozenset("""
+    the rest remainder remaining of this your file code class function functions method methods
+    content contents lines is are remain remains stay stays keep unchanged same as before here omitted
+    for brevity existing previous other and
+""".split())
+_TELLING = re.compile(r"\.{3}|\u2026|\b(?:rest|remainder|unchanged|same|omitted)\b", re.I | re.A)
+
+
+def _is_elision(line):
+    """A comment in place of code, such as `// ... existing code ...` or `# rest of the file unchanged`."""
+    if not _COMMENT.match(line):
+        return False
+    body = line.lstrip("-/#;%*<!{( \t")
+    if _ELLIPSIS.match(body):
+        return True
+    words = re.findall("[A-Za-z]+", body)
+    return (len(words) > 1 and all(word.lower() in _ELISION for word in words)
+            and _TELLING.search(body) is not None)
+
+
+def _elides_file(original, edits):
+    """Whether a whole-file block stands for more than it holds.
+
+    A comment that the file already has is no evidence.
+    """
+    def rows(text):
+        return [line.strip(BLANK) for line in _LINES.findall(text)]
+
+    found = {row for edit in edits if edit.search is None for row in rows(edit.replacement) if _is_elision(row)}
+    return bool(found) and not found.issubset(rows(original))
 
 
 def _copies(lines, search):
@@ -339,6 +379,8 @@ def replay_edit_blocks(original: str | None, edits: list[EditBlock]) -> str:
     """Apply all blocks for a single file in order. Raise PatchError on the first refusal."""
     if not edits or any(e.path != edits[0].path for e in edits):
         raise PatchError("Expected edit blocks for a single file")
+    if original and _elides_file(original, edits):
+        raise PatchError("The whole-file block leaves out part of the file")
     # Keep the split rows between blocks. Splitting a large file for each one is slow.
     source = _LINES.findall(original or "")
     lines = [s.rstrip("\r\n") for s in source]

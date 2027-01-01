@@ -4,6 +4,15 @@
 
 - **Changed default:** `patchling --apply` and `patchling-apply` merge with local matching and no longer call a model. If one edit does not fit, nothing is written and the message names the file and hunk. Add `--repair` to let a model repair such edits. `--local-first` does the same. Add `--model-first` for the previous default.
 - This merge refuses a hunk whose old lines occur more than once if its line number is none of those places. `--repair` and `--smart-match` still take the nearest place and now say so.
+- **`apply_diff`, `smartapply` and both commands refuse edits that they used to report as applied:**
+  - An insertion that is already there, for example with context on one side only. It used to be added again. `smartapply` reports `ambiguous` and makes no request. An insertion without any unchanged line is still added again.
+  - A proposal that stops in the middle of an edit: a diff fence that is never closed, or a last hunk that has no change left, or that ends in a `+` or `-` line and does not lack the same number of old and new lines. `apply_anchored` refuses it too, as `invalid_patch`.
+  - A whole-file block for an existing file with a comment in place of code, such as `# ... rest of the file unchanged ...`. It used to replace the file. `apply_anchored` refuses it too.
+- `smartapply` no longer takes the nearest of several equal places if the line number names none of them. It asks the model, or refuses with `anchored_context=True`.
+- `smartapply` follows a renamed name only if the old lines at that place show it. One stale context line no longer renames correct new lines, and an insertion below a renamed line no longer lands above it. More edits of renamed code apply without a model.
+- `smartapply` reports `missing_file` for an edit of a file that is not in the map. It used to ask the model.
+- With `anchored_context=True`, an end-of-file marker on an added line no longer selects the last of several copies.
+- The MCP server no longer uses `git apply`, which could join an added line to the last line of a file without a final line break. `methods` reports `line_number` for an insertion that only its line number placed. The server needs Patchling 0.9.10.
 - `patchling --apply` saves a refused proposal as `diff.patch`, or under the next free name such as `diff-2.patch`, so that it can be repaired without paying for another generation. Both commands say when a chosen repair model is not used because repairs are off.
 
 ## 0.9.10 — 2027-01-01

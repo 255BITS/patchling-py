@@ -6,7 +6,7 @@ import pytest
 
 from patchling import PatchError, apply_anchored, core, smartapply
 from patchling.applydiff import (
-    _context_anchor_score, _Rows, apply_adapted_identifiers, apply_changes_only, apply_patch_to_content,
+    _context_anchor_score, _Rows, apply_changes_only, apply_patch_to_content,
     llm_output_respects_diff,
 )
 from patchling.core import strip_think_tags, swallow_reasoning
@@ -34,7 +34,6 @@ def test_one_stale_line_among_many_hunks():
                       f"-{lines[i]}", "+changed", f" {lines[i + 1]}"] for i in range(50, 20_000, 50)))
     expected = "".join("changed\n" if i and i % 50 == 0 else line + "\n" for i, line in enumerate(lines))
     assert apply_changes_only(text, patch) == expected
-    assert apply_adapted_identifiers(text, patch) is None
     assert llm_output_respects_diff(text, expected, patch)
     assert not llm_output_respects_diff(text, expected + "more\n", patch)
 

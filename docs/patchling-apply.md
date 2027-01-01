@@ -101,7 +101,7 @@ To let a model repair it, run the command again with --repair. A repair can send
 
 Compare the named line with the patch before you decide. The [recovery guide](recovery.md#read-the-receipt) says what to do for common reasons such as the one in brackets. If the message suggests `--anchored-context`, the patch fits without a model. If it says `The patch is already applied.`, there is nothing to do. The exit status is still `1`. With `--anchored-context` an applied patch succeeds without changes, unless it repeats an insertion as described next.
 
-**Do not run an insertion twice.** If a hunk only adds lines and has context on one side, the commands above add the lines again, and `--check` reports a match. Add `--anchored-context` to refuse it.
+**An insertion that is already there is refused.** If a hunk only adds lines, has context on one side, and the lines are in place, no mode adds them again or asks a model. Look at the file. If the edit is there, leave it out. If the file needs the lines twice, add unchanged lines on both sides. Patchling 0.9.10 and earlier add the lines again unless you pass `--anchored-context`. A hunk without any unchanged lines is added again in every version, unless you pass `--anchored-context`.
 
 ### Equal places
 
@@ -117,6 +117,10 @@ To change the nearest place instead, run the command again with --local-only --s
 `--repair` and `--smart-match` take the nearest place. They print a line that starts with `Review` and names it. So `--check --smart-match` can pass with such a line where running without a mode refuses the patch. `--anchored-context` never uses the line number, so there the hunk needs more unchanged lines.
 
 A hunk without any unchanged or removed lines goes where its line number says, even if the file has moved. Patchling prints a `Review` line for it too. `--anchored-context` refuses it.
+
+### Incomplete patches
+
+A proposal that stops in the middle of an edit is refused as a whole. Patchling notices a diff fence that is never closed, and a last hunk that is shorter than its header says and has no change left, or that ends in a `+` or `-` line and does not lack the same number of old and new lines. It also refuses a whole-file block for an existing file that holds a comment such as `# ... rest of the file unchanged ...`. Ask for the proposal again, with a higher output limit if the model reached it. [What is not noticed](https://github.com/255BITS/patchling/blob/main/docs/executor-contract.md#incomplete-replies) is in the contract.
 
 ### Options
 

@@ -231,7 +231,9 @@ assert "old.py" in files
 - A deletion using `+++ /dev/null` with hunks must remove the **complete** existing file. A stale or partial deletion fails. Deleting a missing path is harmless. Include hunks when you want the original text checked.
 - Local matching preserves untouched rows and their endings. Replacements inherit nearby line endings unless an LF-framed Git hunk supplies explicit carriage returns. Use Git’s final-newline marker when needed.
 - Git-quoted UTF-8 paths are supported. Binary Git patches, explicit Git rename/copy operations and conflicting headers are rejected. For an identifier rename, supply ordinary text edits.
-- A missing `---` before `a/path` can be recovered when `+++ b/path` and a hunk follow. Explicitly replacing an identifier wins over a reverse rename inferred from stale context. References outside the changed lines stay untouched. Run your project checks to catch any references the proposal missed.
+- A missing `---` before `a/path` can be recovered when `+++ b/path` and a hunk follow. If the file has renamed a name since the patch was made, added lines follow the new name, but only if the old lines at that place show it. Explicitly replacing an identifier wins over that. References outside the changed lines stay untouched. Run your project checks to catch any references the proposal missed.
+- These edits fail without a model request: one for a file that is not in `files` (`missing_file`), one whose added lines may already be there (`ambiguous`), and [a reply that stops in the middle of an edit](https://github.com/255BITS/patchling/blob/main/docs/executor-contract.md#incomplete-replies) or a whole file with a comment such as `# ... rest of the file unchanged ...` (`invalid_patch`).
+- If the old lines of a hunk occur more than once, its line number has to name one of these places. Otherwise the model is asked.
 - Aider-style [SEARCH/REPLACE and whole-file blocks](examples/basic.md#search-and-replace) run locally. Missing or ambiguous search text raises `SmartApplyError`.
 
 ### Error handling
