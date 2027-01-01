@@ -41,7 +41,7 @@ Generation sends the goal and files to OpenAI. A repair can make another paid re
 
 ## generate_diff
 
-`generate_diff(environment, goal, model=None, temperature=1.0, max_tokens=None, api_key=None, base_url=None, prepend=None, anthropic_budget_tokens=None, images=None, *, reasoning_effort=None, timeout=None, on_token=None, on_usage=None, call_llm=None) -> str`
+`generate_diff(environment, goal, model=None, temperature=1.0, max_tokens=None, api_key=None, base_url=None, prepend=None, anthropic_budget_tokens=None, images=None, *, reasoning_effort=None, timeout=None, on_token=None, on_usage=None, call_llm=None, openai_background=None) -> str`
 
 Sends the environment and goal to the provider. It extracts the contents of fenced `diff` blocks in order, joining them with newlines. A response without such a block can return an empty string. Inspect the parsed targets and the text before applying. Generation never applies the patch.
 
@@ -67,6 +67,65 @@ print(diff)
 - `on_token` receives raw text deltas for an OpenAI-compatible stream. Anthropic requests are non-streaming. Use the returned diff for edits because partial text can arrive before an error.
 - `on_usage` receives a dictionary with `prompt_tokens`, `completion_tokens` and `total_tokens` after generation. Missing counts can be zero.
 - `call_llm` injects a transport. It receives keyword arguments for `api_key`, `base_url`, `model`, `messages`, `max_tokens`, `temperature` and `budget_tokens`, plus `reasoning_effort`, `timeout` and `on_token` when supplied. Return a chat completion object or dictionary with `choices[0].message.content` and optional `usage`. See the [offline example](https://github.com/255BITS/patchling-py/blob/main/examples/usage_example.py).
+
+- `openai_background` submits one OpenAI proposal that you can [read again after an interruption](#reconnect_openai_diff).
+
+## reconnect_openai_diff
+
+*Needs a version after 0.9.10.*
+
+`reconnect_openai_diff(response_id, *, api_key, base_url, completion_window="soonest", timeout=None) -> dict`
+
+A long OpenAI proposal can outlive your process. Save its ID when OpenAI
+accepts it. You can then read the result later without paying for a second one.
+
+```python
+from patchling import generate_diff, openai_options, reconnect_openai_diff
+
+def propose(environment, goal, save_private_id):
+    return generate_diff(
+        environment, goal, **openai_options(model="gpt-6.3-astra"),
+        openai_background={"on_accepted": save_private_id},
+    )
+
+def recover(saved_id):
+    return reconnect_openai_diff(saved_id, **openai_options())["diff"]
+```
+
+`on_accepted` is your own function. Patchling calls it with the ID before the
+first poll. If it raises, Patchling stops waiting and passes the error on.
+It must be a regular function, not an `async` one.
+
+- `openai_background={}` is enough to submit and poll. Add `"completion_window": "2h"` or `"8h"` for the slower [completion windows](cli.md#unattended-proposals).
+- `timeout` limits the whole wait in seconds, for both functions. The default is 30 minutes plus the window.
+- Both functions need `api_key` and the OpenAI `base_url`, as `openai_options` returns them. They never fall back to `PATCHLING_LLM_API_KEY`. `generate_diff` also needs `model`, and cannot combine this option with `call_llm` or `on_token`.
+- The result holds `diff`, `prompt_tokens`, `completion_tokens` and `total_tokens`. An empty `diff` means that the reply had no usable patch. Count the tokens once per generation, not once per read.
+
+`reconnect_openai_diff` only sends GET requests. Store the goal, the model and
+hashes of the input files next to the ID. Patchling cannot tell which prompt
+an ID belongs to. Compare the hashes with the current files before you apply
+the diff. Treat the ID as private. The `httpx` library logs request addresses,
+which contain it, at level `INFO`. OpenAI keeps the response
+[only for a limited time](https://developers.openai.com/api/docs/guides/background).
+
+A `BackgroundError` has a stable `code`. Its message never contains the ID.
+
+| Code | Meaning |
+| --- | --- |
+| `background_pending` | The wait ended first. Reconnect later |
+| `background_unavailable` | OpenAI does not know the ID (HTTP 404). Check that the key belongs to the same account |
+| `background_expired` | The response is gone (HTTP 410) |
+| `retrieval_failed` | The read was refused, or the reply was unreadable or had another ID. Keep the saved ID |
+| `submission_uncertain` | The submission got no usable reply. A paid proposal may be running. Check provider history |
+| `background_submission` | OpenAI answered the submission with a server error |
+| `submission_rejected` | OpenAI refused the request |
+| `id_not_saved` | `on_accepted` returned a coroutine, so nothing was saved |
+| `invalid_response_id`, `missing_provider_key`, `missing_model`, `unsupported_provider` | Nothing was sent. Correct the argument |
+
+A failed, cancelled or incomplete proposal raises `IncompleteCompletionError`.
+JavaScript has the same feature as `openAIBackground.onAccepted` and
+`reconnectOpenAIDiff`, Rust as `openai_background_with_checkpoint` and
+`reconnect_openai_background`. There is no asynchronous version in Python.
 
 ## Swap runtimes
 

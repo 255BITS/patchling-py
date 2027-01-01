@@ -19,6 +19,8 @@ Use `patchling-apply` (legacy name `gptpatch`) with a proposal you already revie
 | `patchling-apply --resume ../run --check` | Local | Verifies the checkpoint and current project without writing |
 | `patchling-apply --resume ../run --local-only` | Local | Checks every affected file before writing any remaining project changes |
 | `patchling-apply --resume ../run --repair-pending` | Allows paid requests for eligible unresolved windows | Writes only complete files |
+| `patchling-apply --status ../run` | Local | Prints the saved state of an [OpenAI background proposal](recovery.md#reconnect-to-an-accepted-proposal) |
+| `patchling-apply --reconnect ../run` | Reads a proposal that OpenAI already accepted. Never submits one | Saves it in the checkpoint only |
 | `patchling.apply_diff(directory, diff)` in Python | Local | Validates local matches, then writes changes |
 | `patchling-apply --repair diff.patch` | Matches locally and requests repairs only for unresolved sections | Writes successful files independently |
 | `patchling-apply --dumb diff.patch` | Tries the line positions in the patch. An unmatched unified hunk can trigger model calls for every edit | Can write through either path |

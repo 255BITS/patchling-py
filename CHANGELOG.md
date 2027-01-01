@@ -6,6 +6,8 @@
 - **Changed default:** `patchling --apply` and `patchling-apply` merge with local matching and no longer call a model. If one edit does not fit, nothing is written and the message names the file and hunk. Add `--repair` to let a model repair such edits. `--local-first` does the same. Add `--model-first` for the previous default.
 - This merge refuses a hunk whose old lines occur more than once if its line number is none of those places. `--repair` and `--smart-match` still take the nearest place and now say so.
 - `patchling --apply` saves a refused proposal as `diff.patch`, or under the next free name such as `diff-2.patch`, so that it can be repaired without paying for another generation. Both commands say when a chosen repair model is not used because repairs are off.
+- An interrupted OpenAI background proposal can be read again instead of paid for twice. `patchling --openai-background --apply --recovery-dir DIR` saves its ID before the first poll. `patchling-apply --status DIR` shows the saved state offline, and `patchling-apply --reconnect DIR` [reads the proposal](docs/recovery.md#reconnect-to-an-accepted-proposal) with GET requests only.
+- In Python, pass `openai_background={"on_accepted": save}` to `generate_diff` and read the saved ID with [`reconnect_openai_diff`](docs/api.md#reconnect_openai_diff), as in the JavaScript and Rust packages. Failures raise the new `BackgroundError` with a stable `code`.
 
 ## 0.9.10 — 2027-01-01
 

@@ -108,7 +108,16 @@ patchling "Simplify the renderer" src/ --openai --openai-background --call \
   --model gpt-6.3-astra --reasoning-effort xhigh --generation-timeout 1800
 ```
 
-Use this option only if [OpenAI's temporary background storage](https://developers.openai.com/api/docs/guides/background) is acceptable for the selected files. Patchling sends `store: false`, but polling still requires temporary retention. The ID lives only in the running process. Stopping the CLI or reaching its deadline can leave a billable job running. Starting the command again creates a new job. Only completed assistant text can become a proposal.
+Use this option only if [OpenAI's temporary background storage](https://developers.openai.com/api/docs/guides/background) is acceptable for the selected files. Patchling sends `store: false`, but polling still requires temporary retention. Stopping the CLI or reaching its deadline can leave a billable job running. Starting the command again creates a new job. Only completed assistant text can become a proposal.
+
+With `--call` alone, the job's ID is lost when the process stops. In versions after 0.9.10, `--apply --recovery-dir ../run` saves the ID before the first poll. If the run is interrupted, read the proposal later instead of paying again.
+
+```bash
+patchling-apply --status ../run
+patchling-apply --reconnect ../run
+```
+
+The first command sends nothing. The second only reads the accepted proposal and changes no project files. See [reconnect to an accepted proposal](recovery.md#reconnect-to-an-accepted-proposal).
 
 #### Unattended proposals
 
@@ -297,6 +306,8 @@ contain source text.
 * If polling reaches the deadline after OpenAI accepted the request,
   `generation_error` is `"background_pending"`. Usage and the proposal
   are unknown. Patchling makes no edits. The field is absent on success.
+  With `--recovery-dir`, [reconnect](recovery.md#reconnect-to-an-accepted-proposal)
+  before you spend again.
 * `repair` counts model `requests`, `replies` and replies `with_usage`. Each
   repair window can incur a separate request. A rejected rewrite or truncated
   reply can still add tokens. When all edits applied locally, `requests` is
