@@ -8,7 +8,7 @@ It is for people writing their own agent or editor. Pass it the model's diff and
 
 ## Try it
 
-On Python 3.10 or newer, run `python -m pip install --upgrade patchling`. This guide covers 0.10.0. Check your installation with `patchling --version`.
+On Python 3.10 or newer, run `python -m pip install --upgrade patchling`. This guide covers 0.10.1. Check your installation with `patchling --version`.
 
 This example needs no API key.
 

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.10.1 — 2027-01-02
 
 - Fixed an `IndexError` when a model reply included a code block without a diff header, such as a command to run after a patch. This affected the January 1 GitHub prerelease from #120. Version 0.10.0 was unaffected.
 - `smartapply`, `apply_partial` and both commands accept blank context lines past the end of the file in every hunk, as `apply_anchored` and `apply_diff` do. They used to refuse a hunk with two insertions as `no_match`, or ask the model. `apply_partial` reports the method `context`.
