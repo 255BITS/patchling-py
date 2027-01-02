@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.10.2 — 2027-01-02
+
+- **`smartapply` no longer throws away a correct repair if the diff deletes a line that the file never had.** Models sometimes invent a line inside a block that they replace. The check on repairs wanted that line to disappear, so it refused every reply. It now accepts a repair that is exactly the result of the diff without that line. The line has to stand between two deleted lines that are neighbors in the file, nothing in the file may resemble it, and the rest of its hunk has to fit in exactly one place. Two invented lines are still refused, and so is the edit without a model.
+
 ## 0.10.1 — 2027-01-02
 
 - Fixed an `IndexError` when a model reply included a code block without a diff header, such as a command to run after a patch. This affected the January 1 GitHub prerelease from #120. Version 0.10.0 was unaffected.
