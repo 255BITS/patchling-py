@@ -1,0 +1,151 @@
+{
+  "cases": [
+    {
+      "id": "an invented row inside a replaced block is left out",
+      "original": "// Read the settings of one user.\nimport { load } from './store.js';\n\nconst kinds = new Map([\n  ['title', 'text'],\n  ['image', 'media'],\n]);\n\nexport function read(id) {\n  return load(id, kinds);\n}\n",
+      "diff": "--- a/f\n+++ b/f\n@@ -4,5 +4,4 @@\n-const kinds = new Map([\n-  // Users cannot change these names later.\n-  ['title', 'text'],\n-  ['image', 'media'],\n+const kinds = new Map([\n+  ['title', 'heading'],\n+  ['photo', 'media'],\n ]);\n",
+      "reply": "// Read the settings of one user.\nimport { load } from './store.js';\n\nconst kinds = new Map([\n  ['title', 'heading'],\n  ['photo', 'media'],\n]);\n\nexport function read(id) {\n  return load(id, kinds);\n}\n",
+      "accepted": true
+    },
+    {
+      "id": "an exact hunk below the invented row is applied too",
+      "original": "// Read the settings of one user.\nimport { load } from './store.js';\n\nconst kinds = new Map([\n  ['title', 'text'],\n  ['image', 'media'],\n]);\n\nexport function read(id) {\n  return load(id, kinds);\n}\n",
+      "diff": "--- a/f\n+++ b/f\n@@ -4,5 +4,4 @@\n-const kinds = new Map([\n-  // Users cannot change these names later.\n-  ['title', 'text'],\n-  ['image', 'media'],\n+const kinds = new Map([\n+  ['title', 'heading'],\n+  ['photo', 'media'],\n ]);\n@@ -9,4 +8,4 @@\n export function read(id) {\n-  return load(id, kinds);\n+  return load(String(id), kinds);\n }\n",
+      "reply": "// Read the settings of one user.\nimport { load } from './store.js';\n\nconst kinds = new Map([\n  ['title', 'heading'],\n  ['photo', 'media'],\n]);\n\nexport function read(id) {\n  return load(String(id), kinds);\n}\n",
+      "accepted": true
+    },
+    {
+      "id": "an invented row in a file with CRLF line endings",
+      "original": "// Read the settings of one user.\r\nimport { load } from './store.js';\r\n\r\nconst kinds = new Map([\r\n  ['title', 'text'],\r\n  ['image', 'media'],\r\n]);\r\n\r\nexport function read(id) {\r\n  return load(id, kinds);\r\n}\r\n",
+      "diff": "--- a/f\n+++ b/f\n@@ -4,5 +4,4 @@\n-const kinds = new Map([\n-  // Users cannot change these names later.\n-  ['title', 'text'],\n-  ['image', 'media'],\n+const kinds = new Map([\n+  ['title', 'heading'],\n+  ['photo', 'media'],\n ]);\n",
+      "reply": "// Read the settings of one user.\r\nimport { load } from './store.js';\r\n\r\nconst kinds = new Map([\r\n  ['title', 'heading'],\r\n  ['photo', 'media'],\r\n]);\r\n\r\nexport function read(id) {\r\n  return load(id, kinds);\r\n}\r\n",
+      "accepted": true
+    },
+    {
+      "id": "an invented row in a file without a final line break",
+      "original": "// Read the settings of one user.\nimport { load } from './store.js';\n\nconst kinds = new Map([\n  ['title', 'text'],\n  ['image', 'media'],\n]);\n\nexport function read(id) {\n  return load(id, kinds);\n}",
+      "diff": "--- a/f\n+++ b/f\n@@ -4,5 +4,4 @@\n-const kinds = new Map([\n-  // Users cannot change these names later.\n-  ['title', 'text'],\n-  ['image', 'media'],\n+const kinds = new Map([\n+  ['title', 'heading'],\n+  ['photo', 'media'],\n ]);\n",
+      "reply": "// Read the settings of one user.\nimport { load } from './store.js';\n\nconst kinds = new Map([\n  ['title', 'heading'],\n  ['photo', 'media'],\n]);\n\nexport function read(id) {\n  return load(id, kinds);\n}",
+      "accepted": true
+    },
+    {
+      "id": "an invented row in a block that is only deleted",
+      "original": "// Read the settings of one user.\nimport { load } from './store.js';\n\nconst kinds = new Map([\n  ['title', 'text'],\n  ['image', 'media'],\n]);\n\nexport function read(id) {\n  return load(id, kinds);\n}\n",
+      "diff": "--- a/f\n+++ b/f\n@@ -4,5 +4,1 @@\n const kinds = new Map([\n-  ['title', 'text'],\n-  // Users cannot change these names later.\n-  ['image', 'media'],\n ]);\n",
+      "reply": "// Read the settings of one user.\nimport { load } from './store.js';\n\nconst kinds = new Map([\n]);\n\nexport function read(id) {\n  return load(id, kinds);\n}\n",
+      "accepted": true
+    },
+    {
+      "id": "the reply is the unchanged file",
+      "original": "// Read the settings of one user.\nimport { load } from './store.js';\n\nconst kinds = new Map([\n  ['title', 'text'],\n  ['image', 'media'],\n]);\n\nexport function read(id) {\n  return load(id, kinds);\n}\n",
+      "diff": "--- a/f\n+++ b/f\n@@ -4,5 +4,4 @@\n-const kinds = new Map([\n-  // Users cannot change these names later.\n-  ['title', 'text'],\n-  ['image', 'media'],\n+const kinds = new Map([\n+  ['title', 'heading'],\n+  ['photo', 'media'],\n ]);\n",
+      "reply": "// Read the settings of one user.\nimport { load } from './store.js';\n\nconst kinds = new Map([\n  ['title', 'text'],\n  ['image', 'media'],\n]);\n\nexport function read(id) {\n  return load(id, kinds);\n}\n",
+      "accepted": false
+    },
+    {
+      "id": "the reply leaves one of the deleted rows",
+      "original": "// Read the settings of one user.\nimport { load } from './store.js';\n\nconst kinds = new Map([\n  ['title', 'text'],\n  ['image', 'media'],\n]);\n\nexport function read(id) {\n  return load(id, kinds);\n}\n",
+      "diff": "--- a/f\n+++ b/f\n@@ -4,5 +4,4 @@\n-const kinds = new Map([\n-  // Users cannot change these names later.\n-  ['title', 'text'],\n-  ['image', 'media'],\n+const kinds = new Map([\n+  ['title', 'heading'],\n+  ['photo', 'media'],\n ]);\n",
+      "reply": "// Read the settings of one user.\nimport { load } from './store.js';\n\nconst kinds = new Map([\n  ['title', 'heading'],\n  ['image', 'media'],\n  ['photo', 'media'],\n]);\n\nexport function read(id) {\n  return load(id, kinds);\n}\n",
+      "accepted": false
+    },
+    {
+      "id": "the reply leaves out an added row",
+      "original": "// Read the settings of one user.\nimport { load } from './store.js';\n\nconst kinds = new Map([\n  ['title', 'text'],\n  ['image', 'media'],\n]);\n\nexport function read(id) {\n  return load(id, kinds);\n}\n",
+      "diff": "--- a/f\n+++ b/f\n@@ -4,5 +4,4 @@\n-const kinds = new Map([\n-  // Users cannot change these names later.\n-  ['title', 'text'],\n-  ['image', 'media'],\n+const kinds = new Map([\n+  ['title', 'heading'],\n+  ['photo', 'media'],\n ]);\n",
+      "reply": "// Read the settings of one user.\nimport { load } from './store.js';\n\nconst kinds = new Map([\n  ['title', 'heading'],\n]);\n\nexport function read(id) {\n  return load(id, kinds);\n}\n",
+      "accepted": false
+    },
+    {
+      "id": "the reply changes another row",
+      "original": "// Read the settings of one user.\nimport { load } from './store.js';\n\nconst kinds = new Map([\n  ['title', 'text'],\n  ['image', 'media'],\n]);\n\nexport function read(id) {\n  return load(id, kinds);\n}\n",
+      "diff": "--- a/f\n+++ b/f\n@@ -4,5 +4,4 @@\n-const kinds = new Map([\n-  // Users cannot change these names later.\n-  ['title', 'text'],\n-  ['image', 'media'],\n+const kinds = new Map([\n+  ['title', 'heading'],\n+  ['photo', 'media'],\n ]);\n",
+      "reply": "// Read the settings of one user.\nimport { load } from './store.js';\n\nconst kinds = new Map([\n  ['title', 'heading'],\n  ['photo', 'media'],\n]);\n\nexport function read(id) {\n  return load(id);\n}\n",
+      "accepted": false
+    },
+    {
+      "id": "the reply writes the invented row into the file",
+      "original": "// Read the settings of one user.\nimport { load } from './store.js';\n\nconst kinds = new Map([\n  ['title', 'text'],\n  ['image', 'media'],\n]);\n\nexport function read(id) {\n  return load(id, kinds);\n}\n",
+      "diff": "--- a/f\n+++ b/f\n@@ -4,5 +4,4 @@\n-const kinds = new Map([\n-  // Users cannot change these names later.\n-  ['title', 'text'],\n-  ['image', 'media'],\n+const kinds = new Map([\n+  ['title', 'heading'],\n+  ['photo', 'media'],\n ]);\n",
+      "reply": "// Read the settings of one user.\nimport { load } from './store.js';\n\nconst kinds = new Map([\n  // Users cannot change these names later.\n  ['title', 'heading'],\n  ['photo', 'media'],\n]);\n\nexport function read(id) {\n  return load(id, kinds);\n}\n",
+      "accepted": false
+    },
+    {
+      "id": "the reply leaves out the second hunk",
+      "original": "// Read the settings of one user.\nimport { load } from './store.js';\n\nconst kinds = new Map([\n  ['title', 'text'],\n  ['image', 'media'],\n]);\n\nexport function read(id) {\n  return load(id, kinds);\n}\n",
+      "diff": "--- a/f\n+++ b/f\n@@ -4,5 +4,4 @@\n-const kinds = new Map([\n-  // Users cannot change these names later.\n-  ['title', 'text'],\n-  ['image', 'media'],\n+const kinds = new Map([\n+  ['title', 'heading'],\n+  ['photo', 'media'],\n ]);\n@@ -9,4 +8,4 @@\n export function read(id) {\n-  return load(id, kinds);\n+  return load(String(id), kinds);\n }\n",
+      "reply": "// Read the settings of one user.\nimport { load } from './store.js';\n\nconst kinds = new Map([\n  ['title', 'heading'],\n  ['photo', 'media'],\n]);\n\nexport function read(id) {\n  return load(id, kinds);\n}\n",
+      "accepted": false
+    },
+    {
+      "id": "another row stands where the invented row should be",
+      "original": "// Read the settings of one user.\nimport { load } from './store.js';\n\nconst kinds = new Map([\n  ['name', 'text'],\n  ['title', 'text'],\n  ['image', 'media'],\n]);\n\nexport function read(id) {\n  return load(id, kinds);\n}\n",
+      "diff": "--- a/f\n+++ b/f\n@@ -4,5 +4,4 @@\n-const kinds = new Map([\n-  // Users cannot change these names later.\n-  ['title', 'text'],\n-  ['image', 'media'],\n+const kinds = new Map([\n+  ['title', 'heading'],\n+  ['photo', 'media'],\n ]);\n",
+      "reply": "// Read the settings of one user.\nimport { load } from './store.js';\n\nconst kinds = new Map([\n  ['name', 'text'],\n  ['title', 'heading'],\n  ['photo', 'media'],\n]);\n\nexport function read(id) {\n  return load(id, kinds);\n}\n",
+      "accepted": false
+    },
+    {
+      "id": "the file has a similar row elsewhere",
+      "original": "// Read the settings of one user.\nimport { load } from './store.js';\n\nconst kinds = new Map([\n  ['title', 'text'],\n  ['image', 'media'],\n]);\n\n// Users can not change those names later!\nexport function read(id) {\n  return load(id, kinds);\n}\n",
+      "diff": "--- a/f\n+++ b/f\n@@ -4,5 +4,4 @@\n-const kinds = new Map([\n-  // Users cannot change these names later.\n-  ['title', 'text'],\n-  ['image', 'media'],\n+const kinds = new Map([\n+  ['title', 'heading'],\n+  ['photo', 'media'],\n ]);\n",
+      "reply": "// Read the settings of one user.\nimport { load } from './store.js';\n\nconst kinds = new Map([\n  ['title', 'heading'],\n  ['photo', 'media'],\n]);\n\n// Users can not change those names later!\nexport function read(id) {\n  return load(id, kinds);\n}\n",
+      "accepted": false
+    },
+    {
+      "id": "the invented row is the first of the deleted rows",
+      "original": "// Read the settings of one user.\nimport { load } from './store.js';\n\nconst kinds = new Map([\n  ['title', 'text'],\n  ['image', 'media'],\n]);\n\nexport function read(id) {\n  return load(id, kinds);\n}\n",
+      "diff": "--- a/f\n+++ b/f\n@@ -4,5 +4,4 @@\n const kinds = new Map([\n-  // Users cannot change these names later.\n-  ['title', 'text'],\n+  ['title', 'heading'],\n   ['image', 'media'],\n ]);\n",
+      "reply": "// Read the settings of one user.\nimport { load } from './store.js';\n\nconst kinds = new Map([\n  ['title', 'heading'],\n  ['image', 'media'],\n]);\n\nexport function read(id) {\n  return load(id, kinds);\n}\n",
+      "accepted": false
+    },
+    {
+      "id": "the invented row is the last of the deleted rows",
+      "original": "// Read the settings of one user.\nimport { load } from './store.js';\n\nconst kinds = new Map([\n  ['title', 'text'],\n  ['image', 'media'],\n]);\n\nexport function read(id) {\n  return load(id, kinds);\n}\n",
+      "diff": "--- a/f\n+++ b/f\n@@ -4,5 +4,4 @@\n const kinds = new Map([\n-  ['title', 'text'],\n-  // Users cannot change these names later.\n+  ['title', 'heading'],\n   ['image', 'media'],\n ]);\n",
+      "reply": "// Read the settings of one user.\nimport { load } from './store.js';\n\nconst kinds = new Map([\n  ['title', 'heading'],\n  ['image', 'media'],\n]);\n\nexport function read(id) {\n  return load(id, kinds);\n}\n",
+      "accepted": false
+    },
+    {
+      "id": "the only deleted row is invented",
+      "original": "// Read the settings of one user.\nimport { load } from './store.js';\n\nconst kinds = new Map([\n  ['title', 'text'],\n  ['image', 'media'],\n]);\n\nexport function read(id) {\n  return load(id, kinds);\n}\n",
+      "diff": "--- a/f\n+++ b/f\n@@ -4,4 +4,4 @@\n const kinds = new Map([\n-  // Users cannot change these names later.\n+  // Names are fixed.\n   ['title', 'text'],\n   ['image', 'media'],\n",
+      "reply": "// Read the settings of one user.\nimport { load } from './store.js';\n\nconst kinds = new Map([\n  // Names are fixed.\n  ['title', 'text'],\n  ['image', 'media'],\n]);\n\nexport function read(id) {\n  return load(id, kinds);\n}\n",
+      "accepted": false
+    },
+    {
+      "id": "two rows are invented",
+      "original": "// Read the settings of one user.\nimport { load } from './store.js';\n\nconst kinds = new Map([\n  ['title', 'text'],\n  ['image', 'media'],\n]);\n\nexport function read(id) {\n  return load(id, kinds);\n}\n",
+      "diff": "--- a/f\n+++ b/f\n@@ -4,5 +4,4 @@\n-const kinds = new Map([\n-  // Users cannot change these names later.\n-  // The order decides what the page shows first.\n-  ['title', 'text'],\n-  ['image', 'media'],\n+const kinds = new Map([\n+  ['title', 'heading'],\n+  ['photo', 'media'],\n ]);\n",
+      "reply": "// Read the settings of one user.\nimport { load } from './store.js';\n\nconst kinds = new Map([\n  ['title', 'heading'],\n  ['photo', 'media'],\n]);\n\nexport function read(id) {\n  return load(id, kinds);\n}\n",
+      "accepted": false
+    },
+    {
+      "id": "the invented row is too short to compare",
+      "original": "// Read the settings of one user.\nimport { load } from './store.js';\n\nconst kinds = new Map([\n  ['title', 'text'],\n  ['image', 'media'],\n]);\n\nexport function read(id) {\n  return load(id, kinds);\n}\n",
+      "diff": "--- a/f\n+++ b/f\n@@ -4,5 +4,4 @@\n-const kinds = new Map([\n-  {\n-  ['title', 'text'],\n-  ['image', 'media'],\n+const kinds = new Map([\n+  ['title', 'heading'],\n+  ['photo', 'media'],\n ]);\n",
+      "reply": "// Read the settings of one user.\nimport { load } from './store.js';\n\nconst kinds = new Map([\n  ['title', 'heading'],\n  ['photo', 'media'],\n]);\n\nexport function read(id) {\n  return load(id, kinds);\n}\n",
+      "accepted": false
+    },
+    {
+      "id": "the other rows are in the file twice",
+      "original": "// Read the settings of one user.\nimport { load } from './store.js';\n\nconst kinds = new Map([\n  ['title', 'text'],\n  ['image', 'media'],\n]);\n\nexport function read(id) {\n  return load(id, kinds);\n}\nconst kinds = new Map([\n  ['title', 'text'],\n  ['image', 'media'],\n]);\n\nexport function read(id) {\n  return load(id, kinds);\n}\n",
+      "diff": "--- a/f\n+++ b/f\n@@ -4,5 +4,4 @@\n-const kinds = new Map([\n-  // Users cannot change these names later.\n-  ['title', 'text'],\n-  ['image', 'media'],\n+const kinds = new Map([\n+  ['title', 'heading'],\n+  ['photo', 'media'],\n ]);\n",
+      "reply": "// Read the settings of one user.\nimport { load } from './store.js';\n\nconst kinds = new Map([\n  ['title', 'heading'],\n  ['photo', 'media'],\n]);\n\nexport function read(id) {\n  return load(id, kinds);\n}\nconst kinds = new Map([\n  ['title', 'text'],\n  ['image', 'media'],\n]);\n\nexport function read(id) {\n  return load(id, kinds);\n}\n",
+      "accepted": false
+    },
+    {
+      "id": "a hunk below the invented row does not fit exactly",
+      "original": "// Read the settings of one user.\nimport { load } from './store.js';\n\nconst kinds = new Map([\n  ['title', 'text'],\n  ['image', 'media'],\n]);\n\nexport function read(id) {\n  return load(id, kinds);\n}\n",
+      "diff": "--- a/f\n+++ b/f\n@@ -4,5 +4,4 @@\n-const kinds = new Map([\n-  // Users cannot change these names later.\n-  ['title', 'text'],\n-  ['image', 'media'],\n+const kinds = new Map([\n+  ['title', 'heading'],\n+  ['photo', 'media'],\n ]);\n@@ -9,4 +8,4 @@\n export function read(id, now) {\n-  return load(id, kinds);\n+  return load(String(id), kinds);\n }\n",
+      "reply": "// Read the settings of one user.\nimport { load } from './store.js';\n\nconst kinds = new Map([\n  ['title', 'heading'],\n  ['photo', 'media'],\n]);\n\nexport function read(id) {\n  return load(id, kinds);\n}\n",
+      "accepted": false
+    },
+    {
+      "id": "the whole result may already be there",
+      "original": "start();\nconnect(server);\nlogin(user);\nloadPage(user);\nstop();\n",
+      "diff": "--- a/f\n+++ b/f\n@@ -2,3 +2,2 @@\n-connect(server);\n-// Wait until the server has answered twice.\n-login(user);\n+login(user);\n+loadPage(user);\n",
+      "reply": "start();\nlogin(user);\nloadPage(user);\nloadPage(user);\nstop();\n",
+      "accepted": false
+    }
+  ]
+}

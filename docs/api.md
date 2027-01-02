@@ -349,7 +349,7 @@ assert "old.py" in files
 
 ### Error handling
 
-`SmartApplyError` indicates an edit refusal, including an unsafe model rewrite. For a parseable hunk, the checks reject omitted edits and changes to unrelated lines. An empty or drastically shortened rewrite of a nonblank file can also fail. Provider exceptions such as authentication failures or timeouts propagate. The caller's original dictionary stays unchanged.
+`SmartApplyError` indicates an edit refusal, including an unsafe model rewrite. For a parseable hunk, the checks reject omitted edits and changes to unrelated lines. They excuse one deleted line that the file never had, if the rest of the patch is exact. An empty or drastically shortened rewrite of a nonblank file can also fail. Provider exceptions such as authentication failures or timeouts propagate. The caller's original dictionary stays unchanged.
 
 A patch refused locally also sets `exc.code` and `exc.path` to the [`PatchError` values](#apply_anchored). Both are `None` for a rejected model reply. `smartapply` refuses unsafe paths unless the path is already a key of `files`. It never edits inside a `.git` directory.
 

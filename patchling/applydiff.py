@@ -2978,7 +2978,7 @@ def _anchored_context_position(index, ops, cursor):
 
 
 def _apply_unified(original_content, patch, *, exact_positions, edge_context=False, anchored_context=False,
-                   marker_wins=False, nearest=False):
+                   marker_wins=False, nearest=False, invented_row=False):
     mark = ""
     if _keeps_bom(original_content, patch):
         mark, original_content = original_content[0], original_content[1:]
@@ -2994,6 +2994,10 @@ def _apply_unified(original_content, patch, *, exact_positions, edge_context=Fal
     literal_cr = _reads_cr(patch, original_content)
     rows = _Rows(_content_lines(original_content, literal_cr))
     parsed = [h._replace(ops=(without_blank_end(rows, h.ops) or (0, h.ops))[1]) for h in parsed]
+    if invented_row:
+        parsed = _without_invented_row(rows, parsed)
+        if parsed is None:
+            return None
     highest = 0
 
     def locate(index, hunk, cursor, unterminated):
@@ -3874,13 +3878,60 @@ def _model_deletions(hunks, old):
             yield deletion
 
 
+# Different lines of code often score above 0.5. From 0.8 a line can stand for another one.
+_LOOKALIKE = 0.7
+
+
+def _without_invented_row(rows, hunks):
+    """Leave out the only deleted row of a patch that the file does not have, or return None.
+
+    Models invent one inside a block that they replace. It has to stand between two deleted
+    rows that are neighbors in the file, so nothing can be left there, and no row of the file
+    may resemble it. The other old rows of its hunk have to be in exactly one place.
+    """
+    missing = [(n, at) for n, hunk in enumerate(hunks) for at, (kind, text, _) in enumerate(hunk.ops)
+               if kind == "del" and text not in rows.positions]
+    if len(missing) != 1:
+        return None
+    [(n, at)] = missing
+    ops = hunks[n].ops
+    _, text, no_newline = ops[at]
+    above = [op for op in ops[:at] if op[0] != "add"]
+    below = [op for op in ops[at + 1:] if op[0] != "add"]
+    if no_newline or not above or not below or above[-1][0] != "del" or below[0][0] != "del":
+        return None
+    if len(list(islice(rows.blocks([op[1] for op in above + below]), 2))) != 1:
+        return None
+    key = _rename_key(text)
+    if not 4 <= len(key) <= _MAX_SCORED_LENGTH:  # Too short or too long to compare.
+        return None
+    if _Rows(map(_rename_key, rows.rows)).best_match(key, 0, len(rows.rows), _LOOKALIKE) is not None:
+        return None
+    return [*hunks[:n], hunks[n]._replace(ops=[*ops[:at], *ops[at + 1:]]), *hunks[n + 1:]]
+
+
+def _apply_without_invented_row(original, patch):
+    """What an exact patch makes of a file if its invented row is left out, or None.
+
+    Nothing confirms that the row was a mistake, so this can only check a repair.
+    """
+    try:
+        sections = _single_file_sections(patch, original)
+        if len(sections) != 1 or _check_file_operation(original, sections[0]) is not None:
+            return None
+        return _apply_unified(original or "", sections[0], exact_positions=False, invented_row=True)
+    except PatchError:
+        return None
+
+
 def llm_output_respects_diff(original: str | None, updated: str | None, patch: str) -> bool:
     """Check a model rewrite against a parseable diff's +/- line allowances.
 
     Surviving lines keep their text and relative order. Fuzzy matching only
     applies to lines the diff adds or deletes. An added line follows a renamed name
-    as far as the old lines around it show the new one. Malformed hunks still use
-    the separate collapse guard.
+    as far as the old lines around it show the new one. A deleted line that the file
+    never had is excused only if the rest is exact. Malformed hunks still use the
+    separate collapse guard.
     """
     if updated is None:
         return False
@@ -3896,6 +3947,9 @@ def llm_output_respects_diff(original: str | None, updated: str | None, patch: s
         return False  # No reply shows whether the file wants the added lines once more.
     if clean is not None:
         return _content_lines(clean, literal_cr) == new
+    rebuilt = _apply_without_invented_row(original, patch)
+    if rebuilt is not None and _content_lines(rebuilt, literal_cr) == new:
+        return True
 
     deletions = Counter(_model_deletions(hunks, old))
     return _is_plus_minus_edit(old, new, deletions, [ops for _hint, ops in hunks])

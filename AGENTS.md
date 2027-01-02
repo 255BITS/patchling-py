@@ -55,7 +55,7 @@ python ../patchling/benchmark/differential.py --cases 200
 
 - Refuse rather than guess. A wrong file reported as success is the worst outcome.
 - Never mutate an input map. Leave every file alone when a local patch is refused.
-- Change matching behaviour in JavaScript, Python and Rust together. Add a case to `tests/fixtures/executor-contract.json`. It must stay identical to `test/fixtures/executor-contract.json` in the JavaScript repository. So must `tests/fixtures/partial-patches.json`, `CACHE_PROTOCOL.md` and the files in `tests/fixtures/parity/`.
+- Change matching behaviour in JavaScript, Python and Rust together. Add a case to `tests/fixtures/executor-contract.json`. It must stay identical to `test/fixtures/executor-contract.json` in the JavaScript repository. So must `tests/fixtures/partial-patches.json`, `tests/fixtures/repair-checks.json`, `CACHE_PROTOCOL.md` and the files in `tests/fixtures/parity/`.
 - Never set `LIVE_LLM`. It turns on tests that make paid requests. Do not run examples with `--live` either.
 - Do not run Python from a directory that contains a `patchling` checkout. `import patchling` can then load that folder as an empty package, and you get `cannot import name ... (unknown location)`. Run from the root of this checkout.
 - Python snippets in `README.md` and most pages in `docs/` run as tests. See `tests/test_docs_examples.py`.
